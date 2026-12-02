@@ -41,6 +41,7 @@ export function AiPill() {
         {show && (
           <motion.button
             ref={btn} key="pill"
+            data-tour="ai-pill"
             className={`ai-pill ${active.length ? 'live' : 'idle'}`}
             initial={{ opacity: 0, scale: 0.9, filter: 'blur(4px)' }} animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
             exit={{ opacity: 0, scale: 0.95, filter: 'blur(4px)' }} transition={{ duration: 0.28, ease: EASE }}

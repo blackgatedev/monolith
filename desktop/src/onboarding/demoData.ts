@@ -32,7 +32,7 @@ const HOUR = 3_600_000, DAY = 24 * HOUR;
 
 export function me() {
   const s = getState().session;
-  return { id: s?.user.id ?? 'local', name: s?.user.name || s?.user.username || 'You', cloud: s?.mode === 'cloud' };
+  return { id: s?.user.id ?? 'local', name: s?.user.name || s?.user.username || 'John', cloud: s?.mode === 'cloud' };
 }
 export function firstName() { return me().name.split(/\s+/)[0] || 'there'; }
 

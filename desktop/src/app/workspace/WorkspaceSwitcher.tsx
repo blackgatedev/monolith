@@ -50,7 +50,7 @@ export function WorkspaceSwitcher() {
 
   return (
     <>
-      <button ref={btn} className={`ws-switch ${anchor ? 'open' : ''}`} onClick={() => setAnchor(anchor ? null : btn.current)} aria-label="Switch workspace">
+      <button ref={btn} data-tour="ws-switch" className={`ws-switch ${anchor ? 'open' : ''}`} onClick={() => setAnchor(anchor ? null : btn.current)} aria-label="Switch workspace">
         <WorkspaceLogo ws={active} />
         <span className="ws-switch-text">
           <AnimatePresence mode="popLayout" initial={false}>

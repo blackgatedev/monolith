@@ -45,6 +45,7 @@ export function commands(): CommandDef[] {
     { id: 'sidebar', label: 'Toggle sidebar', icon: PanelLeft, hint: 'Ctrl \\', keywords: 'hide show', group: 'command', run: toggleSidebar },
     { id: 'focus', label: 'Toggle focus mode', icon: Focus, hint: 'Ctrl Shift L', keywords: 'zen distraction', group: 'command', run: () => setUi({ focusMode: !getState().ui.focusMode }) },
     { id: 'sync', label: 'Sync now', icon: RefreshCw, keywords: 'refresh upload', group: 'command', run: () => void lazySync().then((m) => m.forceSync()) },
+    { id: 'tour', label: 'Watch the tour', icon: Info, keywords: 'demo onboarding intro walkthrough help', group: 'command', run: () => void import('@/onboarding').then((m) => m.startDemoTour()) },
   ];
   // Switch workspace
   const active = settings?.activeWorkspaceId ?? null;

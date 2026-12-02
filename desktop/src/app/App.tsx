@@ -9,6 +9,7 @@ import { Shell } from './Shell';
 import { seedIfEmpty } from './seed';
 import { ConfirmHost } from '@/ui/Modal';
 import { Toaster } from '@/ui/Toast';
+import { DemoTour } from '@/onboarding';
 import './app.css';
 import './wave2.css';
 
@@ -54,7 +55,7 @@ export function App() {
         <div className="auth-root">
           <Lazy fallback={<div className="boot-black" />}>
             <AuthScreen onDone={async () => {
-              try { await seedIfEmpty(); } catch (e) { console.error(e); } finally { setNeedAuth(false); }
+              try { await seedIfEmpty(); } catch (e) { console.error(e); } finally { setNeedAuth(false); void import('@/onboarding').then((m) => m.maybeAutoPlayTour()); }
             }} />
           </Lazy>
         </div>
@@ -67,6 +68,7 @@ export function App() {
         </div>
       )}
       <Toaster />
+      <DemoTour />
       <ConfirmHost />
     </MotionConfig>
   );

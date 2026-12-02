@@ -183,6 +183,7 @@ function UserFooter() {
         { id: 'settings', label: 'Settings', icon: Settings, hint: 'Ctrl ,', separatorBefore: true, onSelect: () => openSettings('account') },
         { id: 'backups', label: 'Backups', icon: Archive, onSelect: () => openSettings('backups') },
         { id: 'join', label: 'Join a space', icon: UserPlus, disabled: session.mode !== 'cloud', onSelect: () => setUi({ joinSpaceOpen: true }) },
+        { id: 'tour', label: 'Watch the tour', icon: Compass, onSelect: () => void import('@/onboarding').then((m) => m.startDemoTour()) },
         { id: 'out', label: 'Sign out', icon: LogOut, separatorBefore: true, onSelect: () => void onSignOut() },
       ], 'top-start')}
     </div>

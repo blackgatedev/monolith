@@ -49,6 +49,9 @@ export const inSandbox = () => snap !== null;
 
 /** Demo people, answered for `/spaces/demo-…/members` lookups (cloud sessions). */
 let demoMembers: { userId: ID; name: string; username: string }[] = [];
+/** The tour maps the real Create-workspace modal's record onto its demo workspace. */
+let createWorkspaceHook: ((rec: AnyRecord) => AnyRecord) | null = null;
+export function setCreateWorkspaceHook(fn: ((rec: AnyRecord) => AnyRecord) | null) { createWorkspaceHook = fn; }
 export function setDemoMembers(list: { userId: ID; name: string; username: string }[]) { demoMembers = list; }
 
 function patch(obj: unknown, key: string, fn: unknown) {
@@ -160,10 +163,10 @@ export async function enterSandbox(): Promise<void> {
 
   // api objects the tour drives (workspace creation, members, devices)
   const now = Date.now();
-  patch(workspacesApi, 'create', async (rec: AnyRecord) => rec);
+  patch(workspacesApi, 'create', async (rec: AnyRecord) => (createWorkspaceHook ? createWorkspaceHook(rec) : rec));
   patch(workspacesApi, 'members', async (id: string) => demoMembers.map((m, i) => ({
     workspaceId: id, userId: m.userId, role: i === 0 ? 'owner' : 'member', joinedAt: now - (40 - i) * 86_400_000,
-    user: { id: m.userId, name: m.name, username: m.username, avatarAssetId: null, email: `${m.username}@blackgate.dev` },
+    user: { id: m.userId, name: m.name, username: m.username, avatarAssetId: null, email: `${m.username}@example.com` },
   })));
   patch(workspacesApi, 'requests', async () => []);
   patch(workspacesApi, 'spaces', async () => ({ spaces: [], memberOf: [] }));
