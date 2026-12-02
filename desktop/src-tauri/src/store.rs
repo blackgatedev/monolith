@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use crate::search::{IndexCtx, SearchRequest};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -46,7 +46,11 @@ pub struct Store {
     conn: Mutex<Connection>,
     rev: AtomicI64,
     emitter: RwLock<Option<Emitter>>,
+    index_stale: AtomicBool,
 }
+
+/// Stores up to this many records rebuild a stale search index inline in `open`.
+const INLINE_REBUILD_MAX: i64 = 500;
 
 const SCHEMA: &str = r#"
 PRAGMA synchronous=NORMAL;
@@ -135,20 +139,47 @@ impl Store {
         conn.execute_batch(crate::search::SCHEMA).s()?;
         let ver: Option<String> =
             conn.query_row("SELECT value FROM kv WHERE key='search.indexVersion'", [], |r| r.get(0)).optional().s()?;
-        if ver.and_then(|v| v.parse::<i64>().ok()) != Some(crate::search::INDEX_VERSION) {
-            let mut conn = conn;
-            let tx = conn.transaction().s()?;
-            let n = crate::search::rebuild(&tx)?;
-            tx.execute(
-                "INSERT INTO kv(key,value) VALUES('search.indexVersion',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![crate::search::INDEX_VERSION.to_string()],
-            )
-            .s()?;
-            tx.commit().s()?;
-            tracing::info!("search index rebuilt ({n} records)");
-            return Self::finish_init(conn);
+        let stale = ver.and_then(|v| v.parse::<i64>().ok()) != Some(crate::search::INDEX_VERSION);
+        let store = Self::finish_init(conn)?;
+        if stale {
+            // `open` runs in the Tauri setup hook, i.e. on the main thread: a full rebuild of 10k
+            // pages takes ~7 s there (measured), freezing startup after every index-version bump.
+            // Small stores rebuild inline; big ones are left to `reindex_if_stale` on a worker.
+            if store.record_count()? <= INLINE_REBUILD_MAX {
+                store.rebuild_index_versioned()?;
+            } else {
+                store.index_stale.store(true, Ordering::SeqCst);
+            }
         }
-        Self::finish_init(conn)
+        Ok(store)
+    }
+
+    fn rebuild_index_versioned(&self) -> AppResult<usize> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().s()?;
+        let n = crate::search::rebuild(&tx)?;
+        tx.execute(
+            "INSERT INTO kv(key,value) VALUES('search.indexVersion',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![crate::search::INDEX_VERSION.to_string()],
+        )
+        .s()?;
+        tx.commit().s()?;
+        self.index_stale.store(false, Ordering::SeqCst);
+        tracing::info!("search index rebuilt ({n} records)");
+        Ok(n)
+    }
+
+    /// True when `open` deferred a search-index rebuild (see `reindex_if_stale`).
+    pub fn index_stale(&self) -> bool {
+        self.index_stale.load(Ordering::SeqCst)
+    }
+
+    /// Finish a rebuild deferred by `open`. Call off the main thread. Returns records indexed.
+    pub fn reindex_if_stale(&self) -> AppResult<Option<usize>> {
+        if !self.index_stale() {
+            return Ok(None);
+        }
+        self.rebuild_index_versioned().map(Some)
     }
 
     fn finish_init(conn: Connection) -> AppResult<Self> {
@@ -156,7 +187,7 @@ impl Store {
             conn.query_row("SELECT value FROM meta WHERE key='rev'", [], |r| r.get(0)).optional().s()?;
         let max_rev: i64 = conn.query_row("SELECT COALESCE(MAX(rev),0) FROM records", [], |r| r.get(0)).s()?;
         let rev = meta_rev.and_then(|s| s.parse().ok()).unwrap_or(0).max(max_rev);
-        Ok(Self { conn: Mutex::new(conn), rev: AtomicI64::new(rev), emitter: RwLock::new(None) })
+        Ok(Self { conn: Mutex::new(conn), rev: AtomicI64::new(rev), emitter: RwLock::new(None), index_stale: AtomicBool::new(false) })
     }
 
     pub fn set_emitter(&self, e: Emitter) {
@@ -216,6 +247,17 @@ impl Store {
             },
             None => Ok(None),
         }
+    }
+
+    /// Stored record's `seq` (0 when absent or never synced).
+    fn seq_of(conn: &Connection, id: &str) -> AppResult<i64> {
+        let v: Option<Option<f64>> = conn
+            .prepare_cached("SELECT json_extract(data,'$.seq') FROM records WHERE id=?1")
+            .s()?
+            .query_row(params![id], |r| r.get(0))
+            .optional()
+            .s()?;
+        Ok(v.flatten().map(|f| f as i64).unwrap_or(0))
     }
 
     fn kv_get_conn(conn: &Connection, key: &str) -> AppResult<Option<Value>> {
@@ -392,6 +434,13 @@ impl Store {
             for r in records {
                 let Value::Object(mut rec) = r else { continue };
                 let Some(id) = rec.get("id").and_then(|v| v.as_str()).map(String::from) else { continue };
+                // Stale server copy (a pull racing a WS push): never revert newer synced data.
+                // Stored seq 0 = local-only, never synced: older than any server version.
+                let stored_seq = Self::seq_of(&tx, &id)?;
+                let incoming_seq = as_ms(rec.get("seq"));
+                if stored_seq > 0 && incoming_seq < stored_seq {
+                    continue;
+                }
                 {
                     let mut stmt = tx
                         .prepare_cached("SELECT data FROM outbox WHERE rec_id=?1 ORDER BY queued_at, rowid")
@@ -683,6 +732,35 @@ mod tests {
     }
 
     #[test]
+    fn apply_remote_skips_stale_seq() {
+        let s = Store::open_in_memory().unwrap();
+        s.mutate(vec![mu("sp", "sp", "space", json!({"storage":"cloud"}), 1)], "local").unwrap();
+        s.apply_remote(vec![json!({"id":"p","type":"page","spaceId":"sp","title":"v5","seq":5,"deleted":false})]).unwrap();
+        // Older server copy arrives late: ignored.
+        s.apply_remote(vec![json!({"id":"p","type":"page","spaceId":"sp","title":"v3","seq":3,"deleted":false})]).unwrap();
+        assert_eq!(s.get("p").unwrap().unwrap()["title"], "v5");
+        // Missing seq counts as 0: also older.
+        s.apply_remote(vec![json!({"id":"p","type":"page","spaceId":"sp","title":"noseq","deleted":false})]).unwrap();
+        assert_eq!(s.get("p").unwrap().unwrap()["title"], "v5");
+        // Same or newer seq applies.
+        s.apply_remote(vec![json!({"id":"p","type":"page","spaceId":"sp","title":"v6","seq":6,"deleted":false})]).unwrap();
+        assert_eq!(s.get("p").unwrap().unwrap()["title"], "v6");
+        // Local-only record (seq 0) is older than any server version...
+        s.mutate(vec![mu("q", "sp", "page", json!({"title":"local"}), 2)], "local").unwrap();
+        s.outbox_ack(&[ "m-q-2".to_string() ]).unwrap();
+        s.apply_remote(vec![json!({"id":"q","type":"page","spaceId":"sp","title":"server","seq":1,"deleted":false})]).unwrap();
+        assert_eq!(s.get("q").unwrap().unwrap()["title"], "server");
+        // ...and with a pending outbox entry the local patch is rebased on top.
+        s.mutate(vec![mu("r", "sp", "page", json!({"title":"pending"}), 3)], "local").unwrap();
+        s.apply_remote(vec![json!({"id":"r","type":"page","spaceId":"sp","title":"server","seq":1,"deleted":false})]).unwrap();
+        let r = s.get("r").unwrap().unwrap();
+        assert_eq!((r["title"].as_str(), r["seq"].as_i64()), (Some("pending"), Some(1)));
+        // A skipped stale copy doesn't emit or bump anything visible.
+        s.apply_remote(vec![json!({"id":"r","type":"page","spaceId":"sp","title":"old","seq":0,"deleted":false})]).unwrap();
+        assert_eq!(s.get("r").unwrap().unwrap()["title"], "pending");
+    }
+
+    #[test]
     fn query_and_search() {
         let s = Store::open_in_memory().unwrap();
         let content = json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The quick brown fox jumps"}]}]});
@@ -697,6 +775,28 @@ mod tests {
         assert_eq!(s.search("rown f", 10).unwrap().len(), 1); // substring fallback
         assert_eq!(s.search("Gone", 10).unwrap().len(), 0);
         assert_eq!(s.search("anim", 10).unwrap()[0].id, "p1");
+    }
+
+    #[test]
+    fn stale_index_rebuild_is_deferred_for_big_stores() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.db");
+        let s = Store::open(&p).unwrap();
+        let muts: Vec<Value> =
+            (0..(INLINE_REBUILD_MAX + 10)).map(|i| mu(&format!("p{i}"), "sp", "page", json!({"title": format!("Zebra {i}")}), 1)).collect();
+        s.mutate(muts, "local").unwrap();
+        s.kv_set("search.indexVersion", &json!(0)).unwrap();
+        // Simulate an old-format index that the new version must replace.
+        s.conn.lock().execute_batch("DELETE FROM search_seg; DELETE FROM search_doc; INSERT INTO fts_tri(fts_tri) VALUES('delete-all'); INSERT INTO fts_word(fts_word) VALUES('delete-all');").unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert!(s.index_stale(), "big store must not rebuild inside open()");
+        assert_eq!(s.reindex_if_stale().unwrap(), Some((INLINE_REBUILD_MAX + 10) as usize));
+        assert!(!s.index_stale());
+        assert!(!s.search("zebra", 5).unwrap().is_empty());
+        assert_eq!(s.reindex_if_stale().unwrap(), None);
+        drop(s);
+        assert!(!Store::open(&p).unwrap().index_stale(), "version persisted");
     }
 
     #[test]

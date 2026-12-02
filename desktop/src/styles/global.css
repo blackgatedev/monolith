@@ -30,5 +30,8 @@ img { display: block; max-width: 100%; }
 
 :focus-visible { outline: 1.5px solid var(--line-focus); outline-offset: 2px; border-radius: var(--r-sm); }
 
-.drag-region { -webkit-app-region: drag; }
-.no-drag { -webkit-app-region: no-drag; }
+/* No -webkit-app-region here: in WebView2 every drag/no-drag rectangle becomes a native child
+   HWND, and animating anything inside the region (tour camera, pills) re-laid out thousands of
+   them per second on the UI thread -> "Not responding" (v0.2.1/0.2.2). Dragging uses
+   data-tauri-drag-region instead. */
+.drag-region, .no-drag { /* kept for markup compatibility; see note above */ }

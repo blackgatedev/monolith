@@ -200,7 +200,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
         transition={{ duration: 0.6, ease: EASE }}
       />
 
-      <header className="mn-auth__top drag-region">
+      <header className="mn-auth__top drag-region" data-tauri-drag-region>
         <Lockup size={17} />
       </header>
 

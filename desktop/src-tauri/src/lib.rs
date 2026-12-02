@@ -10,7 +10,9 @@ pub mod oauth;
 pub mod power;
 pub mod search;
 pub mod secrets;
+pub mod stack;
 pub mod store;
+pub mod trace;
 pub mod util;
 pub mod window;
 
@@ -24,6 +26,13 @@ const AUTO_BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("monolith_lib=info,warn"));
+    // MONOLITH_TRACE=<file.log>: log to a file (release builds have no console).
+    if let Some(path) = trace::log_file() {
+        if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(f)).try_init();
+            return;
+        }
+    }
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
@@ -40,12 +49,19 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        .plugin(trace::qa_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .register_asynchronous_uri_scheme_protocol("monolith", assets::protocol)
         .setup(|app| {
+            stack::register_main_thread();
+            #[cfg(windows)]
+            if trace::enabled() {
+                stack::msghook::install();
+            }
+            trace::start(app.handle().clone());
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             tracing::info!("data dir: {}", data_dir.display());
@@ -53,8 +69,19 @@ pub fn run() {
             let store = Arc::new(store::Store::open(&data_dir.join("monolith.db"))?);
             let handle = app.handle().clone();
             store.set_emitter(Arc::new(move |e| {
+                if trace::enabled() {
+                    trace::event("db://changes", serde_json::to_vec(e).map(|v| v.len()).unwrap_or(0));
+                }
                 let _ = handle.emit("db://changes", e);
             }));
+            if store.index_stale() {
+                // Deferred by Store::open so setup (main thread) isn't blocked for seconds.
+                let s = store.clone();
+                tauri::async_runtime::spawn_blocking(move || match s.reindex_if_stale() {
+                    Ok(n) => tracing::info!("deferred search reindex done: {n:?}"),
+                    Err(e) => tracing::error!("deferred search reindex failed: {e}"),
+                });
+            }
             let assets = Arc::new(assets::AssetStore::new(data_dir.join("assets"))?);
             let backups = Arc::new(backup::Backups::new(data_dir.join("backups"))?);
 
@@ -82,9 +109,8 @@ pub fn run() {
 
             mcp::autostart(app.handle());
 
-            if let Err(e) = notify::create(app.handle(), 0) {
-                tracing::error!("notify window: {e}");
-            }
+            // Popup windows are created off the critical path, once the app is idle.
+            notify::precreate_pool(app.handle());
             #[cfg(debug_assertions)]
             notify::demo(app.handle());
             if let Some(w) = app.get_webview_window("main") {
@@ -103,12 +129,22 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Hidden popup windows (notify) keep the event loop alive after the main window is
+            // closed: tauri only exits when *every* window is gone, so the process lingered
+            // headless (no exit backup, and the single-instance relaunch found no "main").
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Finished && webview.label() == "main" {
+                let _s = trace::Section::enter("page-load show");
                 window::show_main(webview.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             db::db_query,
             db::db_get,
             db::db_mutate,
@@ -146,19 +182,24 @@ pub fn run() {
             window::win_pick_file,
             window::win_take_file,
             window::app_platform,
+            trace::trace_log,
             power::app_device_name,
             notify::notify_show,
             notify::notify_focus_state,
             notify::notify_dismiss_all,
             notify::notify_card_ready,
-            notify::notify_card_drag,
             notify::notify_card_dismiss,
             notify::notify_card_layout,
             notify::notify_clicked,
             aitools::ai_tools_detect,
             aitools::ai_tools_install,
             aitools::ai_tools_uninstall,
-        ])
+        ]);
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                trace::ipc(invoke.message.command());
+                handler(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building Monolith");
 

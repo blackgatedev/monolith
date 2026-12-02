@@ -62,8 +62,8 @@ mod win {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SW_HIDE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE,
+        SWP_SHOWWINDOW, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     #[link(name = "ntdll")]
@@ -180,9 +180,10 @@ mod win {
         }
     }
 
-    /// Move/size without activating; optionally show.
+    /// Move/size without activating, asynchronously (posted to the window's thread; the caller
+    /// never waits). Z-order is only touched when showing.
     pub fn set_rect(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, show: bool) {
-        let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { 0 };
+        let flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | if show { SWP_SHOWWINDOW } else { SWP_NOZORDER };
         unsafe {
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
         }
@@ -253,7 +254,15 @@ mod win {
 
     pub fn hide(hwnd: HWND) {
         unsafe {
-            ShowWindow(hwnd, SW_HIDE);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
         }
     }
 }
@@ -301,7 +310,6 @@ pub const POOL: usize = 4;
 const CARD_W: f64 = 360.0;
 const MARGIN: f64 = 16.0;
 const GAP: f64 = 10.0;
-const FRAMES: u32 = 14;
 
 fn label(slot: usize) -> String {
     format!("{LABEL}-{slot}")
@@ -322,7 +330,6 @@ struct Slot {
     height: f64,
     laid_out: bool,
     leaving: bool,
-    drag: f64,
     seq: u64,
     pos: Option<Rect>,
 }
@@ -331,7 +338,6 @@ struct Slot {
 pub struct NotifyState {
     pool: parking_lot::Mutex<Vec<Slot>>,
     seq: AtomicU64,
-    gen: AtomicU64,
 }
 
 impl NotifyState {
@@ -426,98 +432,86 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, slot: usize) -> tauri::Result<Webv
     Ok(w)
 }
 
+/// Create the popup pool a few seconds after launch, one window at a time, so WebView2 setup
+/// never competes with first paint or the user's first interactions. `MONOLITH_NO_POPUPS=1`
+/// disables popup windows entirely (diagnostics).
+pub fn precreate_pool<R: Runtime>(app: &AppHandle<R>) {
+    if std::env::var_os("MONOLITH_NO_POPUPS").is_some() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        for slot in 0..POOL {
+            if app.get_webview_window(&label(slot)).is_none() {
+                let t0 = std::time::Instant::now();
+                if let Err(e) = create(&app, slot) {
+                    tracing::error!("notify window {slot}: {e}");
+                }
+                tracing::info!("notify window {slot} created in {} ms", t0.elapsed().as_millis());
+            }
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+    });
+}
+
 fn ensure_window<R: Runtime>(app: &AppHandle<R>, slot: usize) -> Option<WebviewWindow<R>> {
     app.get_webview_window(&label(slot)).or_else(|| create(app, slot).map_err(|e| tracing::error!("notify window {slot}: {e}")).ok())
 }
 
-fn ease_out_cubic(t: f64) -> f64 {
-    1.0 - (1.0 - t).powi(3)
+/// What to do to one popup window, computed under the lock and applied after it is released.
+enum Op {
+    Place { slot: usize, rect: Rect, show: bool },
+    Hide { slot: usize },
 }
 
-fn lerp(a: i32, b: i32, t: f64) -> i32 {
-    a + ((b - a) as f64 * t).round() as i32
-}
-
-struct Move {
-    slot: usize,
-    from: Rect,
-    to: Rect,
-    show: bool,
-    leaving: bool,
-}
-
-/// Recompute the stack (newest at the bottom) and move windows there, animated or immediately.
-fn relayout<R: Runtime>(app: &AppHandle<R>, animate: bool) {
+/// Recompute the stack (newest at the bottom) and place each window once at its final slot.
+/// Never holds the pool lock across a window call, and every Win32 move is asynchronous
+/// (SWP_ASYNCWINDOWPOS), so neither this thread nor the UI thread can block on the other.
+/// Slide-in / slide-out / swipe are CSS transforms inside each card's webview.
+fn relayout<R: Runtime>(app: &AppHandle<R>) {
     let Some((area, s)) = work_area(app) else { return };
     let st = app.state::<Arc<NotifyState>>().inner().clone();
-    let mut moves = Vec::new();
+    let mut ops = Vec::new();
     {
-        let slots = st.slots();
-        let mut order: Vec<usize> = (0..slots.len()).filter(|&i| slots[i].laid_out && !slots[i].leaving && slots[i].notice.is_some()).collect();
+        let mut slots = st.slots();
+        for (i, sl) in slots.iter_mut().enumerate() {
+            if sl.leaving {
+                ops.push(Op::Hide { slot: i });
+                *sl = Slot::default();
+            }
+        }
+        let mut order: Vec<usize> = (0..slots.len()).filter(|&i| slots[i].laid_out && slots[i].notice.is_some()).collect();
         order.sort_by(|a, b| slots[*b].seq.cmp(&slots[*a].seq));
         let w = (CARD_W * s).round() as i32;
         let right = area.x + area.w - (MARGIN * s).round() as i32;
-        let offscreen = area.x + area.w + (8.0 * s) as i32;
         let mut bottom = area.y + area.h - (MARGIN * s).round() as i32;
         for i in order {
-            let sl = &slots[i];
+            let sl = &mut slots[i];
             let h = (sl.height * s).round() as i32;
-            let to = Rect { x: right - w + (sl.drag * s).round() as i32, y: bottom - h, w, h };
+            let rect = Rect { x: right - w, y: bottom - h, w, h };
             bottom -= h + (GAP * s).round() as i32;
-            let (from, show) = match sl.pos {
-                Some(p) => (Rect { w, h, ..p }, false),
-                None => (Rect { x: offscreen, ..to }, true),
-            };
-            moves.push(Move { slot: i, from, to, show, leaving: false });
+            if sl.pos != Some(rect) {
+                ops.push(Op::Place { slot: i, rect, show: sl.pos.is_none() });
+                sl.pos = Some(rect);
+            }
         }
-        for (i, sl) in slots.iter().enumerate() {
-            if sl.leaving {
-                if let Some(p) = sl.pos {
-                    moves.push(Move { slot: i, from: p, to: Rect { x: offscreen, ..p }, show: false, leaving: true });
-                } else {
-                    moves.push(Move { slot: i, from: Rect::default(), to: Rect::default(), show: false, leaving: true });
+    }
+    for op in ops {
+        match op {
+            Op::Place { slot, rect, show } => {
+                if let Some(w) = app.get_webview_window(&label(slot)) {
+                    apply(&w, rect, show);
+                }
+            }
+            Op::Hide { slot } => {
+                if let Some(w) = app.get_webview_window(&label(slot)) {
+                    hide_window(&w);
+                    let _ = w.emit_to(label(slot).as_str(), "notify://card", Value::Null);
                 }
             }
         }
     }
-    let gen = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let wins: Vec<Option<WebviewWindow<R>>> = moves.iter().map(|m| app.get_webview_window(&label(m.slot))).collect();
-        let frames = if animate { FRAMES } else { 1 };
-        for f in 1..=frames {
-            if st.gen.load(Ordering::SeqCst) != gen {
-                return; // a newer layout took over (it includes our leaving slots)
-            }
-            let t = ease_out_cubic(f as f64 / frames as f64);
-            {
-                let mut slots = st.slots();
-                for (m, w) in moves.iter().zip(&wins) {
-                    let Some(w) = w else { continue };
-                    if m.to.w == 0 {
-                        continue;
-                    }
-                    let r = Rect { x: lerp(m.from.x, m.to.x, t), y: lerp(m.from.y, m.to.y, t), w: m.to.w, h: m.to.h };
-                    apply(w, r, m.show && f == 1);
-                    slots[m.slot].pos = Some(r);
-                }
-            }
-            if frames > 1 {
-                tokio::time::sleep(Duration::from_millis(16)).await;
-            }
-        }
-        // Finish leaving cards: hide, clear the slot, blank the page.
-        let mut slots = st.slots();
-        for (m, w) in moves.iter().zip(&wins) {
-            if m.leaving && slots[m.slot].leaving {
-                if let Some(w) = w {
-                    hide_window(w);
-                    let _ = w.emit_to(label(m.slot).as_str(), "notify://card", Value::Null);
-                }
-                slots[m.slot] = Slot::default();
-            }
-        }
-    });
 }
 
 fn dismiss_slot<R: Runtime>(app: &AppHandle<R>, slot: usize, id: Option<&str>) -> bool {
@@ -588,6 +582,9 @@ pub async fn notify_show<R: Runtime>(app: AppHandle<R>, n: Value, opts: Option<S
         sl.id = Some(id);
         (slot, evicted)
     };
+    if std::env::var_os("MONOLITH_NO_POPUPS").is_some() {
+        return Ok(ShowResult { shown: false, reason: Some("disabled") });
+    }
     let w = ensure_window(&app, slot).ok_or("could not create popup window")?;
     if evicted {
         hide_window(&w);
@@ -616,7 +613,7 @@ pub async fn notify_dismiss_all<R: Runtime>(app: AppHandle<R>) -> AppResult<()> 
             s.leaving = true;
         }
     }
-    relayout(&app, true);
+    relayout(&app);
     Ok(())
 }
 
@@ -644,20 +641,7 @@ pub async fn notify_card_layout<R: Runtime>(app: AppHandle<R>, slot: usize, id: 
         sl.height = height.clamp(40.0, 400.0);
         sl.laid_out = true;
     }
-    relayout(&app, true);
-    Ok(())
-}
-
-/// Swipe: follow the pointer horizontally; `release` snaps back (animated).
-#[tauri::command]
-pub async fn notify_card_drag<R: Runtime>(app: AppHandle<R>, slot: usize, dx: f64, release: bool) -> AppResult<()> {
-    {
-        let st = app.state::<Arc<NotifyState>>();
-        let mut slots = st.slots();
-        let Some(sl) = slots.get_mut(slot) else { return Ok(()) };
-        sl.drag = if release { 0.0 } else { dx.clamp(-12.0, 600.0) };
-    }
-    relayout(&app, release);
+    relayout(&app);
     Ok(())
 }
 
@@ -665,7 +649,7 @@ pub async fn notify_card_drag<R: Runtime>(app: AppHandle<R>, slot: usize, dx: f6
 #[tauri::command]
 pub async fn notify_card_dismiss<R: Runtime>(app: AppHandle<R>, slot: usize, id: String) -> AppResult<()> {
     if dismiss_slot(&app, slot, Some(&id)) {
-        relayout(&app, true);
+        relayout(&app);
     }
     Ok(())
 }
@@ -676,7 +660,7 @@ pub async fn notify_clicked<R: Runtime>(app: AppHandle<R>, id: String, action: b
     let slot = app.state::<Arc<NotifyState>>().slots().iter().position(|s| s.id.as_deref() == Some(id.as_str()));
     if let Some(slot) = slot {
         if dismiss_slot(&app, slot, Some(&id)) {
-            relayout(&app, true);
+            relayout(&app);
         }
     }
     if let Some(m) = app.get_webview_window("main") {
@@ -707,10 +691,4 @@ mod tests {
         let _ = sys_focus();
     }
 
-    #[test]
-    fn easing() {
-        assert_eq!(lerp(0, 100, ease_out_cubic(1.0)), 100);
-        assert_eq!(lerp(10, 10, 0.5), 10);
-        assert!(ease_out_cubic(0.5) > 0.5);
-    }
 }

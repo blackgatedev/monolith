@@ -87,6 +87,9 @@ struct Paths {
     skill_dir: Option<PathBuf>,
     config: PathBuf,
     block_file: Option<PathBuf>,
+    /// Managed block from older versions that install now removes (Codex AGENTS.md: the skill
+    /// lives in ~/.codex/skills instead).
+    legacy_block: Option<PathBuf>,
 }
 
 fn label(tool: &str) -> &'static str {
@@ -107,22 +110,26 @@ fn paths(env: &Env, tool: &str) -> Option<Paths> {
             skill_dir: Some(h.join(".claude").join("skills").join("monolith")),
             config: h.join(".claude.json"),
             block_file: None,
+            legacy_block: None,
         },
         "codex" => Paths {
             skill_dir: Some(h.join(".codex").join("skills").join("monolith")),
             config: h.join(".codex").join("config.toml"),
-            block_file: Some(h.join(".codex").join("AGENTS.md")),
+            block_file: None,
+            legacy_block: Some(h.join(".codex").join("AGENTS.md")),
         },
-        "cursor" => Paths { skill_dir: None, config: h.join(".cursor").join("mcp.json"), block_file: None },
+        "cursor" => Paths { skill_dir: None, config: h.join(".cursor").join("mcp.json"), block_file: None, legacy_block: None },
         "gemini-cli" => Paths {
             skill_dir: None,
             config: h.join(".gemini").join("settings.json"),
             block_file: Some(h.join(".gemini").join("GEMINI.md")),
+            legacy_block: None,
         },
         "claude-desktop" => Paths {
             skill_dir: None,
             config: env.app_config.join("Claude").join("claude_desktop_config.json"),
             block_file: None,
+            legacy_block: None,
         },
         _ => return None,
     })
@@ -146,6 +153,13 @@ fn backup_once(path: &Path) -> AppResult<()> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    // Dotfile managers symlink these configs: write through to the target instead of replacing
+    // the link with a regular file.
+    let resolved = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).s()?,
+        _ => path.to_path_buf(),
+    };
+    let path = resolved.as_path();
     let dir = path.parent().ok_or("bad path")?;
     std::fs::create_dir_all(dir).s()?;
     let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), crate::util::new_id()));
@@ -380,28 +394,47 @@ pub fn detect(env: &Env, tool: &str) -> ToolStatus {
     st
 }
 
+/// One endpoint per client: the cloud endpoint (`monolith`) when given, else the local one, always
+/// written under the name `monolith`.
+pub fn pick_endpoint(endpoints: &[Endpoint]) -> Option<Endpoint> {
+    let pick = endpoints.iter().find(|e| e.name == "monolith").or_else(|| endpoints.iter().find(|e| e.name == "monolith-local"))?;
+    Some(Endpoint { name: "monolith".into(), ..pick.clone() })
+}
+
 pub fn install(env: &Env, tool: &str, endpoints: &[Endpoint]) -> AppResult<()> {
     let p = paths(env, tool).ok_or_else(|| format!("unsupported tool: {tool}"))?;
-    let endpoints: Vec<Endpoint> = endpoints.iter().filter(|e| SERVER_NAMES.contains(&e.name.as_str())).cloned().collect();
+    let endpoints: Vec<Endpoint> = pick_endpoint(endpoints).into_iter().collect();
     if endpoints.is_empty() {
         return Err("no Monolith endpoints given".into());
     }
     // Config first: it is the step most likely to fail (unparsable user file).
     if tool == "codex" {
         let text = read_text(&p.config)?;
-        write_if_changed(&p.config, &toml_set_servers(&text, &endpoints)?)?;
+        let cleaned = if toml_has_servers(&text) { toml_remove_servers(&text)? } else { text };
+        write_if_changed(&p.config, &toml_set_servers(&cleaned, &endpoints)?)?;
     } else {
         let mut m = read_json(&p.config)?;
+        let before = m.clone();
+        json_remove_servers(&mut m); // drops a stale `monolith-local` entry
         let entries: Vec<(String, Value)> = endpoints.iter().map(|e| (e.name.clone(), server_entry(tool, e))).collect();
         json_set_servers(&mut m, &entries);
-        write_json(&p.config, &m)?;
+        // Semantically unchanged: leave the user's file (formatting, number spelling) untouched.
+        if m != before || !p.config.is_file() {
+            write_json(&p.config, &m)?;
+        }
     }
     if let Some(b) = &p.block_file {
         let text = read_text(b)?;
         write_if_changed(b, &upsert_block(&text, snippet()))?;
     }
+    if let Some(b) = &p.legacy_block {
+        let text = read_text(b)?;
+        if find_block(&text).is_some() {
+            write_if_changed(b, &remove_block(&text))?;
+        }
+    }
     if let Some(d) = &p.skill_dir {
-        install_skill(d)?;
+        install_skill(d)?; // deletes the old skill dir first (no stale reference files)
     }
     Ok(())
 }
@@ -421,7 +454,7 @@ pub fn uninstall(env: &Env, tool: &str) -> AppResult<()> {
             }
         }
     }
-    if let Some(b) = &p.block_file {
+    for b in p.block_file.iter().chain(p.legacy_block.iter()) {
         let text = read_text(b)?;
         if find_block(&text).is_some() {
             write_if_changed(b, &remove_block(&text))?;
@@ -462,8 +495,21 @@ pub async fn ai_tools_detect() -> AppResult<Vec<ToolStatus>> {
     tauri::async_runtime::spawn_blocking(|| Env::real().map(|e| detect_all(&e))).await.s()?
 }
 
+pub const PRODUCTION_IDENTIFIER: &str = "app.monolith.desktop";
+
+/// Writes to the user's global AI-client configs only from the production app: a test/QA build
+/// (other identifier) must never repoint the user's real Claude/Codex/Cursor configs at itself.
+fn guard<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> AppResult<()> {
+    let id = &app.config().identifier;
+    if id != PRODUCTION_IDENTIFIER && std::env::var_os("MONOLITH_ALLOW_AITOOLS").is_none() {
+        return Err(format!("AI tool install is disabled for non-production builds ({id})"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn ai_tools_install(tools: Vec<String>, endpoints: Vec<Endpoint>) -> AppResult<Vec<ToolStatus>> {
+pub async fn ai_tools_install<R: tauri::Runtime>(app: tauri::AppHandle<R>, tools: Vec<String>, endpoints: Vec<Endpoint>) -> AppResult<Vec<ToolStatus>> {
+    guard(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let env = Env::real()?;
         Ok(run_each(&env, &tools, |t| install(&env, t, &endpoints)))
@@ -473,7 +519,8 @@ pub async fn ai_tools_install(tools: Vec<String>, endpoints: Vec<Endpoint>) -> A
 }
 
 #[tauri::command]
-pub async fn ai_tools_uninstall(tools: Vec<String>) -> AppResult<Vec<ToolStatus>> {
+pub async fn ai_tools_uninstall<R: tauri::Runtime>(app: tauri::AppHandle<R>, tools: Vec<String>) -> AppResult<Vec<ToolStatus>> {
+    guard(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let env = Env::real()?;
         Ok(run_each(&env, &tools, |t| uninstall(&env, t)))
@@ -514,7 +561,8 @@ mod tests {
         assert_eq!(m["zeta"], json!([1, 2]));
         assert_eq!(m["mcpServers"]["other"]["command"], "x");
         assert_eq!(m["mcpServers"]["monolith"]["headers"]["Authorization"], "Bearer t1");
-        assert_eq!(m["mcpServers"]["monolith-local"]["type"], "http");
+        assert!(m["mcpServers"].get("monolith-local").is_none(), "one endpoint per client");
+        assert_eq!(m["mcpServers"]["monolith"]["type"], "http");
         let keys: Vec<_> = m.keys().cloned().collect();
         assert_eq!(keys, ["numStartups", "mcpServers", "zeta"], "key order preserved");
         assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), original);
@@ -538,6 +586,50 @@ mod tests {
         assert_eq!(m["mcpServers"]["other"]["command"], "x");
         assert!(!e.home.join(".claude/skills/monolith").exists());
         assert!(!detect(&e, "claude-code").installed);
+    }
+
+    #[test]
+    fn unchanged_json_keeps_user_formatting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = env(tmp.path());
+        let cfg = e.home.join(".cursor/mcp.json");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        install(&e, "cursor", &eps("t")).unwrap();
+        // The user (or another tool) reformats the file with 4-space indents and adds keys.
+        let mut m = read_json(&cfg).unwrap();
+        m.insert("big".into(), json!(1e3));
+        let custom = serde_json::to_string(&Value::Object(m)).unwrap().replace("1000.0", "1e3");
+        std::fs::write(&cfg, &custom).unwrap();
+        let mtime = std::fs::metadata(&cfg).unwrap().modified().unwrap();
+        install(&e, "cursor", &eps("t")).unwrap();
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), custom, "no-op install must not rewrite the file");
+        assert_eq!(std::fs::metadata(&cfg).unwrap().modified().unwrap(), mtime);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_config_stays_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = env(tmp.path());
+        let real = tmp.path().join("dotfiles/claude.json");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&e.home).unwrap();
+        std::fs::write(&real, "{\"keep\": true}").unwrap();
+        std::os::unix::fs::symlink(&real, e.home.join(".claude.json")).unwrap();
+        install(&e, "claude-code", &eps("t")).unwrap();
+        assert!(std::fs::symlink_metadata(e.home.join(".claude.json")).unwrap().file_type().is_symlink());
+        assert_eq!(read_json(&real).unwrap()["keep"], true);
+    }
+
+    #[test]
+    fn one_endpoint_per_client() {
+        let local = vec![Endpoint { name: "monolith-local".into(), url: "http://127.0.0.1:1/mcp".into(), token: "l".into() }];
+        let p = pick_endpoint(&local).unwrap();
+        assert_eq!((p.name.as_str(), p.url.as_str()), ("monolith", "http://127.0.0.1:1/mcp"));
+        let mut both = eps("c");
+        both.reverse();
+        assert_eq!(pick_endpoint(&both).unwrap().url, "https://cloud.example/mcp");
+        assert!(pick_endpoint(&[]).is_none());
     }
 
     #[test]
@@ -567,11 +659,25 @@ mod tests {
         assert!(text.contains("Authorization = \"Bearer tok\""));
         assert!(text.contains("[mcp_servers.docs]"));
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
-        assert_eq!(doc["mcp_servers"]["monolith-local"]["url"].as_str(), Some("http://127.0.0.1:5000/mcp"));
+        assert!(doc["mcp_servers"].get("monolith-local").is_none());
         assert_eq!(std::fs::read_to_string(backup_path(&cfg)).unwrap(), original);
         assert!(detect(&e, "codex").installed);
+        // Codex uses ~/.codex/skills now: a block left by an older install is removed, user text kept.
+        std::fs::write(e.home.join(".codex/AGENTS.md"), format!("# Mine
+
+{BLOCK_BEGIN}
+old
+{BLOCK_END}
+")).unwrap();
+        install(&e, "codex", &eps("tok")).unwrap();
         let agents = std::fs::read_to_string(e.home.join(".codex/AGENTS.md")).unwrap();
-        assert!(agents.contains(BLOCK_BEGIN));
+        assert_eq!(agents, "# Mine
+");
+        assert!(e.home.join(".codex/skills/monolith/SKILL.md").is_file());
+        // Stale files from an older skill version don't linger.
+        std::fs::write(e.home.join(".codex/skills/monolith/stale.md"), "x").unwrap();
+        install(&e, "codex", &eps("tok")).unwrap();
+        assert!(!e.home.join(".codex/skills/monolith/stale.md").exists());
 
         uninstall(&e, "codex").unwrap();
         let text = std::fs::read_to_string(&cfg).unwrap();

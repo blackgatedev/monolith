@@ -146,7 +146,9 @@ pub async fn assets_put(
 ) -> AppResult<Value> {
     let bytes = raw_body(&request)?;
     let meta: PutMeta = header_json(&request, "x-monolith-meta")?;
-    put_asset(&store, &assets, meta, &bytes)
+    let (s, a) = (store.inner().clone(), assets.inner().clone());
+    // Hashing + file write + SQLite: off the async workers.
+    tauri::async_runtime::spawn_blocking(move || put_asset(&s, &a, meta, &bytes)).await.s()?
 }
 
 /// Body: raw bytes. Header `x-monolith-meta`: URI-encoded JSON `{id}`.
@@ -162,13 +164,16 @@ pub async fn assets_put_bytes(
     }
     let bytes = raw_body(&request)?;
     let M { id } = header_json(&request, "x-monolith-meta")?;
-    match store.asset_lookup(&id)? {
+    let (store, assets) = (store.inner().clone(), assets.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || match store.asset_lookup(&id)? {
         Some((sha, _)) => assets.write_verified(&sha, &bytes),
         None => {
             let sha = assets.write(&bytes)?;
             store.asset_map_set(&id, &sha)
         }
-    }
+    })
+    .await
+    .s()?
 }
 
 #[tauri::command]
@@ -177,24 +182,38 @@ pub async fn assets_read(
     store: State<'_, Arc<Store>>,
     assets: State<'_, Arc<AssetStore>>,
 ) -> AppResult<tauri::ipc::Response> {
-    let (sha, _) = store.asset_lookup(&asset_id)?.ok_or("not_found")?;
-    let bytes = assets.read(&sha)?.ok_or("not_found")?;
+    let (store, assets) = (store.inner().clone(), assets.inner().clone());
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> AppResult<Vec<u8>> {
+        let (sha, _) = store.asset_lookup(&asset_id)?.ok_or("not_found")?;
+        assets.read(&sha)?.ok_or_else(|| "not_found".into())
+    })
+    .await
+    .s()??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
 pub async fn assets_has(asset_id: String, store: State<'_, Arc<Store>>, assets: State<'_, Arc<AssetStore>>) -> AppResult<bool> {
-    Ok(store.asset_lookup(&asset_id)?.map(|(sha, _)| assets.exists(&sha)).unwrap_or(false))
+    let (store, assets) = (store.inner().clone(), assets.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || Ok(store.asset_lookup(&asset_id)?.map(|(sha, _)| assets.exists(&sha)).unwrap_or(false)))
+        .await
+        .s()?
 }
 
 #[tauri::command]
 pub async fn assets_missing(store: State<'_, Arc<Store>>, assets: State<'_, Arc<AssetStore>>) -> AppResult<Vec<String>> {
-    Ok(store
-        .asset_records(false)?
-        .into_iter()
-        .filter(|(_, sha)| !sha.is_empty() && !assets.exists(sha))
-        .map(|(id, _)| id)
-        .collect())
+    let (store, assets) = (store.inner().clone(), assets.inner().clone());
+    // One stat() per asset: can be thousands of syscalls.
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(store
+            .asset_records(false)?
+            .into_iter()
+            .filter(|(_, sha)| !sha.is_empty() && !assets.exists(sha))
+            .map(|(id, _)| id)
+            .collect())
+    })
+    .await
+    .s()?
 }
 
 // ── monolith:// protocol ───────────────────────────────────────────────────
@@ -214,7 +233,12 @@ fn serve(store: &Store, assets: &AssetStore, req: &Request<Vec<u8>>) -> Response
     let id = percent_encoding::percent_decode_str(id.trim_end_matches('/')).decode_utf8_lossy().to_string();
     let Ok(Some((sha, mime))) = store.asset_lookup(&id) else { return text_response(StatusCode::NOT_FOUND, "unknown asset") };
     let Ok(Some(bytes)) = assets.read(&sha) else { return text_response(StatusCode::NOT_FOUND, "asset bytes missing") };
-    let mime = mime.filter(|m| !m.is_empty()).unwrap_or_else(|| "application/octet-stream".into());
+    // `mime` is record data (user/sync controlled). An invalid header value (e.g. a newline) made
+    // the `.body(..).unwrap()` below panic, which aborts the whole app in release builds.
+    let mime = mime
+        .filter(|m| !m.is_empty())
+        .and_then(|m| header::HeaderValue::from_str(m.trim()).ok())
+        .unwrap_or_else(|| header::HeaderValue::from_static("application/octet-stream"));
     let total = bytes.len();
     let builder = Response::builder()
         .header(header::CONTENT_TYPE, mime)
@@ -264,4 +288,30 @@ pub fn protocol<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>,
         };
         responder.respond(res);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_survives_hostile_mime_and_ranges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let assets = AssetStore::new(tmp.path().join("assets")).unwrap();
+        let bytes: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
+        for (id, mime) in [("a1", "image/png\r\nx-evil: 1"), ("a2", "bad\u{7f}"), ("a3", "")] {
+            put_asset(&store, &assets, PutMeta { space_id: "sp".into(), name: "f".into(), mime: mime.into(), id: Some(id.into()) }, &bytes).unwrap();
+            let req = Request::builder().uri(format!("http://monolith.localhost/asset/{id}")).body(Vec::new()).unwrap();
+            let res = serve(&store, &assets, &req);
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(res.headers()[header::CONTENT_TYPE], "application/octet-stream");
+            assert_eq!(res.body().len(), 1000);
+        }
+        for (range, status, len) in [("bytes=10-19", 206, 10), ("bytes=-5", 206, 5), ("bytes=990-", 206, 10), ("bytes=5000-", 416, 0), ("bytes=9-3", 416, 0), ("bytes=x-y", 206, 1000)] {
+            let req = Request::builder().uri("http://monolith.localhost/asset/a1").header(header::RANGE, range).body(Vec::new()).unwrap();
+            let res = serve(&store, &assets, &req);
+            assert_eq!((res.status().as_u16(), res.body().len()), (status, len), "{range}");
+        }
+    }
 }

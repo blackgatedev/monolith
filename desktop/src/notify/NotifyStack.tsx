@@ -1,6 +1,7 @@
 // One popup card per native window (`notify-<slot>`). Rust owns the stack layout and window
 // movement; this page renders the card, reports its height, runs the fixed 30 s lifetime and
-// turns pointer drags into window swipes.
+// handles swipes. Windows are positioned once by Rust; every animation here is a CSS transform
+// inside the webview (moving native windows per frame stalled the UI thread, see notify.rs).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
@@ -62,9 +63,15 @@ export function NotifyCard({ slot }: { slot: number }) {
     return () => { void sub.then((u) => u()); };
   }, [slot, show]);
 
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => { setLeaving(false); }, [n?.id]);
+  /** Fade/slide out inside the window, then let Rust hide it. */
   const dismiss = useCallback(() => {
-    if (n) void invoke('notify_card_dismiss', { slot, id: n.id });
-  }, [n, slot]);
+    if (!n || leaving) return;
+    setLeaving(true);
+    const id = n.id;
+    setTimeout(() => void invoke('notify_card_dismiss', { slot, id }), 160);
+  }, [n, slot, leaving]);
 
   // Fixed lifetime.
   useEffect(() => {
@@ -90,37 +97,38 @@ export function NotifyCard({ slot }: { slot: number }) {
     return () => ro.disconnect();
   }, [n, slot]);
 
-  // Swipe right: the whole window follows the pointer (screen coords stay valid as it moves).
-  const drag = useRef<{ x: number; dx: number; moved: boolean; raf: number } | null>(null);
+  // Swipe right: the card follows the pointer inside its window (no IPC while dragging).
+  const drag = useRef<{ x: number; dx: number; moved: boolean } | null>(null);
+  const setX = (dx: number, animate: boolean) => {
+    const el = cardRef.current;
+    if (!el) return;
+    el.style.transition = animate ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    el.style.transform = dx ? `translateX(${dx}px)` : '';
+    el.style.opacity = dx > 0 ? String(Math.max(0.2, 1 - dx / 320)) : '';
+  };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag.current = { x: e.screenX, dx: 0, moved: false, raf: 0 };
+    drag.current = { x: e.clientX, dx: 0, moved: false };
   };
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d) return;
-    d.dx = e.screenX - d.x;
+    d.dx = e.clientX - d.x;
     if (Math.abs(d.dx) > 4) d.moved = true;
-    if (d.moved && !d.raf) {
-      d.raf = requestAnimationFrame(() => {
-        if (!drag.current) return;
-        drag.current.raf = 0;
-        void invoke('notify_card_drag', { slot, dx: Math.max(-12, drag.current.dx), release: false });
-      });
-    }
+    if (d.moved) setX(Math.max(-8, d.dx), false);
   };
   const onPointerUp = () => {
     const d = drag.current;
     drag.current = null;
     if (!d || !n) return;
-    if (d.raf) cancelAnimationFrame(d.raf);
     if (!d.moved) {
       void invoke('notify_clicked', { id: n.id, action: false, target: n.target ?? null });
     } else if (d.dx > SWIPE_DISMISS_PX) {
+      setX(400, true);
       dismiss();
     } else {
-      void invoke('notify_card_drag', { slot, dx: 0, release: true });
+      setX(0, true);
     }
   };
 
@@ -130,13 +138,13 @@ export function NotifyCard({ slot }: { slot: number }) {
     <div
       key={n.id}
       ref={cardRef}
-      className={`mn-ncard${n.accent === 'ai' ? ' mn-ncard--ai' : ''}`}
+      className={`mn-ncard${n.accent === 'ai' ? ' mn-ncard--ai' : ''}${leaving ? ' is-leaving' : ''}`}
       role="status"
       aria-live="polite"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => { drag.current = null; void invoke('notify_card_drag', { slot, dx: 0, release: true }); }}
+      onPointerCancel={() => { drag.current = null; setX(0, true); }}
       style={{ ['--mn-dur' as string]: `${ms}ms` }}
     >
       <div className="mn-ncard__row">

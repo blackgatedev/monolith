@@ -18,6 +18,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tokio::sync::oneshot;
 
+/// Mirrors `mcpInstructions()` in packages/shared/src/mcp-tools.ts (kept under ~40 tokens).
+const MCP_INSTRUCTIONS: &str = "Monolith notes/tasks. Use only when the user asks about their Monolith content. monolith_read {op:\"help\"} lists ops.";
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const KV_ENABLED: &str = "mcp.enabled";
@@ -195,7 +197,7 @@ async fn dispatch(sh: &Shared, msg: Value, ctx: &mut Ctx) -> Option<Value> {
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     // Notifications (no id) and stray responses get no reply.
-    let Some(id) = id else { return None };
+    let id = id?;
     if method.is_empty() {
         return if msg.get("result").is_some() || msg.get("error").is_some() {
             None
@@ -225,7 +227,7 @@ async fn dispatch(sh: &Shared, msg: Value, ctx: &mut Ctx) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "monolith", "title": "Monolith (local)", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": crate::aitools::snippet()
+                "instructions": MCP_INSTRUCTIONS
             }))
         }
         "ping" => Ok(json!({})),

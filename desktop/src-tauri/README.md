@@ -198,3 +198,21 @@ order and unknown keys, and unparsable files are never overwritten. TOML is edit
 
 The local MCP server issues an `Mcp-Session-Id` on `initialize` and remembers the `clientInfo` for
 that session. It adds `client` to every `mcp://call`, falling back to the User-Agent.
+
+## Diagnosing UI-thread hangs
+
+`trace.rs` runs a main-thread watchdog all the time. It pings the UI thread every 250 ms and logs
+any stall over 200 ms. With `MONOLITH_TRACE=<file.log>` it also does the following, so release
+builds can be profiled:
+- writes all logs to that file,
+- adds per-second rates of IPC commands, Rust→JS events and UI-thread window messages,
+- adds a stack sample plus a Wait Chain Traversal report while the UI thread is blocked.
+
+Builds with `--features qa` also inject `MONOLITH_QA_SCRIPT`, a JS file used for automated tour
+runs. Release builds never enable that feature. A non-production identifier refuses `ai_tools_*`
+writes, so test builds never touch real AI-client configs.
+
+v0.2.1/0.2.2 hang root cause: `-webkit-app-region: drag/no-drag` CSS. wry enables WebView2
+non-client region support, which turns every drag rectangle into a native child HWND on the UI
+thread. Animating anything inside the region (the tour camera, titlebar pills) caused up to
+12k `WM_WINDOWPOSCHANGING`/s. Don't use `app-region`; use `data-tauri-drag-region`.

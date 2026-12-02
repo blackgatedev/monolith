@@ -467,4 +467,89 @@ mod tests {
         assert_eq!(list.iter().filter(|b| b.kind == "auto").count(), KEEP_AUTO, "pre-update must not evict auto");
         assert!(backups.list().unwrap().iter().any(|b| b.id == info.id));
     }
+
+    /// Writers, searchers, auto-backups, a reindex and a restore all at once: must finish (no
+    /// deadlock between the store / backup locks) and leave the FTS index consistent.
+    #[test]
+    fn concurrent_mutate_search_backup_no_deadlock() {
+        use crate::search::SearchRequest;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&tmp.path().join("a.db")).unwrap());
+        let assets = Arc::new(AssetStore::new(tmp.path().join("assets")).unwrap());
+        let backups = Arc::new(Backups::new(tmp.path().join("backups")).unwrap());
+        seed(&store, &assets);
+        let first = backups.create(&store, "manual").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<&'static str>();
+        let mut handles = Vec::new();
+        for w in 0..3 {
+            let (s, tx) = (store.clone(), done_tx.clone());
+            handles.push(std::thread::spawn(move || {
+                for i in 0..150 {
+                    let m = json!({"mid": format!("w{w}-{i}"), "type":"page", "id": format!("w{w}-{}", i % 20), "spaceId":"sp",
+                        "patch": {"title": format!("stress {w} {i}"), "content": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text": format!("hammer body {i}")}]}]}},
+                        "ts": 1000 + i, "clientId": "c"});
+                    s.mutate(vec![m], "local").unwrap();
+                }
+                tx.send("writer").unwrap();
+            }));
+        }
+        for _ in 0..2 {
+            let (s, stop, tx) = (store.clone(), stop.clone(), done_tx.clone());
+            handles.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    s.search_query(&SearchRequest { text: "stress hammer".into(), ..Default::default() }).unwrap();
+                    s.search("hello", 5).unwrap();
+                    s.query_json(&DbQuery::default()).unwrap();
+                }
+                tx.send("reader").unwrap();
+            }));
+        }
+        {
+            let (s, b, a, stop, tx) = (store.clone(), backups.clone(), assets.clone(), stop.clone(), done_tx.clone());
+            let id = first.id.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut n = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    b.auto_if_changed(&s).unwrap();
+                    if n == 3 {
+                        s.reindex().unwrap();
+                    }
+                    if n == 5 {
+                        b.restore(&s, &a, &id).unwrap();
+                    }
+                    n += 1;
+                }
+                tx.send("backup").unwrap();
+            }));
+        }
+        drop(done_tx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut writers = 0;
+        while writers < 3 {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match done_rx.recv_timeout(left) {
+                Ok("writer") => writers += 1,
+                Ok(_) => {}
+                Err(_) => panic!("deadlock: writers did not finish in time"),
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            done_rx.recv_timeout(std::time::Duration::from_secs(60)).expect("reader/backup thread stuck");
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // FTS consistency: incremental index == full rebuild.
+        let req = SearchRequest { text: "stress".into(), limit: Some(500), ..Default::default() };
+        let mut before: Vec<String> = store.search_query(&req).unwrap().into_iter().map(|h| h.id).collect();
+        store.reindex().unwrap();
+        let mut after: Vec<String> = store.search_query(&req).unwrap().into_iter().map(|h| h.id).collect();
+        before.sort();
+        after.sort();
+        assert_eq!(before, after);
+        assert!(!after.is_empty());
+    }
 }

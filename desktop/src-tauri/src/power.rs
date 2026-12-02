@@ -117,9 +117,11 @@ fn raw_hostname() -> String {
         .unwrap_or_default()
 }
 
+/// Async so it runs off the main thread (sync commands run on the UI thread in Tauri 2, and the
+/// non-Windows fallback spawns `hostname`).
 #[tauri::command]
-pub fn app_device_name() -> String {
-    prettify_hostname(&raw_hostname())
+pub async fn app_device_name() -> String {
+    tauri::async_runtime::spawn_blocking(|| prettify_hostname(&raw_hostname())).await.unwrap_or_else(|_| "This computer".into())
 }
 
 #[cfg(test)]

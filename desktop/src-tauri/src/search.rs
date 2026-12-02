@@ -746,10 +746,18 @@ fn trigrams(s: &str) -> Vec<String> {
     v
 }
 
+/// Max query terms (whitespace tokens) considered; the rest of a pasted text is ignored.
+pub const MAX_TERMS: usize = 16;
+
 pub fn query(conn: &Connection, req: &SearchRequest) -> AppResult<Vec<SearchHit>> {
     let limit = req.limit.unwrap_or(50).clamp(1, 500);
-    let tokens: Vec<String> = req.text.split_whitespace().map(|t| t.trim_matches('"').to_string()).filter(|t| !t.is_empty()).collect();
-    let phrases: Vec<String> = req.phrases.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    // Bounded: every term is one more FTS lookup (and an INTERSECT arm in `doc_and`) while the
+    // store lock is held; a pasted paragraph used to lock the DB for >10 s. Terms past the cap
+    // also collided with the `?101..` filter parameters.
+    let tokens: Vec<String> =
+        req.text.split_whitespace().map(|t| t.trim_matches('"').to_string()).filter(|t| !t.is_empty()).take(MAX_TERMS).collect();
+    let phrases: Vec<String> =
+        req.phrases.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).take(MAX_TERMS / 2).collect();
     let mut needles: Vec<String> = tokens.iter().chain(phrases.iter()).cloned().collect();
     needles.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
     let f = build_filters(req);
@@ -808,7 +816,7 @@ pub fn query(conn: &Connection, req: &SearchRequest) -> AppResult<Vec<SearchHit>
                     f.args.iter().enumerate().map(|(i, a)| (format!("?{}", i + 101), a.as_ref())).collect();
                 let named: Vec<(&str, &dyn rusqlite::ToSql)> = params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
                 let mut rows = st.query(named.as_slice()).s()?;
-                let mut seen = vec![false; 64];
+                let mut seen = [false; 64];
                 while let Some(r) = rows.next().s()? {
                     let title_ref = r.get_ref(2).s()?.as_str().unwrap_or("");
                     let lower: Vec<char> = title_ref.chars().flat_map(|c| c.to_lowercase().next()).collect();
@@ -1062,6 +1070,18 @@ mod tests {
         let (t, r) = make_snippet("\u{1F600} hello world", &["world".into()], false);
         let u: Vec<u16> = t.encode_utf16().collect();
         assert_eq!(String::from_utf16(&u[r[0][0]..r[0][1]]).unwrap(), "world");
+    }
+
+    #[test]
+    fn pasted_paragraph_is_bounded() {
+        let s = seed();
+        // 300 common words plus filters: used to run 300 FTS lookups + a 300-arm INTERSECT under
+        // the store lock (10 s on 10k pages) and bind term #101 over the first filter param.
+        let text = format!("grocery {}", "milk ".repeat(300));
+        let mut r = req(&text);
+        r.kinds = Some(vec!["page".into()]);
+        let h = s.search_query(&r).unwrap();
+        assert_eq!(h.first().map(|h| h.id.as_str()), Some("p1"));
     }
 
     #[test]
