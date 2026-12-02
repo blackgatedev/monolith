@@ -42,6 +42,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .register_asynchronous_uri_scheme_protocol("monolith", assets::protocol)
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -80,7 +82,7 @@ pub fn run() {
 
             mcp::autostart(app.handle());
 
-            if let Err(e) = notify::create(app.handle()) {
+            if let Err(e) = notify::create(app.handle(), 0) {
                 tracing::error!("notify window: {e}");
             }
             #[cfg(debug_assertions)]
@@ -148,8 +150,10 @@ pub fn run() {
             notify::notify_show,
             notify::notify_focus_state,
             notify::notify_dismiss_all,
-            notify::notify_ready,
-            notify::notify_layout,
+            notify::notify_card_ready,
+            notify::notify_card_drag,
+            notify::notify_card_dismiss,
+            notify::notify_card_layout,
             notify::notify_clicked,
             aitools::ai_tools_detect,
             aitools::ai_tools_install,

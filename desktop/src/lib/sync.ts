@@ -90,6 +90,13 @@ export function startSync() {
   window.addEventListener('beforeunload', flushNow);
   document.addEventListener('visibilitychange', onVis);
   const offPower = bridge.app.onPower((ev) => (ev === 'suspend' || ev === 'lock' ? flushNow() : resume()));
+  // App update about to install (core/updater.ts): flush now and ack via waitUntil.
+  const onBeforeUpdate = (e: Event) => {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    (e as CustomEvent<{ waitUntil?: (p: Promise<unknown>) => void }>).detail?.waitUntil?.(kick(true));
+  };
+  window.addEventListener('monolith:before-update', onBeforeUpdate);
+  cleanups.push(() => window.removeEventListener('monolith:before-update', onBeforeUpdate));
   cleanups.push(() => {
     window.removeEventListener('blur', flushNow); window.removeEventListener('focus', resume);
     window.removeEventListener('beforeunload', flushNow); document.removeEventListener('visibilitychange', onVis); offPower();

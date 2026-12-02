@@ -36,7 +36,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "category": "Productivity",
     "shortDescription": "Local-first notes and workspace",
     "icon": [
@@ -47,7 +50,21 @@
       "icons/icon.ico"
     ],
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhGNDFCOEZENzk0QkNFMEEKUldRS3prdDUvYmhCajArcVFxcVBBM1Q3c0RraVB3R3Q0dHB1emRCaDU5dUplVXh1NHNhaDkxRmsK",
+      "endpoints": [
+        "https://github.com/blackgatedev/monolith/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

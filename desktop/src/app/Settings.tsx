@@ -23,6 +23,7 @@ import { SHORTCUTS } from './Shell';
 import { QUICK_ACTIONS, WIDGET_LABEL } from './Home';
 import { WIDGETS } from './HomeWidgets';
 import { AiToolsSection, DevicesTab, NotificationsTab } from './SettingsExtra';
+import { AboutUpdates } from './UpdateChip';
 
 const TABS = [
   { id: 'account', label: 'Account', icon: User },
@@ -450,6 +451,7 @@ function AboutTab() {
       <div className="about-lockup"><Mark size={34} glow /><span className="about-slash" /><WordmarkText size={32} /></div>
       <p>A quiet, local-first workspace.</p>
       <div className="about-meta">Version {v} · {plat} · {bridge.kind === 'tauri' ? 'Desktop' : 'Browser preview'}</div>
+      <AboutUpdates />
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { newPage } from './actions';
 import { PageMenuButton } from './PageMenu';
 import { AiPill } from './ai/AiActivity';
 import { DevicesButton } from './Handoff';
+import { UpdateChip } from './UpdateChip';
 
 export function Titlebar() {
   const sidebarOpen = useUi((u) => u.sidebarOpen);
@@ -42,6 +43,7 @@ export function Titlebar() {
         {route.name === 'page' && <Presence pageId={route.id} />}
         <AiPill />
         <DevicesButton />
+        <UpdateChip />
         <SyncPill />
         {route.name === 'page' && <PageMenuButton id={route.id} />}
         <Tooltip content="New page" shortcut="Ctrl N">
@@ -121,6 +123,7 @@ function SyncPill() {
   return (
     <Tooltip content={m.tip}>
       <button
+        data-tour="sync-pill"
         className={`sync-pill s-${state}`}
         onClick={() => (state === 'local' ? openSettings('sync') : state === 'synced' ? openSettings('sync') : void forceSync())}
       >

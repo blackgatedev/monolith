@@ -1,0 +1,68 @@
+/* Update chip + popover (glass, matching the notification style). Owner: core agent. */
+.upd-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px;
+  font-size: 12px; color: var(--text);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.04));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: background-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.upd-chip:hover { background: linear-gradient(135deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.06)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+.upd-chip:active { transform: scale(0.97); }
+.upd-chip:focus-visible { outline: 1px solid var(--line-focus); outline-offset: 2px; }
+.upd-chip.s-downloading { padding: 0 6px; width: 26px; justify-content: center; }
+
+.upd-ring { display: block; transform: rotate(-90deg); }
+.upd-ring-track { fill: none; stroke: rgba(255, 255, 255, 0.14); stroke-width: 2; }
+.upd-ring-fill { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; transition: stroke-dashoffset 240ms var(--ease-out); }
+
+/* Popover: see-through glass */
+.upd-pop.upd-pop {
+  padding: 0; overflow: hidden; border-radius: var(--r-lg);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04));
+  backdrop-filter: blur(22px) saturate(1.9); -webkit-backdrop-filter: blur(22px) saturate(1.9);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 18px 40px -12px rgba(0, 0, 0, 0.7), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.upd-pop.upd-pop::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.08) 45%, rgba(255, 255, 255, 0.18));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.upd-panel { padding: 14px; color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25); }
+.upd-head { display: flex; gap: 10px; align-items: center; }
+.upd-spark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); }
+.upd-title { font-size: var(--fs-md); font-weight: 600; }
+.upd-sub { font-size: var(--fs-xs); color: rgba(255, 255, 255, 0.65); }
+.upd-notes { margin: 12px 0; max-height: 220px; overflow: auto; padding-right: 4px; }
+.upd-md { font-size: 12.5px; line-height: 1.5; color: rgba(255, 255, 255, 0.86); }
+.upd-md p { margin: 0 0 6px; }
+.upd-md ul { margin: 0 0 6px; padding-left: 16px; }
+.upd-md li { margin: 2px 0; }
+.upd-md-h { font-size: 12px; font-weight: 600; color: #fff; margin: 8px 0 4px; letter-spacing: 0.01em; }
+.upd-md-h:first-child { margin-top: 0; }
+.upd-md code { font-family: var(--font-mono); font-size: 11.5px; padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.1); }
+.upd-md a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.4); text-underline-offset: 2px; }
+.upd-md-empty { color: rgba(255, 255, 255, 0.6); }
+.upd-err { font-size: 12px; color: var(--danger); margin-bottom: 8px; }
+.upd-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.upd-btn { height: 28px; padding: 0 12px; border-radius: var(--r-sm); font-size: 12.5px; font-weight: 500; transition: background-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out), opacity var(--dur-1); }
+.upd-btn:active:not(:disabled) { transform: scale(0.97); }
+.upd-btn:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.7); outline-offset: 2px; }
+.upd-btn.primary { background: rgba(255, 255, 255, 0.92); color: #0a0a0a; text-shadow: none; }
+.upd-btn.primary:hover:not(:disabled) { background: #fff; }
+.upd-btn.primary:disabled { opacity: 0.6; }
+.upd-btn.ghost { color: rgba(255, 255, 255, 0.8); }
+.upd-btn.ghost:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.upd-foot { margin-top: 10px; font-size: 11px; color: rgba(255, 255, 255, 0.5); }
+
+/* Settings → About */
+.upd-about { margin-top: 22px; width: 100%; max-width: 460px; text-align: left; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line); }
+.upd-about-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; font-size: var(--fs-sm); color: var(--text-2); }
+.upd-about-row + .upd-about-row { border-top: 1px solid var(--line); }
+.upd-about-text { min-width: 0; }
+.upd-about-title { display: flex; align-items: center; gap: 6px; color: var(--text); font-weight: 500; }
+.upd-about-sub { margin-top: 2px; font-size: 12px; color: var(--text-3); }
+.upd-about-sub.err { color: var(--danger); }
+.upd-link { display: inline-flex; align-items: center; gap: 4px; margin: 0 14px 12px; font-size: 12px; color: var(--text-3); border-radius: var(--r-xs); transition: color var(--dur-1); }
+.upd-link:hover { color: var(--text); }
+.upd-link:focus-visible { outline: 1px solid var(--line-focus); outline-offset: 2px; }

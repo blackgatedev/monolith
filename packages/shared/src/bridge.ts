@@ -202,7 +202,7 @@ export interface MonolithBridge {
 
   backup: {
     list(): Promise<BackupInfo[]>;
-    create(kind?: 'auto' | 'manual'): Promise<BackupInfo>;
+    create(kind?: 'auto' | 'manual' | 'pre-update'): Promise<BackupInfo>;
     /** Restores 1:1 (records + assets). Makes a 'pre-restore' backup first. */
     restore(id: string): Promise<{ records: number; assets: number }>;
     /** Export/import a portable .monolith file (zstd tar). Paths chosen via native dialog when omitted. */

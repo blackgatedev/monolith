@@ -14,6 +14,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, Runtime, State};
 
 pub const KEEP_AUTO: usize = 20;
+/// Safety snapshots taken right before installing an app update.
+pub const KEEP_PRE_UPDATE: usize = 5;
 const ZSTD_LEVEL: i32 = 10;
 const SNAP_EXT: &str = "mbak";
 
@@ -92,7 +94,7 @@ impl Backups {
     pub fn create(&self, store: &Store, kind: &str) -> AppResult<BackupInfo> {
         let _g = self.lock.lock();
         let kind = match kind {
-            "auto" | "manual" | "pre-restore" => kind,
+            "auto" | "manual" | "pre-restore" | "pre-update" => kind,
             _ => "manual",
         };
         let rev = store.current_rev();
@@ -127,7 +129,7 @@ impl Backups {
         std::fs::write(self.meta_path(&id), serde_json::to_vec_pretty(&info).s()?).s()?;
         store.meta_set("backup.lastRev", &rev.to_string())?;
         drop(_g);
-        if kind == "auto" {
+        if kind == "auto" || kind == "pre-update" {
             self.rotate()?;
         }
         Ok(info)
@@ -171,10 +173,13 @@ impl Backups {
         Ok(())
     }
 
+    /// Keep the newest 20 auto and 5 pre-update backups; manual and pre-restore are never rotated.
     fn rotate(&self) -> AppResult<()> {
-        let autos: Vec<BackupInfo> = self.list()?.into_iter().filter(|b| b.kind == "auto").collect();
-        for b in autos.iter().skip(KEEP_AUTO) {
-            self.delete(&b.id)?;
+        let all = self.list()?;
+        for (kind, keep) in [("auto", KEEP_AUTO), ("pre-update", KEEP_PRE_UPDATE)] {
+            for b in all.iter().filter(|b| b.kind == kind).skip(keep) {
+                self.delete(&b.id)?;
+            }
         }
         Ok(())
     }
@@ -454,6 +459,12 @@ mod tests {
         }
         let autos = backups.list().unwrap().into_iter().filter(|b| b.kind == "auto").count();
         assert_eq!(autos, KEEP_AUTO);
+        for _ in 0..(KEEP_PRE_UPDATE + 2) {
+            backups.create(&store, "pre-update").unwrap();
+        }
+        let list = backups.list().unwrap();
+        assert_eq!(list.iter().filter(|b| b.kind == "pre-update").count(), KEEP_PRE_UPDATE);
+        assert_eq!(list.iter().filter(|b| b.kind == "auto").count(), KEEP_AUTO, "pre-update must not evict auto");
         assert!(backups.list().unwrap().iter().any(|b| b.id == info.id));
     }
 }
