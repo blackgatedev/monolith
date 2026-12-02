@@ -123,6 +123,9 @@ install -d -o caddy -g caddy /var/log/caddy
 email_line="${ACME_EMAIL:-admin@$DOMAIN}"
 sed -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__ACME_EMAIL__|$email_line|g" "$APP_DIR/deploy/Caddyfile.template" >/etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+# `caddy validate` runs as root and opens the log file, leaving it root-owned → the caddy service
+# then fails with "permission denied". Hand the directory back to caddy.
+chown -R caddy:caddy /var/log/caddy
 systemctl enable caddy >/dev/null
 systemctl reload-or-restart caddy
 
