@@ -87,7 +87,7 @@ ok('date garbage', parseDateWindow('banana', now) === null);
 const sg = suggest(parseQuery('in:go').partial, () => [{ value: 'Golf' }, { value: 'Work' }, { value: 'Google stuff' }]);
 ok('value suggestions', sg[0]?.label === 'in:Golf' && sg.length === 2, sg);
 ok('operator suggestions', suggest(parseQuery('stat').partial, () => [])[0]?.label === 'status:');
-ok('quote values with spaces', suggest(parseQuery('@ar').partial, () => [{ value: 'John Mehta' }])[0]?.insert === '@"John Mehta" ');
+ok('quote values with spaces', suggest(parseQuery('@jo').partial, () => [{ value: 'John Mehta' }])[0]?.insert === '@"John Mehta" ');
 
 // ── ranking ──
 const hit = (id: string, title: string, field: SearchHit['matches'][number]['field'], score = 5, updatedAt = now): SearchHit => ({
