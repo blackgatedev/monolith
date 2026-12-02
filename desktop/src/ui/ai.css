@@ -79,18 +79,29 @@
 /* notice toast (mirrors the desktop popup) */
 .mono-notice {
   pointer-events: auto; position: relative; display: flex; gap: 12px; width: 360px; padding: 14px 36px 14px 14px; border-radius: 14px;
-  /* frosted glass, variant A (user pick): translucent milky white over the UI, white text */
-  background: rgba(255, 255, 255, 0.34);
-  backdrop-filter: blur(36px) saturate(1.8); -webkit-backdrop-filter: blur(36px) saturate(1.8);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 18px 40px -12px rgba(0, 0, 0, 0.7), 0 2px 8px rgba(0, 0, 0, 0.3);
+  /* true glass (user inspo): very low white fill, heavy blur, light-catching hairline edge, see-through */
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.07) 100%);
+  backdrop-filter: blur(22px) saturate(1.9) brightness(1.05); -webkit-backdrop-filter: blur(22px) saturate(1.9) brightness(1.05);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),      /* top light catch */
+    inset 0 0 0 1px rgba(255, 255, 255, 0.10),    /* hairline edge */
+    inset 0 -18px 40px -24px rgba(255, 255, 255, 0.06),
+    0 20px 50px -18px rgba(0, 0, 0, 0.55);
   text-align: left;
 }
 .mono-notice .mono-notice-title { color: #fff; }
-.mono-notice .mono-notice-body { color: rgba(255, 255, 255, 0.78); }
+.mono-notice .mono-notice-body { color: rgba(255, 255, 255, 0.72); }
+.mono-notice .mono-notice-title { text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35); }
 .mono-notice .mono-notice-agent { color: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28); background: rgba(255, 255, 255, 0.08); }
 .mono-notice .mono-notice-icon { background: rgba(255, 255, 255, 0.16); }
 .mono-notice .mono-notice-x { color: rgba(255, 255, 255, 0.7); }
 .mono-notice .mono-notice-x:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.mono-notice::after { content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.06) 40%, rgba(255, 255, 255, 0.04) 70%, rgba(255, 255, 255, 0.2));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
 .mono-notice.clickable { cursor: pointer; }
 .mono-notice.accent-ai::before { content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
   background: conic-gradient(from var(--ai-angle), transparent 0 65%, rgba(255, 255, 255, 0.5) 88%, transparent 100%);
