@@ -9,7 +9,7 @@ import { newSpace } from '../src/util.ts';
 
 const UID = 'u-me';
 const recs = new Map<string, AnyRecord>();
-let user: User = { id: UID, username: 'me', email: 'me@x.io', name: 'Me Myself', avatarAssetId: null, createdAt: Date.now() };
+let user: User = { id: UID, username: 'me', email: 'me@example.com', name: 'Me Myself', avatarAssetId: null, createdAt: Date.now() };
 const members = new Map<string, Member[]>();
 const requests = new Map<string, JoinRequest[]>();
 const now = () => Date.now();
@@ -198,11 +198,11 @@ const wsReqs = new Map<string, (JoinRequest & { workspaceId: string })[]>();
 const invites: WorkspaceInvite[] = [];
 const aiSessions = new Map<string, AiSession>();
 const notes: AppNotification[] = [];
-const alice = { id: 'u-alice', username: 'alice', name: 'Alice', avatarAssetId: null, email: 'alice@blackgate.com' };
+const alice = { id: 'u-alice', username: 'alice', name: 'Alice', avatarAssetId: null, email: 'alice@example.com' };
 Object.assign(src, {
   workspaces: {
     async list() { return { workspaces: [...wsRecs.values()], roles: Object.fromEntries([...wsRecs.keys()].map((k) => [k, 'owner'])) }; },
-    async create(r: WorkspaceRecord) { const w = { ...r, inviteCode: 'WS-1234' }; wsRecs.set(w.id, w); recs.set(w.id, w); wsMembers.set(w.id, [{ workspaceId: w.id, userId: UID, role: 'owner', joinedAt: now(), user: { id: UID, username: 'me', name: 'Me Myself', avatarAssetId: null, email: 'me@x.io' } }, { workspaceId: w.id, userId: alice.id, role: 'member', joinedAt: now(), user: alice }]); wsReqs.set(w.id, [{ workspaceId: w.id, spaceId: '', userId: 'u-carl', message: 'pls', createdAt: now(), user: { id: 'u-carl', username: 'carl', name: 'Carl', avatarAssetId: null } }]); invites.push({ id: 'inv-1', workspaceId: 'ws-other', workspaceName: 'Acme', workspaceIcon: null, invitedBy: { id: 'u-x', username: 'x', name: 'X' }, role: 'member', createdAt: now() }); return w; },
+    async create(r: WorkspaceRecord) { const w = { ...r, inviteCode: 'WS-1234' }; wsRecs.set(w.id, w); recs.set(w.id, w); wsMembers.set(w.id, [{ workspaceId: w.id, userId: UID, role: 'owner', joinedAt: now(), user: { id: UID, username: 'me', name: 'Me Myself', avatarAssetId: null, email: 'me@example.com' } }, { workspaceId: w.id, userId: alice.id, role: 'member', joinedAt: now(), user: alice }]); wsReqs.set(w.id, [{ workspaceId: w.id, spaceId: '', userId: 'u-carl', message: 'pls', createdAt: now(), user: { id: 'u-carl', username: 'carl', name: 'Carl', avatarAssetId: null } }]); invites.push({ id: 'inv-1', workspaceId: 'ws-other', workspaceName: 'Acme', workspaceIcon: null, invitedBy: { id: 'u-x', username: 'x', name: 'X' }, role: 'member', createdAt: now() }); return w; },
     async delete(id: string) { wsRecs.delete(id); },
     async transfer() {},
     async join() { return { status: 'pending', workspaceId: 'ws-other' }; },
@@ -263,7 +263,7 @@ await run('set_workspace_role', { workspace: W, user: 'alice', role: 'admin' });
 await run('list_workspace_requests', { workspace: W });
 await run('approve_workspace_request', { workspace: W, user: 'carl' });
 await run('deny_workspace_request', { workspace: W, user: 'carl' }, { expectError: true });
-await run('invite_to_workspace', { workspace: W, login: 'dave@blackgate.com' });
+await run('invite_to_workspace', { workspace: W, login: 'dave@example.com' });
 await run('list_invites');
 await run('accept_invite', { invite: 'acme' });
 await run('decline_invite', { invite: 'inv-1' });

@@ -50,12 +50,25 @@ Concrete tool sequences for common requests. `→` means "then". Always wrap mul
 1. `list_ai_activity {}` for what's running now.
 2. `find_work {status: "all", mine_only: true}` → open the rows with recent 🤖 notes via `get_page` and summarize the notes (✅ done, 🧪 untested, 🐞 bugged, ⛔ blocked).
 
+## "What did everyone's AI do today?"
+1. `list_ai_activity {workspace?: <name>}`. `active` is what is running right now; `lastActive` has one ready-made `line` per person + agent, e.g. "Maya's Codex: last active 2h ago on 'Migrate billing webhooks' → implemented_untested".
+2. For detail, `list_ai_activity {history: true, limit: 50}` (add `user: "maya"` or `page: <id>` to narrow). Keep sessions whose `when` is today.
+3. Reply grouped by person: what each agent worked on, the outcome (done / untested / bugged / blocked) and the `summary`. Call out anything `implemented_untested` or `bugged` that needs a human test.
+4. In `find_work` results, a `last_ai` field (`who`, `agent`, `when`, `outcome`) shows the last AI to touch a task when no agent is on it now.
+
+## "Start a new project from a template"
+1. `list_templates {query: "<kind of project>"}` (or `{category: "projects" | "tasks" | "school" | "career" | "personal" | "knowledge"}`). Saved ones show `source: "personal"` (Your templates) or `"workspace"`.
+2. Pick the closest match. Examples: an engineering/hardware build → `engineering-plan` (milestones + BOM + budget); a software feature → `prd` or `rfc` plus `sprint-board`; a class → `semester-hub`; a job search → `job-tracker` + `interview-prep`.
+3. `create_from_template {template: <id>, space_id or parent_id, title: "<project name>", with_samples: false}`. Use `with_samples: true` (the default) only when the user wants to see an example first.
+4. Fill it in: `update_page` for the brief sections (`mode: "replace_section", heading: "Goal"`), `create_database_row` on the returned `databases[].id` for milestones and parts.
+5. If they will reuse the setup: `save_as_template {page_id, name, description, category, scope: "workspace"}` shares it with the team (`"personal"` keeps it in Your templates).
+
 ## "What was I working on (on my laptop)?"
 1. `get_last_activity {device: "laptop"}`. `latest.page` is the page open there, with `when`.
 2. Offer to `get_page` it and summarize, or continue the work.
 
 ## "Invite Sam to Blackgate"
-1. `invite_to_workspace {workspace: "Blackgate", login: "sam@blackgate.com", role: "member"}`. Ask for the email/username if unknown, and for the role if they want admin or guest.
+1. `invite_to_workspace {workspace: "Blackgate", login: "sam@example.com", role: "member"}`. Ask for the email/username if unknown, and for the role if they want admin or guest.
 2. To give access to one space only: `get_space` → `list_members`/`set_member_role` (cloud spaces) or set the space `visibility` via the app.
 
 ## "Move all Todo items to Doing"

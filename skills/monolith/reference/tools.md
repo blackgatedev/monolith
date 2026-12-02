@@ -1,6 +1,6 @@
 # Monolith MCP tools
 
-96 tools. Arguments in `code` (required ones marked *). Properties, options, views and people are addressed by **name**.
+99 tools. Arguments in `code` (required ones marked *). Properties, options, views and people are addressed by **name**.
 
 ## Start here
 
@@ -15,7 +15,7 @@
 - **presence_start** (`task*` `status*` `page_id` `agent` `model*` `project` `branch`): Announce that you (an AI agent) are starting work, so the user and teammates see it live. REQUIRED before multi-step work. Returns session_id.
 - **presence_update** (`session_id*` `status*` `phase` `progress` `page_id`): Update your live status (also the heartbeat). Call at each meaningful step and at least every ~60 s while working; sessions expire after 120 s of silence.
 - **presence_end** (`session_id*` `outcome*` `summary*`): End your session. ALWAYS call it, including on failure or when abandoning.
-- **list_ai_activity** (`workspace` `space` `page`): AI agents currently working (yours and teammates'), optionally on a workspace, space or page.
+- **list_ai_activity** (`workspace` `space` `page` `user` `history` `limit`): AI agents working now (yours and teammates') plus each person+agent's last activity ("Maya's Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).
 - **claim_task** (`task*` `space` `database` `session_id` `force`): Start working on a task: assigns it to the user you work for, sets status to In progress, adds a note, and links your presence session. Refuses if another AI is on it (unless force).
 - **finish_task** (`task*` `outcome*` `summary*` `session_id` `space` `database`): Finish a task: picks the status matching the outcome (Done/Fixed ONLY when outcome is done; implemented_untested → "Implemented – untested"/In review; bugged → "Implemented – bugged"/"Reopened"; blocked → Blocked), appends a summary note, ends the presence session.
 - **add_task_note** (`task*` `markdown*` `session_id` `space` `database`): Append a timestamped note to a task's body.
@@ -52,6 +52,12 @@
 - **add_row_template** (`database_id*` `name*` `icon` `properties` `markdown`): Add a template for new rows ("New ▾" menu).
 - **delete_row_template** (`database_id*` `template*`): Delete a row template.
 
+## Templates
+
+- **list_templates** (`category` `query`): Templates for new pages and databases: 45+ built-ins (todo, bug tracker, sprint board, internship tracker, course tracker, engineering plan with BOM, meeting notes, wiki…) plus the user's saved templates ("your") and workspace templates. Filter by category or words.
+- **create_from_template** (`template*` `space_id` `parent_id` `title` `with_samples`): Create a page or database from a template (built-in id, saved template id, or a name like "Internship tracker"). Built-ins come with realistic example rows/content unless with_samples is false.
+- **save_as_template** (`page_id*` `name` `description` `category` `scope`): Save a copy of a page or database (with sub-pages and rows) as a reusable template. It appears in the New gallery and list_templates, and is hidden from the sidebar and search.
+
 ## Databases: rows
 
 - **query_database** (`database_id*` `view` `filters` `match` `sorts` `limit` `include_content`): Query rows. Filters/sorts by property name; optionally start from a saved view. Values are human-readable.
@@ -80,8 +86,8 @@
 
 - **list_workspaces**: Workspaces (organizations like "Blackgate") you belong to, your role in each, and which one is active.
 - **get_workspace** (`workspace*`): Workspace details: settings, member count, spaces you can see.
-- **create_workspace** (`name*` `description` `icon` `allowed_email_domains` `require_approval` `default_role`): Create a workspace (organization). You become owner.
-- **update_workspace** (`workspace*` `name` `description` `icon` `banner` `require_approval` `allowed_email_domains` `default_role` `open_space_role`): Change workspace name, description, logo, banner or join rules (admin+).
+- **create_workspace** (`name*` `description` `icon` `require_approval` `default_role`): Create a workspace (organization). You become owner.
+- **update_workspace** (`workspace*` `name` `description` `icon` `banner` `require_approval` `default_role` `open_space_role`): Change workspace name, description, logo, banner or join rules (admin+).
 - **delete_workspace** (`workspace*` `confirm*`): Delete a workspace and all its spaces (owner). Requires confirm: true.
 - **join_workspace** (`invite_code*` `message`): Join a workspace with an invite code.
 - **leave_workspace** (`workspace*`): Leave a workspace.

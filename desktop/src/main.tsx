@@ -12,7 +12,7 @@ function showError(where: string, e: unknown) {
   document.body.appendChild(el);
 }
 
-const harness = q.has('notify') ? 'notify' : q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : null;
+const harness = q.has('notify') ? 'notify' : q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : null;
 
 if (!harness) {
   import('./app/App')
@@ -31,4 +31,10 @@ if (harness === 'editor') import('./editor/__playground').then((m) => m.mountEdi
 if (harness === 'search') import('./search/Harness').then((m) => m.mountSearchHarness()).catch((e) => showError('search harness', e));
 
 // ── core agent: transparent desktop-notification popup window (?notify). Permanent, not a harness. ──
+// ── demo tour agent: TEMP harness (?tour | &scene=N | &manual). Remove before ship. ──
+if (harness === 'tour') import('./onboarding/Harness').then((m) => m.mountTourHarness()).catch((e) => showError('tour harness', e));
+
 if (harness === 'notify') import('./notify').then((m) => m.mountNotify()).catch((e) => showError('notify', e));
+
+// ── templates agent: TEMP harness (?templates | &cat=career | &closed). Remove before ship. ──
+if (harness === 'templates') import('./templates/Harness').then((m) => m.mountTemplatesHarness()).catch((e) => showError('templates harness', e));

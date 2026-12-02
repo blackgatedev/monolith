@@ -71,6 +71,7 @@ for (const def of TEMPLATES) {
         const sc = r.database!;
         const props = new Map(sc.properties.map((p) => [p.id, p]));
         check(sc.properties.filter((p) => p.type === 'title').length === 1, `${tag}: one title prop`);
+        check(new Set(sc.properties.map((p) => p.id)).size === sc.properties.length, `${tag}: unique property ids`);
         check(sc.views.length && sc.views.some((v) => v.id === sc.activeViewId), `${tag}: active view`);
         for (const v of sc.views) {
           if (v.groupBy) check(props.has(v.groupBy), `${tag}: view ${v.name} groupBy`);

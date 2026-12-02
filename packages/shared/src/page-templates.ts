@@ -904,7 +904,7 @@ const CAREER: TemplateDef[] = [
     properties: [
       { ...TITLE_PROPERTY, name: 'Name' },
       { id: 'company', name: 'Company', type: 'text', icon: lucide('Building2') },
-      { id: 'title', name: 'Role', type: 'text', icon: lucide('IdCard') },
+      { id: 'jobTitle', name: 'Role', type: 'text', icon: lucide('IdCard') },
       { id: 'status', name: 'Status', type: 'status', role: 'status', icon: lucide('CircleDashed'), options: [opt('n-reach', 'Reach out', 'gray', 'todo'), opt('n-wait', 'Waiting to hear back', 'yellow', 'inProgress'), opt('n-chat', 'Coffee chat set', 'blue', 'inProgress'), opt('n-conn', 'Connected', 'green', 'complete')] },
       { id: 'met', name: 'Met via', type: 'select', role: 'labels', icon: lucide('Sparkles'), options: [opt('m-fair', 'Career fair', 'blue'), opt('m-li', 'LinkedIn', 'purple'), opt('m-club', 'Club / team', 'orange'), opt('m-class', 'Class', 'green'), opt('m-hack', 'Hackathon', 'pink'), opt('m-ref', 'Intro', 'yellow')] },
       { id: 'last', name: 'Last contact', type: 'date', icon: lucide('History'), dateFormat: 'relative' },
@@ -919,10 +919,10 @@ const CAREER: TemplateDef[] = [
       { ...defaultViewFor(s, 'board', 'Board'), groupBy: 'status', cardProperties: ['company', 'met', 'next'] },
     ],
     rows: [
-      { title: 'Priya Nair', props: { company: 'Stripe', title: 'Software Engineer', status: 'n-chat', met: 'm-fair', last: at(now, -5), next: at(now, 2), notes: 'Works on payments infra; offered a referral after chat' } },
-      { title: 'Marcus Lee', props: { company: 'Lockheed Martin', title: 'Embedded Engineer', status: 'n-wait', met: 'm-club', last: at(now, -10), next: at(now, 4), notes: 'Baja alum, 2023' } },
-      { title: 'Dana Ortiz', props: { company: 'Orbital Labs', title: 'CTO', status: 'n-conn', met: 'm-hack', last: at(now, -2), next: at(now, 30) } },
-      { title: 'Sam Whitaker', props: { company: 'Microsoft', title: 'Recruiter', status: 'n-reach', met: 'm-li', next: at(now, 0) } },
+      { title: 'Priya Nair', props: { company: 'Stripe', jobTitle: 'Software Engineer', status: 'n-chat', met: 'm-fair', last: at(now, -5), next: at(now, 2), notes: 'Works on payments infra; offered a referral after chat' } },
+      { title: 'Marcus Lee', props: { company: 'Lockheed Martin', jobTitle: 'Embedded Engineer', status: 'n-wait', met: 'm-club', last: at(now, -10), next: at(now, 4), notes: 'Baja alum, 2023' } },
+      { title: 'Dana Ortiz', props: { company: 'Orbital Labs', jobTitle: 'CTO', status: 'n-conn', met: 'm-hack', last: at(now, -2), next: at(now, 30) } },
+      { title: 'Sam Whitaker', props: { company: 'Microsoft', jobTitle: 'Recruiter', status: 'n-reach', met: 'm-li', next: at(now, 0) } },
     ],
   })),
 ];
@@ -1371,7 +1371,7 @@ const KNOWLEDGE: TemplateDef[] = [
     ],
     views: (s) => [newView('table', 'Everyone', { sorts: [{ propertyId: 'title', dir: 'asc' }] }), newView('gallery', 'Cards', { cover: 'none', cardProperties: ['company', 'email', 'phone'] }), { ...defaultViewFor(s, 'board', 'By group'), groupBy: 'group', cardProperties: ['email'] }],
     rows: [
-      { title: 'Alex Morgan', props: { email: 'alex@example.com', phone: '+1 407 555 0142', group: 'gp-team', birthday: at(now, 21), city: 'Orlando' } },
+      { title: 'John Morgan', props: { email: 'john@example.com', phone: '+1 407 555 0142', group: 'gp-team', birthday: at(now, 21), city: 'Orlando' } },
       { title: 'Jamie Chen', props: { email: 'jamie@example.com', phone: '+1 321 555 0199', company: 'Orbital Labs', group: 'gp-work', city: 'Remote' } },
       { title: 'Riley Brooks', props: { email: 'riley@example.com', group: 'gp-school', birthday: at(now, 63) } },
       { title: 'Mom', props: { phone: '+1 305 555 0110', group: 'gp-fam', birthday: at(now, 110), city: 'Miami' } },
