@@ -139,8 +139,14 @@ function SyncPill() {
 function WindowControls() {
   const [max, setMax] = useState(false);
   useEffect(() => {
-    void bridge.win.isMaximized().then(setMax);
-    return bridge.win.onResize(() => { void bridge.win.isMaximized().then(setMax); });
+    // Resize events arrive per WM_SIZE (dozens/s while dragging); each isMaximized() is an IPC
+    // round-trip on the native UI thread, so ask once after the resize settles.
+    let t: ReturnType<typeof setTimeout> | null = null;
+    let dead = false;
+    const check = () => { t = null; void bridge.win.isMaximized().then((m) => { if (!dead) setMax(m); }).catch(() => {}); };
+    check();
+    const off = bridge.win.onResize(() => { if (t) clearTimeout(t); t = setTimeout(check, 150); });
+    return () => { dead = true; if (t) clearTimeout(t); off(); };
   }, []);
   return (
     <div className="winctl">

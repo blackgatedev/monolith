@@ -153,8 +153,11 @@ export function reducedMotion(el?: Element | null): boolean {
   if (typeof window === 'undefined') return true;
   if (el?.closest('[data-reduce-motion="true"]')) return true;
   if (document.documentElement.getAttribute('data-reduce-motion') === 'true') return true;
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  // called per banner per frame: reuse one MediaQueryList instead of allocating one each call
+  reduceMq ??= window.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
+  return reduceMq?.matches ?? false;
 }
+let reduceMq: MediaQueryList | null | undefined;
 
 /* ── scheduler ─────────────────────────────────────────────────────────── */
 

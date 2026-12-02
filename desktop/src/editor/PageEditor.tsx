@@ -83,15 +83,25 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
   const wrap = useRef<HTMLDivElement>(null);
   const [findOpen, setFindOpen] = useState(false);
 
-  const flush = useCallback(() => {
+  /** Our own recent saves: an echo of an older save (arriving after a newer flush) must not revert the doc. */
+  const recentSaves = useRef<{ json: unknown; at: number }[]>([]);
+
+  /** Writes pending edits into the store synchronously; returns the persistence promise (if any). */
+  const flush = useCallback((): Promise<unknown> | undefined => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (!pending.current || !latestDoc.current) return;
     pending.current = false;
     const json = latestDoc.current.toJSON();
     lastSaved.current = json;
     lastSeen.current = json;
+    const now = Date.now();
+    recentSaves.current = [{ json, at: now }, ...recentSaves.current.filter((x) => now - x.at < 10_000)].slice(0, 4);
     const rec = useStore.getState().records.get(pageId);
-    if (rec && rec.type === 'page' && !rec.deleted) void updatePage(rec, { content: json });
+    if (rec && rec.type === 'page' && !rec.deleted) {
+      const p = updatePage(rec, { content: json });
+      p.catch((e) => console.warn('[editor] save failed', e));
+      return p;
+    }
   }, [pageId]);
 
   const extensions = useMemo(() => buildExtensions({ pageId, spaceId }), [pageId, spaceId]);
@@ -113,7 +123,7 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, SAVE_DELAY);
     },
-    onBlur: () => flush(),
+    onBlur: () => { flush(); },
   }, [extensions]);
 
   // keep editable in sync with readOnly
@@ -129,19 +139,30 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
       if (content === lastSeen.current) return;
       lastSeen.current = content;
       if (deepEqual(content, lastSaved.current)) return;
+      // stale echo of one of our own earlier saves (the newer save's echo is still in flight)
+      const now = Date.now();
+      if (recentSaves.current.some((x) => now - x.at < 10_000 && deepEqual(content, x.json))) return;
       if (pending.current && editor.isFocused) return; // local edits win; our flush will follow
       lastSaved.current = content;
       if (!editor.isDestroyed) applyExternal(editor, content);
     });
   }, [editor, pageId]);
 
-  // flush on unmount / tab hide / window close
+  // flush on unmount / tab hide / window close / app update restart
   useEffect(() => {
     const onHide = () => { if (document.visibilityState === 'hidden') flush(); };
-    window.addEventListener('beforeunload', flush);
+    const onUnload = () => { flush(); };
+    // capture phase: runs before the sync engine's (bubble) listener drains the outbox
+    const onBeforeUpdate = (e: Event) => {
+      const p = flush();
+      if (p) (e as CustomEvent<{ waitUntil?: (p: Promise<unknown>) => void } | null>).detail?.waitUntil?.(p.catch(() => {}));
+    };
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('monolith:before-update', onBeforeUpdate, true);
     document.addEventListener('visibilitychange', onHide);
     return () => {
-      window.removeEventListener('beforeunload', flush);
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('monolith:before-update', onBeforeUpdate, true);
       document.removeEventListener('visibilitychange', onHide);
       flush();
     };

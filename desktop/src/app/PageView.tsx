@@ -2,7 +2,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ImageIcon, Move, SmilePlus, FileQuestion, Table2 } from 'lucide-react';
 import type { Banner, PageRecord } from '@monolith/shared';
-import { navigate, updatePage, usePage } from '@/store';
+import { navigate, updatePage, usePage, useStore } from '@/store';
 import { useSyncStore } from '@/lib/sync';
 import { IconView } from '@/ui/IconView';
 import { BannerView } from '@/ui/Banner';
@@ -139,7 +139,16 @@ function TitleInput({ page, readOnly }: { page: PageRecord; readOnly: boolean })
     el.style.height = '0px';
     el.style.height = `${el.scrollHeight}px`;
   }, [v]);
-  useEffect(() => () => { if (timer.current) { clearTimeout(timer.current); } }, []);
+  // unmount (navigating away within the debounce window) must save, not drop, the pending title
+  const pendingVal = useRef(v);
+  pendingVal.current = v;
+  useEffect(() => () => {
+    if (!timer.current) return;
+    clearTimeout(timer.current);
+    timer.current = null;
+    const cur = useStore.getState().records.get(pageRef.current.id) as PageRecord | undefined;
+    if (cur && !cur.deleted && pendingVal.current !== cur.title) void updatePage(cur, { title: pendingVal.current });
+  }, []);
 
   const flush = (val: string) => {
     if (timer.current) clearTimeout(timer.current);

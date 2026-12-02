@@ -75,8 +75,12 @@ const get = useStore.getState;
 
 function ingest(recs: AnyRecord[]) {
   if (!recs.length) return;
-  const m = new Map(get().records);
+  const prev = get().records;
+  const m = new Map(prev);
   for (const r of recs) m.set(r.id, r);
+  // derive the child index incrementally (a full rebuild re-sorts every page on each keystroke-save)
+  const prevIdx = childIndexCache.get(prev);
+  if (prevIdx) childIndexCache.set(m, patchChildIndex(prevIdx, prev, recs));
   set({ records: m, version: get().version + 1 });
 }
 
@@ -240,6 +244,41 @@ export function childIndex(records: Map<ID, AnyRecord>): Map<string, PageRecord[
   }
   for (const arr of idx.values()) arr.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
   childIndexCache.set(records, idx);
+  return idx;
+}
+
+const indexKeys = (r: AnyRecord | undefined): string[] => {
+  if (!r || r.type !== 'page' || r.deleted || r.isTemplate) return [];
+  return r.parentId ? [`${r.spaceId}/${r.parentId}`, `*/${r.parentId}`] : [`${r.spaceId}/`];
+};
+/** Apply `changed` to an index built for `prevRecords`. Untouched buckets keep their array identity. */
+function patchChildIndex(prevIdx: Map<string, PageRecord[]>, prevRecords: Map<ID, AnyRecord>, changed: AnyRecord[]): Map<string, PageRecord[]> {
+  const idx = new Map(prevIdx);
+  const copied = new Set<string>();
+  const bucket = (k: string) => {
+    let arr = idx.get(k);
+    if (!copied.has(k)) { arr = arr ? arr.slice() : []; idx.set(k, arr); copied.add(k); }
+    return arr!;
+  };
+  // last write wins when one batch touches the same id twice
+  const latest = new Map<ID, AnyRecord>();
+  for (const r of changed) latest.set(r.id, r);
+  for (const [id, r] of latest) {
+    const old = prevRecords.get(id);
+    for (const k of indexKeys(old)) {
+      const arr = bucket(k);
+      const i = arr.findIndex((x) => x.id === id);
+      if (i >= 0) arr.splice(i, 1);
+    }
+    if (r.type !== 'page') continue;
+    for (const k of indexKeys(r)) {
+      const arr = bucket(k);
+      let lo = 0, hi = arr.length; // upper bound: after equal sortKeys (matches the stable full sort)
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid]!.sortKey > r.sortKey) hi = mid; else lo = mid + 1; }
+      arr.splice(lo, 0, r);
+    }
+  }
+  for (const k of copied) if (!idx.get(k)!.length) idx.delete(k);
   return idx;
 }
 

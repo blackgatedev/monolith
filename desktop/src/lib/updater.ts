@@ -99,7 +99,11 @@ export async function download(): Promise<void> {
         if (ev.event === 'Started') total = ev.data.contentLength ?? 0;
         else if (ev.event === 'Progress') {
           got += ev.data.chunkLength;
-          if (total) set({ progress: Math.min(1, got / total) });
+          // one event per network chunk (thousands per download): re-render only per whole percent
+          if (total) {
+            const p = Math.min(1, Math.floor((got / total) * 100) / 100);
+            if (p !== useUpdater.getState().progress) set({ progress: p });
+          }
         } else if (ev.event === 'Finished') set({ progress: 1 });
       });
       downloaded = true;
