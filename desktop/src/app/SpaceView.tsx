@@ -16,7 +16,7 @@ import { Avatar } from '@/ui/Avatar';
 import { confirm } from '@/ui/Modal';
 import { toast } from '@/ui/Toast';
 import { useMenu } from '@/ui/Popover';
-import { copyText, newPage } from './actions';
+import { copyText, openNew } from './actions';
 import { dropRequest, fetchMembers, useMembers, useRequests } from './members';
 import { relTime } from './format';
 
@@ -99,7 +99,7 @@ function Overview({ space }: { space: SpaceRecord }) {
     <div>
       <div className="section-head">
         <h3>Pages</h3>
-        <Button size="sm" variant="secondary" icon={Plus} onClick={() => void newPage({ spaceId: space.id })}>New page</Button>
+        <Button size="sm" variant="secondary" icon={Plus} onClick={() => void openNew({ spaceId: space.id })}>New page</Button>
       </div>
       {pages.length ? (
         <div className="page-cards">
@@ -121,7 +121,7 @@ function Overview({ space }: { space: SpaceRecord }) {
         <div className="empty-state">
           <div className="empty-title">An empty space</div>
           <div className="empty-body">Start with a page, or a database for tasks and tracking.</div>
-          <Button variant="primary" icon={Plus} onClick={() => void newPage({ spaceId: space.id })}>New page</Button>
+          <Button variant="primary" icon={Plus} onClick={() => void openNew({ spaceId: space.id })}>New page</Button>
         </div>
       )}
     </div>

@@ -17,7 +17,8 @@ import { ContinueCard } from './Handoff';
 import { listenNotifyClicks } from '@/store/notifications';
 import { runAutoInstall } from './aiTools';
 import { selectWorkspaces, switchWorkspace } from '@/store';
-import { newPage } from './actions';
+import { openNew } from './actions';
+import { TemplateGallery } from '@/templates';
 import { loadGoogle } from './external';
 
 const SpaceView = lazy(() => import('./SpaceView').then((m) => ({ default: m.SpaceView })));
@@ -70,6 +71,7 @@ export function Shell({ entering }: { entering?: boolean }) {
       </motion.main>
       <DragGhost />
       <UniversalSearch />
+      <TemplateGallery />
       <CreateSpaceModal />
       <JoinSpaceModal />
       <CreateWorkspaceModal />
@@ -147,7 +149,7 @@ function useShortcuts() {
       }
       if (k === 'k' && !e.shiftKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'all' }); }
       else if (k === 'p' && !e.shiftKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'pages' }); }
-      else if (k === 'n' && !e.shiftKey) { e.preventDefault(); void newPage(); }
+      else if (k === 'n' && !e.shiftKey) { e.preventDefault(); void openNew(); }
       else if (e.key === '\\') { e.preventDefault(); toggleSidebar(); }
       else if (e.key === '[') { e.preventDefault(); goBack(); }
       else if (e.key === ']') { e.preventDefault(); goForward(); }

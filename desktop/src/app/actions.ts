@@ -42,6 +42,13 @@ export async function currentSpaceId(): Promise<string> {
 }
 
 // ── Pages ───────────────────────────────────────────────────────────────────
+/** "New…" entry point: opens the template gallery for the current (or given) space/parent. */
+export async function openNew(opts: { spaceId?: string; parentId?: ID | null; initialCategory?: string } = {}) {
+  const spaceId = opts.spaceId ?? (await currentSpaceId());
+  const { openTemplateGallery } = await import('@/templates');
+  openTemplateGallery({ spaceId, parentId: opts.parentId ?? null, initialCategory: opts.initialCategory });
+}
+
 export async function newPage(opts: { spaceId?: string; parentId?: ID | null; title?: string; open?: boolean } = {}) {
   const spaceId = opts.spaceId ?? (await currentSpaceId());
   const page = await createPage({ spaceId, parentId: opts.parentId ?? null, title: opts.title ?? '' });

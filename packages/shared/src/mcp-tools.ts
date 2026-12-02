@@ -89,8 +89,8 @@ const DEFS_CORE: McpToolDef[] = [
   D('deny_join_request', 'Deny a join request.', { space_id: S('Space id'), user: S('User id, username or name of the requester') }, ['space_id', 'user']),
   D('rotate_invite_code', 'Generate a new invite code (the old one stops working).', { space_id: S('Space id') }, ['space_id']),
   // ── pages ──
-  D('search_pages', 'Full-text search over titles and content. Empty query returns recently edited pages.', { query: S('Search text'), space_id: S('Restrict to a space'), limit: I('Max results', 1, 50, 10) }, ['query']),
-  D('list_pages', 'The page tree of a space (or below a parent), with ids, kinds and nesting. Database rows are summarized as counts.', { space_id: S('Space id (default: first space)'), parent_id: S('List below this page'), depth: I('Levels to expand', 1, 10, 3) }),
+  D('search_pages', 'Full-text search over titles and content. Empty query returns recently edited pages.', { query: S('Search text'), space_id: S('Restrict to a space'), limit: I('Max results', 1, 50, 10), include_templates: B('Also include template pages (hidden by default)', false) }, ['query']),
+  D('list_pages', 'The page tree of a space (or below a parent), with ids, kinds and nesting. Database rows are summarized as counts.', { space_id: S('Space id (default: first space)'), parent_id: S('List below this page'), depth: I('Levels to expand', 1, 10, 3), include_templates: B('Also include template pages (hidden by default)', false) }),
   D('get_page', 'Read a page as Markdown with metadata, row properties (by name) and children. For a database: schema summary and row count.', { page_id: S('Page id') }, ['page_id']),
   D('create_page', 'Create a page from Markdown. parent_id nests it; database_id (or a database parent) creates a row with properties by name.', { title: S('Title'), markdown: markdownArg, space_id: S('Space (default: parent\'s space or first space)'), parent_id: S('Parent page id'), database_id: S('Create as a row of this database'), icon: iconArg, properties: propsArg }, ['title']),
   D('update_page', 'Edit a page: title, icon, banner, width, font, and body Markdown with a mode (replace, append, prepend, insert_after_heading, replace_section).', {
@@ -103,7 +103,7 @@ const DEFS_CORE: McpToolDef[] = [
   D('duplicate_page', 'Deep-copy a page with all sub-pages and database rows.', { page_id: S('Page id'), title: S('Title for the copy (default "<title> (copy)")') }, ['page_id']),
   D('delete_page', 'Move a page (or row) to the trash. Restorable with restore_page.', { page_id: S('Page id') }, ['page_id']),
   D('restore_page', 'Restore a page from the trash.', { page_id: S('Page id') }, ['page_id']),
-  D('list_trash', 'Pages in the trash, newest first.', { space_id: S('Restrict to a space'), limit: I('Max', 1, 200, 50) }),
+  D('list_trash', 'Pages in the trash, newest first.', { space_id: S('Restrict to a space'), limit: I('Max', 1, 200, 50), include_templates: B('Also include template pages (hidden by default)', false) }),
   D('pin_page', 'Pin a page to Home.', { page_id: S('Page id') }, ['page_id']),
   D('unpin_page', 'Unpin a page.', { page_id: S('Page id') }, ['page_id']),
   D('list_recent', 'Recently visited pages and pinned pages.', { limit: I('Max', 1, 50, 15) }),
@@ -125,7 +125,7 @@ const DEFS_CORE: McpToolDef[] = [
   D('add_row_template', 'Add a template for new rows ("New ▾" menu).', { database_id: S('Database id'), name: S('Template name'), icon: iconArg, properties: propsArg, markdown: markdownArg }, ['database_id', 'name']),
   D('delete_row_template', 'Delete a row template.', { database_id: S('Database id'), template: S('Template name or id') }, ['database_id', 'template']),
   // ── rows ──
-  D('query_database', 'Query rows. Filters/sorts by property name; optionally start from a saved view. Values are human-readable.', { database_id: S('Database id'), view: S('Saved view name to apply first'), filters: filtersArg, match: E(['all', 'any'], 'Combine filters', 'all'), sorts: sortsArg, limit: I('Max rows', 1, 500, 50), include_content: B('Include each row body as Markdown', false) }, ['database_id']),
+  D('query_database', 'Query rows. Filters/sorts by property name; optionally start from a saved view. Values are human-readable.', { database_id: S('Database id'), view: S('Saved view name to apply first'), filters: filtersArg, match: E(['all', 'any'], 'Combine filters', 'all'), sorts: sortsArg, limit: I('Max rows', 1, 500, 50), include_content: B('Include each row body as Markdown', false), include_templates: B('Also include template pages (hidden by default)', false) }, ['database_id']),
   D('create_database_row', 'Add a row. Properties by name; options matched by name (created when missing); people by username/name.', { database_id: S('Database id'), title: S('Row title'), properties: propsArg, markdown: markdownArg, template: S('Row template name to start from') }, ['database_id', 'title']),
   D('update_database_row', 'Update a row: title, properties by name, body.', { row_id: S('Row id'), title: S('New title'), properties: propsArg, markdown: markdownArg, mode: E(['replace', 'append', 'prepend'], 'Body mode', 'replace') }, ['row_id']),
   D('bulk_update_rows', 'Set properties on every row matching the filters (e.g. move all "Todo" items to "Doing").', { database_id: S('Database id'), filters: filtersArg, match: E(['all', 'any'], 'Combine filters', 'all'), properties: propsArg, limit: I('Safety cap', 1, 2000, 500) }, ['database_id', 'properties']),
@@ -316,10 +316,23 @@ const TOOLS_CORE = {
     const limit = clampInt(a.limit, 1, 50, 10);
     const spaceId = optStr(a.space_id);
     if (!q.trim()) {
-      const pages = (await s.query({ type: 'page', spaceId })).filter(isLivePage).sort((x, y) => y.updatedAt - x.updatedAt).slice(0, limit);
+      const live = (await s.query({ type: 'page', spaceId })).filter(isLivePage);
+      const pages = (wantTemplates(a) ? live : withoutTemplates(live)).sort((x, y) => y.updatedAt - x.updatedAt).slice(0, limit);
       return { results: pages.map((p) => ({ ...brief(p), snippet: snippet(p) })) };
     }
-    const hits = (await s.search(q, limit * 2)).filter((h) => !spaceId || h.spaceId === spaceId).slice(0, limit);
+    let hits = (await s.search(q, limit * 3)).filter((h) => !spaceId || h.spaceId === spaceId);
+    if (!wantTemplates(a)) {
+      const spaceIds = [...new Set(hits.map((h) => h.spaceId))];
+      const hidden = new Set<string>();
+      for (const sid of spaceIds) {
+        const all = (await s.query({ type: 'page', spaceId: sid })).filter(isLivePage);
+        if (!all.some((p) => p.isTemplate)) continue;
+        const byId = new Map(all.map((p) => [p.id, p]));
+        for (const p of all) if (inTemplate(p, byId)) hidden.add(p.id);
+      }
+      hits = hits.filter((h) => !hidden.has(h.id));
+    }
+    hits = hits.slice(0, limit);
     const recs = await Promise.all(hits.map((h) => s.get(h.id)));
     return {
       results: hits.map((h, i) => {
@@ -335,8 +348,9 @@ const TOOLS_CORE = {
     const spaceId = parent?.spaceId ?? optStr(a.space_id) ?? (await defaultSpace(s)).id;
     const depth = clampInt(a.depth, 1, 10, 3);
     const ctx = await spaceContext(s, spaceId);
+    const visible = wantTemplates(a) ? ctx.pages : withoutTemplates(ctx.pages);
     const kids = new Map<string | null, PageRecord[]>();
-    for (const p of ctx.pages) { const k = p.parentId; (kids.get(k) ?? kids.set(k, []).get(k)!).push(p); }
+    for (const p of visible) { const k = p.parentId; (kids.get(k) ?? kids.set(k, []).get(k)!).push(p); }
     let count = 0;
     const build = (pid: string | null, d: number): unknown[] => (kids.get(pid) ?? []).sort(bySort).slice(0, 200).map((p) => {
       count++;
@@ -733,6 +747,10 @@ const TOOLS_CORE = {
   // ── rows ────────────────────────────────────────────────────────────────────
   async query_database(a, s) {
     const db = await mustDatabase(s, reqStr(a.database_id, 'database_id'));
+    if (!wantTemplates(a)) {
+      const ctxT = await spaceContext(s, db.spaceId);
+      if (inTemplate(db, ctxT.byId)) throw new McpToolError('That database is part of a template. Pass include_templates: true to read it.', 'invalid');
+    }
     const schema = db.database!;
     let rows = await dbRows(s, db);
     if (optStr(a.view)) rows = applyView(rows, schema, mustView(schema, String(a.view)), { userId: s.userId }).rows;
@@ -811,7 +829,8 @@ const TOOLS_CORE = {
     const horizon = sod + (days + 1) * 86_400_000;
     const tasks: { t: Record<string, unknown>; due: number | null }[] = [];
     for (const sp of spaces) {
-      const pages = (await s.query({ type: 'page', spaceId: sp.id })).filter(isLivePage);
+      const livePages = (await s.query({ type: 'page', spaceId: sp.id })).filter(isLivePage);
+      const pages = wantTemplates(a) ? livePages : withoutTemplates(livePages);
       for (const db of pages) {
         if (db.kind !== 'database' || !db.database) continue;
         const roles = taskRoles(db.database);
@@ -1689,6 +1708,21 @@ async function uploadFrom(s: RecordSource, spaceId: string, src: { url?: string;
 
 // ── small helpers ───────────────────────────────────────────────────────────
 function isLivePage(r: AnyRecord): r is PageRecord { return r.type === 'page' && !r.deleted; }
+/** Templates (and everything inside one) are hidden from normal listings unless asked for. */
+const wantTemplates = (a: Args) => a.include_templates === true || a.includeTemplates === true;
+function inTemplate(p: PageRecord, byId: Map<string, PageRecord>): boolean {
+  let cur: PageRecord | undefined = p;
+  for (let i = 0; cur && i < 64; i++) {
+    if (cur.isTemplate) return true;
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+  }
+  return false;
+}
+function withoutTemplates(pages: PageRecord[]): PageRecord[] {
+  if (!pages.some((p) => p.isTemplate)) return pages;
+  const byId = new Map(pages.map((p) => [p.id, p]));
+  return pages.filter((p) => !inTemplate(p, byId));
+}
 const bySort = (a: PageRecord, b: PageRecord) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0);
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 
@@ -1800,7 +1834,7 @@ const DEFS_WAVE2: McpToolDef[] = [
   D('claim_task', 'Start working on a task: assigns it to the user you work for, sets status to In progress, adds a note, and links your presence session. Refuses if another AI is on it (unless force).', { task: taskArg, space: S('Space id/name to search in'), database: S('Database id/name to search in'), session_id: S('Your presence session'), force: B('Claim even if another AI is working on it', false) }, ['task']),
   D('finish_task', 'Finish a task: picks the status matching the outcome (Done/Fixed ONLY when outcome is done; implemented_untested → "Implemented – untested"/In review; bugged → "Implemented – bugged"/"Reopened"; blocked → Blocked), appends a summary note, ends the presence session.', { task: taskArg, outcome: E(OUTCOMES, 'Honest outcome. Use done ONLY if tests pass and the user\'s criteria are met.'), summary: S('What was done / what is wrong'), session_id: S('Your presence session'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'outcome', 'summary']),
   D('add_task_note', 'Append a timestamped note to a task\'s body.', { task: taskArg, markdown: markdownArg, session_id: S('Your presence session (for the label)'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'markdown']),
-  D('find_work', 'Smart entry point for "what\'s the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.', { query: S('Free text, e.g. "golf" or "bugs on golf"'), space: S('Space id/name'), workspace: wsArg, database: S('Database id/name'), kind: E(['todo', 'bugs', 'any'], 'Task lists or bug trackers', 'any'), mine_only: B('Only tasks assigned to the user', false), status: E(['open', 'inProgress', 'all'], 'Which tasks', 'open'), limit: I('Max rows', 1, 300, 60) }),
+  D('find_work', 'Smart entry point for "what\'s the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.', { query: S('Free text, e.g. "golf" or "bugs on golf"'), space: S('Space id/name'), workspace: wsArg, database: S('Database id/name'), kind: E(['todo', 'bugs', 'any'], 'Task lists or bug trackers', 'any'), mine_only: B('Only tasks assigned to the user', false), status: E(['open', 'inProgress', 'all'], 'Which tasks', 'open'), limit: I('Max rows', 1, 300, 60), include_templates: B('Also include template pages (hidden by default)', false) }),
   // notifications
   D('list_notifications', 'Your notifications (newest first).', { unread_only: B('Only unread', false), limit: I('Max', 1, 100, 20) }),
   D('mark_notifications_read', 'Mark notifications read.', { ids: arr(S('Notification id'), 'Ids; omit with all=true'), all: B('Mark everything read') }),
@@ -1932,12 +1966,13 @@ function sessionOut(x: AiSession) {
 }
 
 interface TaskDb { db: PageRecord; roles: TaskRoles; space: SpaceRecord }
-async function taskDatabases(s: RecordSource, scope: { spaceIds?: Set<string>; kind?: 'todo' | 'bugs' | 'any' } = {}): Promise<{ dbs: TaskDb[]; pages: Map<string, PageRecord[]> }> {
+async function taskDatabases(s: RecordSource, scope: { spaceIds?: Set<string>; kind?: 'todo' | 'bugs' | 'any'; includeTemplates?: boolean } = {}): Promise<{ dbs: TaskDb[]; pages: Map<string, PageRecord[]> }> {
   const out: TaskDb[] = [];
   const pages = new Map<string, PageRecord[]>();
   for (const sp of await liveSpaces(s)) {
     if (scope.spaceIds && !scope.spaceIds.has(sp.id)) continue;
-    const ps = (await s.query({ type: 'page', spaceId: sp.id })).filter(isLivePage);
+    const live = (await s.query({ type: 'page', spaceId: sp.id })).filter(isLivePage);
+    const ps = scope.includeTemplates ? live : withoutTemplates(live);
     pages.set(sp.id, ps);
     for (const db of ps) {
       if (db.kind !== 'database' || !db.database) continue;
@@ -2347,7 +2382,7 @@ const TOOLS_WAVE2 = {
     const scope: string[] = [];
     if (optStr(a.space)) { const sp = await findSpaceByKey(s, String(a.space)); if (!sp) throw new McpToolError(`No space "${String(a.space)}".`, 'not_found'); spaceIds = new Set([sp.id]); scope.push(`space ${sp.name}`); }
     if (optStr(a.workspace)) { const { ws } = await resolveWorkspace(s, String(a.workspace)); spaceIds = new Set(spaces.filter((x) => x.workspaceId === ws.id).map((x) => x.id)); scope.push(`workspace ${ws.name}`); }
-    const { dbs: all, pages } = await taskDatabases(s, { spaceIds, kind });
+    const { dbs: all, pages } = await taskDatabases(s, { spaceIds, kind, includeTemplates: wantTemplates(a) });
     let dbs = all;
     if (optStr(a.database)) { const k = String(a.database); dbs = all.filter((d) => d.db.id === k || fuzzy(k, d.db.title) > 0); scope.push(`database ${k}`); }
     if (words && !optStr(a.space) && !optStr(a.database)) {

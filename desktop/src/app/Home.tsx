@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import { motion, LayoutGroup, AnimatePresence } from 'motion/react';
 import {
-  FileText, Table2, CalendarDays, SquareKanban, ListTodo, Bug, NotebookPen, FileUp, MoreHorizontal, Pencil, Check, ImageIcon, Move, Plus, GripVertical, X, ChevronDown, RotateCcw,
+  FileText, Table2, CalendarDays, SquareKanban, ListTodo, Bug, NotebookPen, FileUp, MoreHorizontal, LayoutTemplate, Pencil, Check, ImageIcon, Move, Plus, GripVertical, X, ChevronDown, RotateCcw,
 } from 'lucide-react';
 import type { Banner, HomeConfig, HomeWidget, QuickAction, WidgetType } from '@monolith/shared';
 import { defaultHome, newId } from '@monolith/shared';
@@ -14,7 +14,7 @@ import { BannerPickerPopover } from '@/ui/BannerPicker';
 import { useMenu, type MenuItem } from '@/ui/Popover';
 import { Tooltip } from '@/ui/Tooltip';
 import { Button } from '@/ui/Button';
-import { createDatabase, newPage } from './actions';
+import { createDatabase, newPage, openNew } from './actions';
 import { interpolate } from './format';
 import { WIDGETS } from './HomeWidgets';
 import { useSyncStore } from '@/lib/sync';
@@ -39,8 +39,8 @@ function InitialSync() {
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 export const QUICK_ACTIONS: Record<QuickAction, { label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }>; run: () => unknown }> = {
-  blank: { label: 'Blank page', icon: FileText, run: () => newPage() },
-  database: { label: 'Database', icon: Table2, run: () => createDatabase('blank') },
+  blank: { label: 'Blank page', icon: FileText, run: () => openNew() },
+  database: { label: 'Database', icon: Table2, run: () => openNew() },
   calendar: { label: 'Calendar', icon: CalendarDays, run: () => createDatabase('calendar') },
   board: { label: 'Board', icon: SquareKanban, run: () => createDatabase('board') },
   todo: { label: 'Todo list', icon: ListTodo, run: () => createDatabase('todo') },
@@ -204,10 +204,13 @@ function QuickActions({ home, setHome }: { home: HomeConfig; setHome: (p: Partia
     const next = has ? home.quickActions.filter((x) => x !== a) : order.filter((x) => x === a || home.quickActions.includes(x));
     setHome({ quickActions: next });
   };
-  const items: MenuItem[] = (Object.keys(QUICK_ACTIONS) as QuickAction[]).map((a, i) => ({
-    id: a, label: QUICK_ACTIONS[a].label, icon: QUICK_ACTIONS[a].icon, checked: home.quickActions.includes(a), section: i === 0 ? 'Show on home' : undefined,
-    onSelect: () => toggle(a),
-  }));
+  const items: MenuItem[] = [
+    { id: 'gallery', label: 'Browse all templates', icon: LayoutTemplate, onSelect: () => void openNew() },
+    ...(Object.keys(QUICK_ACTIONS) as QuickAction[]).map((a, i) => ({
+      id: a, label: QUICK_ACTIONS[a].label, icon: QUICK_ACTIONS[a].icon, checked: home.quickActions.includes(a), section: i === 0 ? 'Show on home' : undefined,
+      separatorBefore: i === 0, onSelect: () => toggle(a),
+    })),
+  ];
   return (
     <div className="quick-actions">
       {home.quickActions.map((a, i) => {

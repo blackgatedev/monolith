@@ -11,7 +11,7 @@ import { AvatarStack } from '@/ui/Avatar';
 import { useMenu } from '@/ui/Popover';
 import { useContextMenu } from '@/ui/ContextMenu';
 import { confirm } from '@/ui/Modal';
-import { movePage, newPage } from './actions';
+import { movePage, openNew } from './actions';
 import { pageMenuItems } from './PageMenu';
 import { startRename, setExpanded, toggleExpanded, useExpanded, useTree } from './treeState';
 import { useMembers } from './members';
@@ -131,7 +131,7 @@ export const SpaceNode = memo(function SpaceNode({ id }: { id: ID }) {
 
   const items = [
     { id: 'open', label: 'Space overview', icon: LayoutDashboard, onSelect: () => navigate({ name: 'space', id }) },
-    { id: 'new', label: 'New page', icon: Plus, onSelect: () => void newPage({ spaceId: id }) },
+    { id: 'new', label: 'New page', icon: Plus, onSelect: () => void openNew({ spaceId: id }) },
     ...(space.storage === 'cloud' ? [{ id: 'members', label: 'Members', icon: Users, onSelect: () => navigate({ name: 'space', id, tab: 'members' }) }] : []),
     { id: 'settings', label: 'Space settings', icon: Settings2, onSelect: () => navigate({ name: 'space', id, tab: 'settings' }) },
     {
@@ -164,7 +164,7 @@ export const SpaceNode = memo(function SpaceNode({ id }: { id: ID }) {
         {space.storage === 'cloud' && members.length <= 1 && <Cloud size={12} strokeWidth={1.7} className="sb-row-meta" />}
         <span className="sb-row-actions">
           <button ref={more} className="mono-iconbtn xs" aria-label="Space options" onClick={(e) => { e.stopPropagation(); more.current && menu.open(more.current); }}><MoreHorizontal size={14} /></button>
-          <button className="mono-iconbtn xs" aria-label="New page" onClick={(e) => { e.stopPropagation(); void newPage({ spaceId: id }); }}><Plus size={14} /></button>
+          <button className="mono-iconbtn xs" aria-label="New page" onClick={(e) => { e.stopPropagation(); void openNew({ spaceId: id }); }}><Plus size={14} /></button>
         </span>
       </div>
       <Collapse open={expanded}>
@@ -200,7 +200,7 @@ const Children = memo(function Children({ spaceId, parentId, depth }: { spaceId:
   if (!kids.length) {
     return (
       <div className="sb-row tree-empty" style={{ paddingLeft: 6 + depth * INDENT + 20 }}>
-        {parentId ? 'No pages inside' : <button className="tree-empty-btn" onClick={() => void newPage({ spaceId })}><Plus size={13} /> Add a page</button>}
+        {parentId ? 'No pages inside' : <button className="tree-empty-btn" onClick={() => void openNew({ spaceId })}><Plus size={13} /> Add a page</button>}
       </div>
     );
   }
@@ -252,7 +252,7 @@ const TreeRow = memo(function TreeRow({ id, depth }: { id: ID; depth: number }) 
         {aiHere && <AiDot />}
         <span className="sb-row-actions">
           <button ref={more} className="mono-iconbtn xs" aria-label="Page options" onClick={(e) => { e.stopPropagation(); more.current && menu.open(more.current); }}><MoreHorizontal size={14} /></button>
-          {!isDb && <button className="mono-iconbtn xs" aria-label="Add subpage" onClick={(e) => { e.stopPropagation(); void newPage({ spaceId: page.spaceId, parentId: id }); }}><Plus size={14} /></button>}
+          {!isDb && <button className="mono-iconbtn xs" aria-label="Add subpage" onClick={(e) => { e.stopPropagation(); void openNew({ spaceId: page.spaceId, parentId: id }); }}><Plus size={14} /></button>}
         </span>
       </div>
       {!isDb && (

@@ -261,7 +261,8 @@ export async function createDatabaseFromTemplate(spaceId: string, template: Data
 }
 
 type RecordsInput = Map<ID, AnyRecord> | Iterable<AnyRecord>;
-const iter = (r: RecordsInput): Iterable<AnyRecord> => (r instanceof Map ? r.values() : r);
+/** Records without template databases (their rows then have no parent db and drop out of task lists). */
+const iter = (r: RecordsInput): Iterable<AnyRecord> => [...(r instanceof Map ? r.values() : r)].filter((x) => !(x.type === 'page' && x.isTemplate));
 
 /** Open tasks due today or overdue, across every database (most overdue first). */
 export function getTodayTasks(records: RecordsInput): TaskItem[] {

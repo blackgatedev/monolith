@@ -12,7 +12,11 @@ function showError(where: string, e: unknown) {
   document.body.appendChild(el);
 }
 
-const harness = q.has('notify') ? 'notify' : q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : null;
+// Preview harnesses exist only in dev builds; `?notify` (the desktop popup window) is permanent.
+const devHarness = import.meta.env.DEV
+  ? (q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : null)
+  : null;
+const harness = q.has('notify') ? 'notify' : devHarness;
 
 if (!harness) {
   import('./app/App')
@@ -21,20 +25,20 @@ if (!harness) {
 }
 
 // ── TEMP preview harnesses (?intro | ?auth | ?banners | ?db). Remove before ship. ──
-if (harness === 'intro') import('./intro/Harness').then((m) => m.mountIntroHarness()).catch((e) => showError('intro harness', e));
-if (harness === 'db') import('./database/__playground').then((m) => m.mountDbHarness()).catch((e) => showError('db harness', e));
+if (import.meta.env.DEV && harness === 'intro') import('./intro/Harness').then((m) => m.mountIntroHarness()).catch((e) => showError('intro harness', e));
+if (import.meta.env.DEV && harness === 'db') import('./database/__playground').then((m) => m.mountDbHarness()).catch((e) => showError('db harness', e));
 
 // ── editor agent: TEMP harness (?editor | ?editor=stress). Remove before ship. ──
-if (harness === 'editor') import('./editor/__playground').then((m) => m.mountEditorHarness()).catch((e) => showError('editor harness', e));
+if (import.meta.env.DEV && harness === 'editor') import('./editor/__playground').then((m) => m.mountEditorHarness()).catch((e) => showError('editor harness', e));
 
 // ── search agent: TEMP harness (?search | ?search=<query> | &stress). Remove before ship. ──
-if (harness === 'search') import('./search/Harness').then((m) => m.mountSearchHarness()).catch((e) => showError('search harness', e));
+if (import.meta.env.DEV && harness === 'search') import('./search/Harness').then((m) => m.mountSearchHarness()).catch((e) => showError('search harness', e));
 
 // ── core agent: transparent desktop-notification popup window (?notify). Permanent, not a harness. ──
 // ── demo tour agent: TEMP harness (?tour | &scene=N | &manual). Remove before ship. ──
-if (harness === 'tour') import('./onboarding/Harness').then((m) => m.mountTourHarness()).catch((e) => showError('tour harness', e));
+if (import.meta.env.DEV && harness === 'tour') import('./onboarding/Harness').then((m) => m.mountTourHarness()).catch((e) => showError('tour harness', e));
 
 if (harness === 'notify') import('./notify').then((m) => m.mountNotify()).catch((e) => showError('notify', e));
 
 // ── templates agent: TEMP harness (?templates | &cat=career | &closed). Remove before ship. ──
-if (harness === 'templates') import('./templates/Harness').then((m) => m.mountTemplatesHarness()).catch((e) => showError('templates harness', e));
+if (import.meta.env.DEV && harness === 'templates') import('./templates/Harness').then((m) => m.mountTemplatesHarness()).catch((e) => showError('templates harness', e));

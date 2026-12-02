@@ -75,7 +75,7 @@ async function newTask() {
   const s = getState();
   const st = selectSettings(s);
   let db = st?.inboxDatabaseId ? (s.records.get(st.inboxDatabaseId) as PageRecord | undefined) : undefined;
-  if (!db || db.deleted) db = [...s.records.values()].find((r): r is PageRecord => r.type === 'page' && !r.deleted && r.kind === 'database' && isTaskDatabase(r.database));
+  if (!db || db.deleted) db = [...s.records.values()].find((r): r is PageRecord => r.type === 'page' && !r.deleted && !r.isTemplate && r.kind === 'database' && isTaskDatabase(r.database));
   if (!db) { const a = await lazyActions(); await a.createDatabase('todo'); return; }
   const row = await createPage({ spaceId: db.spaceId, parentId: db.id, title: '' });
   navigate({ name: 'page', id: row.id });
@@ -129,7 +129,7 @@ function bestByName<T>(items: T[], name: (t: T) => string, q: string): T | null 
 
 export function databases(records: Map<ID, AnyRecord>): PageRecord[] {
   const out: PageRecord[] = [];
-  for (const r of records.values()) if (r.type === 'page' && !r.deleted && r.kind === 'database') out.push(r);
+  for (const r of records.values()) if (r.type === 'page' && !r.deleted && !r.isTemplate && r.kind === 'database') out.push(r);
   return out;
 }
 

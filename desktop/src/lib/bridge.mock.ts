@@ -119,8 +119,14 @@ export function createMockBridge(): MonolithBridge {
         const q = text.toLowerCase();
         const m = await all();
         const res: { id: string; title: string; snippet: string; spaceId: string }[] = [];
+        // templates (and their contents) never appear in normal search
+        const inTpl = (rec: AnyRecord): boolean => {
+          let cur: AnyRecord | undefined = rec;
+          for (let i = 0; cur && cur.type === 'page' && i < 64; i++) { if (cur.isTemplate) return true; cur = cur.parentId ? m.get(cur.parentId) : undefined; }
+          return false;
+        };
         for (const r of m.values()) {
-          if (r.type !== 'page' || r.deleted) continue;
+          if (r.type !== 'page' || r.deleted || inTpl(r)) continue;
           const body = JSON.stringify(r.content ?? '').replace(/"(type|attrs|marks)":"?[^,}]*"?/g, '').toLowerCase();
           const ti = r.title.toLowerCase().indexOf(q);
           const bi = body.indexOf(q);

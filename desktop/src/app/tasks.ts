@@ -27,7 +27,7 @@ export function dueOf(row: PageRecord, db: PageRecord): DateValue | null {
 export function collect(records: Map<ID, AnyRecord>): Task[] {
   const dbs = new Map<ID, PageRecord>();
   for (const r of records.values()) {
-    if (r.type === 'page' && !r.deleted && r.kind === 'database' && r.database && (role(r, 'due') || role(r, 'done') || role(r, 'status'))) dbs.set(r.id, r);
+    if (r.type === 'page' && !r.deleted && !r.isTemplate && r.kind === 'database' && r.database && (role(r, 'due') || role(r, 'done') || role(r, 'status'))) dbs.set(r.id, r);
   }
   if (!dbs.size) return [];
   const out: Task[] = [];

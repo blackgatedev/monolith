@@ -11,7 +11,7 @@ import { IconView } from '@/ui/IconView';
 import { Tooltip } from '@/ui/Tooltip';
 import { AvatarStack } from '@/ui/Avatar';
 import { useShallow } from 'zustand/react/shallow';
-import { newPage } from './actions';
+import { openNew } from './actions';
 import { PageMenuButton } from './PageMenu';
 import { AiPill } from './ai/AiActivity';
 import { DevicesButton } from './Handoff';
@@ -47,7 +47,7 @@ export function Titlebar() {
         <SyncPill />
         {route.name === 'page' && <PageMenuButton id={route.id} />}
         <Tooltip content="New page" shortcut="Ctrl N">
-          <button className="tb-new" onClick={() => void newPage()}><Plus size={15} strokeWidth={1.8} /><span>New</span></button>
+          <button className="tb-new" onClick={() => void openNew()}><Plus size={15} strokeWidth={1.8} /><span>New</span></button>
         </Tooltip>
         {isTauri && <WindowControls />}
       </div>

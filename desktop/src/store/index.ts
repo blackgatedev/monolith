@@ -226,7 +226,7 @@ export function childIndex(records: Map<ID, AnyRecord>): Map<string, PageRecord[
   if (idx) return idx;
   idx = new Map();
   for (const r of records.values()) {
-    if (r.type !== 'page' || r.deleted) continue;
+    if (r.type !== 'page' || r.deleted || r.isTemplate) continue;
     const k = `${r.spaceId}/${r.parentId ?? ''}`;
     let arr = idx.get(k);
     if (!arr) idx.set(k, (arr = []));
