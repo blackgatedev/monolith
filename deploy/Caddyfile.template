@@ -1,0 +1,36 @@
+# Rendered by install.sh to /etc/caddy/Caddyfile (DOMAIN and ACME_EMAIL substituted).
+{
+	email __ACME_EMAIL__
+}
+
+__DOMAIN__ {
+	encode zstd gzip
+
+	# Uploads are capped by the app (MAX_UPLOAD_MB); keep the proxy a bit above that.
+	request_body {
+		max_size 64MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# WebSocket upgrades (/sync/ws) are proxied automatically by reverse_proxy.
+	reverse_proxy 127.0.0.1:8787 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+
+	log {
+		output file /var/log/caddy/monolith.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}

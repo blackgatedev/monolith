@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Monolith off-site backup (after the server's 03:00 local SQLite backup)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

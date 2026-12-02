@@ -1,0 +1,147 @@
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { FastifyInstance } from 'fastify';
+import type { AssetRecord } from '@monolith/shared';
+import { newId } from './ids.ts';
+import { atLeast, roleOf, sharesSpace, userScopeOf } from './access.ts';
+import { authenticate, uid } from './auth.ts';
+import { config } from './config.ts';
+import { bad, forbidden, HttpError, notFound } from './http.ts';
+import { getRecord, serverCreate, serverWrite } from './records.ts';
+
+const ID_RE = /^[A-Za-z0-9_\-:.]{1,128}$/;
+const HASH_RE = /^[a-f0-9]{64}$/;
+
+export const assetPath = (sha: string) => path.join(config.assetsDir, sha.slice(0, 2), sha);
+
+function canWrite(userId: string, spaceId: string) {
+  const owner = userScopeOf(spaceId);
+  if (owner !== null) return owner === userId;
+  return atLeast(roleOf(userId, spaceId), 'editor');
+}
+
+function canRead(userId: string, spaceId: string) {
+  const owner = userScopeOf(spaceId);
+  // Avatars / profile assets: readable by anyone sharing a space with the owner.
+  if (owner !== null) return owner === userId || sharesSpace(userId, owner);
+  return roleOf(userId, spaceId) !== null;
+}
+
+function decodeHeader(v: string | string[] | undefined): string | undefined {
+  const s = Array.isArray(v) ? v[0] : v;
+  if (s === undefined) return undefined;
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+export interface StoreAssetInput {
+  id: string;
+  /** Required for a new asset; must match an existing record's space. */
+  spaceId?: string;
+  name?: string;
+  mime?: string;
+  body: Readable | Uint8Array;
+  declaredSize?: number;
+}
+
+/** The single upload path (REST PUT and MCP): permission check, hash, store, upsert record, broadcast. */
+export async function storeAsset(me: string, input: StoreAssetInput): Promise<AssetRecord> {
+  const { id } = input;
+  if (!ID_RE.test(id)) throw bad('invalid_id');
+  const existing = getRecord(id);
+  if (existing && existing.type !== 'asset') throw forbidden();
+  const spaceId = existing?.spaceId ?? input.spaceId;
+  if (!spaceId) throw bad('missing_space');
+  if (existing && input.spaceId && input.spaceId !== existing.spaceId) throw forbidden();
+  if (!canWrite(me, spaceId)) throw forbidden();
+  if (input.declaredSize !== undefined && Number.isFinite(input.declaredSize) && input.declaredSize > config.maxUploadBytes) {
+    throw new HttpError(413, 'too_large');
+  }
+  const mime = (input.mime ?? 'application/octet-stream').split(';')[0]!.trim() || 'application/octet-stream';
+  const name = input.name ?? (existing as AssetRecord | null)?.name ?? 'file';
+
+  // Stream to a temp file while hashing; enforce the size limit ourselves.
+  const tmp = path.join(config.tmpDir, `${newId()}.part`);
+  const hash = createHash('sha256');
+  let size = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      size += chunk.length;
+      if (size > config.maxUploadBytes) return cb(new HttpError(413, 'too_large'));
+      hash.update(chunk);
+      cb(null, chunk);
+    },
+  });
+  const source = input.body instanceof Uint8Array ? Readable.from([Buffer.from(input.body)]) : input.body;
+  try {
+    await pipeline(source, meter, createWriteStream(tmp));
+  } catch (e) {
+    await rm(tmp, { force: true });
+    throw e instanceof HttpError ? e : bad('upload_failed');
+  }
+  if (size === 0) {
+    await rm(tmp, { force: true });
+    throw bad('empty_body');
+  }
+  const sha = hash.digest('hex');
+  const dest = assetPath(sha);
+  const already = await stat(dest).then(() => true, () => false);
+  if (already) await rm(tmp, { force: true });
+  else {
+    await mkdir(path.dirname(dest), { recursive: true });
+    await rename(tmp, dest);
+  }
+
+  const fields = { name: name.slice(0, 255), mime, size, sha256: sha };
+  return (existing
+    ? serverWrite(id, fields)
+    : serverCreate({
+        id, type: 'asset', spaceId, createdAt: Date.now(), updatedAt: Date.now(), createdBy: me, updatedBy: me,
+        deleted: false, seq: 0, ...fields,
+      } satisfies AssetRecord)) as AssetRecord;
+}
+
+export async function assetRoutes(app: FastifyInstance) {
+  // Raw-body route: replace all parsers so the request stream reaches the handler untouched.
+  app.register(async (r) => {
+    r.removeAllContentTypeParsers();
+    r.addContentTypeParser('*', (_req, _payload, done) => done(null));
+
+    r.put<{ Params: { id: string } }>('/assets/:id', { bodyLimit: config.maxUploadBytes }, async (req) => {
+      await authenticate(req);
+      return storeAsset(uid(req), {
+        id: req.params.id,
+        spaceId: req.headers['x-space-id'] as string | undefined,
+        name: decodeHeader(req.headers['x-asset-name']),
+        mime: req.headers['content-type'],
+        body: req.raw,
+        declaredSize: req.headers['content-length'] ? Number(req.headers['content-length']) : undefined,
+      });
+    });
+  });
+
+  app.get<{ Params: { id: string } }>('/assets/:id', async (req, reply) => {
+    await authenticate(req, { allowQuery: true });
+    const rec = getRecord(req.params.id);
+    if (!rec || rec.type !== 'asset' || rec.deleted || !HASH_RE.test(rec.sha256 ?? '')) throw notFound();
+    if (!canRead(uid(req), rec.spaceId)) throw notFound();
+    const file = assetPath(rec.sha256);
+    const st = await stat(file).catch(() => null);
+    if (!st) throw notFound('bytes_missing');
+    const etag = `"${rec.sha256}"`;
+    reply
+      .header('ETag', etag)
+      .header('Cache-Control', 'private, max-age=31536000, immutable')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(rec.name || 'file')}`);
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    return reply.type(rec.mime || 'application/octet-stream').header('Content-Length', st.size).send(createReadStream(file));
+  });
+}

@@ -1,0 +1,200 @@
+# Monolith desktop core (Tauri 2)
+
+The Rust side of Monolith. It owns everything native: the local SQLite store, OS keyring, the
+content-addressed asset store and `monolith://` protocol, backups, the local MCP endpoint, the
+OAuth loopback receiver and window helpers. The UI reaches all of it through
+`desktop/src/lib/bridge.tauri.ts`, which implements `MonolithBridge` (`packages/shared/src/bridge.ts`)
+with the same semantics as `bridge.mock.ts`.
+
+## Run
+
+```sh
+cd desktop
+npm run app:dev            # = tauri dev (starts Vite on :1420 via beforeDevCommand)
+# Vite already running on :1420? Reuse it:
+npx tauri dev --config '{"build":{"beforeDevCommand":""}}'
+npx tauri build --debug    # debug installer/exe in src-tauri/target/debug
+npm run app:build          # release (NSIS + MSI) in src-tauri/target/release/bundle
+cd src-tauri && cargo test # store, backup round-trip, MCP and OAuth tests
+```
+
+Rust: `export PATH="$HOME/.cargo/bin:$PATH"` in Git Bash. Logs: `RUST_LOG=monolith_lib=debug`.
+
+## Layout
+
+| File | What |
+|---|---|
+| `src/lib.rs` | Builder: plugins (single-instance, opener, dialog), `monolith` protocol, state, auto-backup timer, exit backup, show-on-load |
+| `src/store.rs` | SQLite store (no Tauri types; unit-tested) |
+| `src/db.rs` | `db_*`, `outbox_*`, `kv_*` commands |
+| `src/assets.rs` | Asset store, `assets_*` commands, `monolith://` handler |
+| `src/backup.rs` | Snapshots, rotation, restore, `.monolith` export/import |
+| `src/mcp.rs` | Local MCP Streamable-HTTP server (axum) |
+| `src/oauth.rs` | One-shot loopback receiver |
+| `src/secrets.rs` | `keyring` (service `app.monolith.desktop`) |
+| `src/window.rs` | `win_show`, native file picker, `app_platform` |
+| `src/search.rs` | Universal search index (trigram + unicode61 FTS5), `search_query` / `search_reindex` |
+| `src/notify.rs` | Custom popup window `notify`, focus detection (Focus Assist / DND / fullscreen) |
+| `src/aitools.rs` | Skill + MCP config install for Claude Code, Codex, Cursor, Gemini CLI, Claude Desktop |
+| `src/power.rs` | `power://event` (suspend/resume/lock/unlock), `app_device_name` |
+| `icons/make_spark.py` | Draws the 1024 px spark; then `npx tauri icon icons/spark-1024.png` |
+| `scripts/mcp-test.sh` | curl smoke test for the running MCP endpoint |
+
+Data lives in `app_data_dir` (`%APPDATA%\app.monolith.desktop` on Windows):
+`monolith.db` (WAL), `assets/<sha[0..2]>/<sha256>`, `backups/`.
+
+## Store
+
+Tables: `records(rid, id UNIQUE, type, space_id, data JSON, updated_at, deleted, rev)`,
+`outbox(mid, rec_id, data, attempts, queued_at)`, `kv`, `meta` (rev counter, last backup rev),
+`asset_map(id, sha256)` and FTS5 `fts(id, space_id, title, body)` keyed by `rid`. `body` is the
+plain text from walking the ProseMirror JSON `text` nodes. Only non-deleted pages are indexed.
+
+* `mutate`: `next = {...existing, ...patch, id, type, spaceId, updatedAt: ts}`, and on create it
+  also fills `createdAt ??= ts`, `seq ??= 0`, `deleted ??= false`. One transaction per call. A record
+  is **cloud** if its space record has `storage: 'cloud'`, or if `spaceId` starts with `user:` and kv
+  `session.mode === 'cloud'`. Cloud mutations are appended to the outbox.
+* `applyRemote`: writes server records verbatim, re-applies pending outbox patches for the same id
+  (rebase), never touches the outbox.
+* Each write call bumps a monotonic `rev` that is stored on every touched row (`DbQuery.sinceRev`)
+  and emits `db://changes` `{records, source, rev}`.
+* `db_query` returns the stored JSON concatenated straight from SQLite (10k records in about 3 ms).
+* `db_search` does an FTS5 prefix match ranked by bm25 (title weighted ×8), then falls back to
+  substring (`LIKE`) matching so that mid-word queries behave like the mock.
+
+## Commands
+
+| Command | Args | Returns |
+|---|---|---|
+| `db_query` | `q: DbQuery` | `AnyRecord[]` |
+| `db_get` | `id` | record or `null` |
+| `db_mutate` | `mutations, source?` | merged records |
+| `db_apply_remote` | `records` | – |
+| `db_search` | `text, limit?` | `{id,title,snippet,spaceId}[]` |
+| `outbox_peek/ack/fail/count` | `limit` / `mids` | entries / – / number |
+| `kv_get` / `kv_set` | `key` / `key, value` | JSON / – |
+| `secrets_get/set/delete` | `key[, value]` | string or null |
+| `assets_put` | **raw body** bytes; header `x-monolith-meta` = URI-encoded `{spaceId,name,mime,id?}` | `AssetRecord` |
+| `assets_put_bytes` | raw body; header `x-monolith-meta` = `{id}` (hash verified against the record) | – |
+| `assets_read` | `assetId` | raw bytes (error `not_found`) |
+| `assets_has` / `assets_missing` | `assetId` / – | bool / ids |
+| `backup_list/create/restore/delete/dir` | `kind?` / `id` | `BackupInfo` etc. |
+| `backup_export_file` / `backup_import_file` | `path?` (native dialog when null) | path / counts, or null if cancelled |
+| `mcp_status` / `mcp_set_enabled` | `enabled` | `McpStatus` |
+| `mcp_reply` | `callId, result: {ok,value}\|{ok:false,error}` | – |
+| `mcp_register_tools` | `defs: McpToolDef[]` | – (internal) |
+| `oauth_loopback_start` | – | port |
+| `win_show` | – | – |
+| `win_pick_file` / `win_take_file` | `accept, multiple` / `token` | `{token,name,mime,size}[]` / raw bytes |
+| `app_platform` | – | `'windows'\|'macos'\|'linux'` |
+
+Minimize, maximize, close, drag and resize use `@tauri-apps/api/window` directly; external URLs use
+the opener plugin.
+
+Events: `db://changes`, `mcp://call` `{callId, tool, args}`, `oauth://code` `{port, code, state, error}`.
+
+## Assets
+
+Bytes are stored once, under their sha256. The asset record (`sha256`, `mime`, `size`) goes through
+`mutate`, so it reaches the outbox when it is in a cloud space. The URL is
+`http://monolith.localhost/asset/<id>` on Windows and `monolith://localhost/asset/<id>` elsewhere.
+Responses are served with the record's mime, `Cache-Control: public, max-age=31536000, immutable`,
+an ETag and single-range support (for video seeking).
+
+## Backups
+
+* Snapshot: `backups/<kind>-<ms>.mbak` (zstd level 10 JSON `{records, manifest:[{id,sha256}]}`)
+  plus `<id>.json` (`BackupInfo`). Asset bytes are not copied, because the manifest references the
+  deduped store.
+* Auto backup: every 30 min if `rev` moved, and on exit. Keeps 20 auto backups. Manual and
+  pre-restore backups are never rotated.
+* Restore: makes a `pre-restore` backup, replaces all records 1:1 in one transaction (FTS rebuilt),
+  drops outbox entries whose record no longer exists, and emits `db://changes` with source `restore`
+  and the full record set.
+* `.monolith`: a tar.zst holding `manifest.json`, `records.json` and `assets/<sha256>`. Import
+  verifies every asset hash before restoring. The round trip is covered by
+  `backup::tests::export_wipe_import_is_one_to_one`.
+
+## MCP (local)
+
+`POST http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`. The port is persisted in
+kv `mcp.port` (a random free port the first time), the token in the keyring (`mcp.token`), and
+the enabled flag in kv `mcp.enabled` (autostarts on launch). JSON-RPC methods: `initialize`,
+`notifications/initialized` (202), `ping`, `tools/list`, `tools/call` (plus empty
+`resources/list` and `prompts/list`). Responses are plain JSON; there is no SSE. Requests with a
+non-localhost `Origin` are rejected.
+
+`tools/list` uses the definitions cached by `mcp_register_tools`. bridge.tauri.ts registers
+`MCP_TOOL_DEFS` automatically on the first `mcp.onCall`. Without them, Rust asks the webview with
+tool `__list__`. `tools/call` emits `mcp://call` and waits up to 30 s for `mcp_reply`. Plain values
+are wrapped as text content, and a value that already has `content[]` passes through unchanged.
+
+## OAuth loopback
+
+`oauth_loopback_start` binds `127.0.0.1:0`, waits up to 5 min for `GET /?code=…` (or `error=`),
+answers with a black "You can close this tab" page, then emits `oauth://code`.
+`bridge.oauth.loopback(authUrl)` listens first, starts the receiver, opens
+`authUrl("http://127.0.0.1:<port>")` in the system browser, and resolves `{code, redirectUri}`.
+
+## Window
+
+The window has label `main`, is 1440×900 (min 960×600), centered, undecorated with a shadow (giving
+rounded corners on Windows 11), and has background `#070707`. It starts hidden and is shown on the
+first page-load `Finished` event, when bridge init calls `win_show` after the first painted frame,
+or after a 4 s fallback, whichever comes first. A single-instance plugin focuses the existing window.
+
+## Universal search
+
+`search_doc` holds one row per record (kind, space, workspace, parent, author, updatedAt,
+hasImage). `search_seg` holds the segments: title, name, description, body (one per top-level
+block, with its `block` index) and property (row values rendered as text: option names, people
+from kv `search.people` `{userId: name}`, dates as `YYYY-MM-DD Mon D Month`, and the property name
+when a checkbox is checked). Two external-content FTS5 tables sit over the segments: `fts_word`
+(unicode61 with diacritic folding, ranked by bm25) and `fts_tri` (trigram for substrings).
+
+A query runs these steps:
+1. A word match, where the last token is treated as a prefix.
+2. A trigram substring match, run only when fewer than `limit` docs were found.
+3. A doc-level AND, for terms that are spread across segments.
+4. If there are still no hits, a typo fallback that compares trigrams against titles.
+
+Field weights are title/name ×4, property ×2 and body ×1. Each hit returns up to 3 matches with
+UTF-16 ranges. The index is updated in the same transaction as every write. When a database schema
+changes, its rows are re-rendered. kv `search.indexVersion` triggers an automatic rebuild. On 10k
+pages a query takes about 1–11 ms (`cargo test --profile perf search -- --nocapture`).
+
+## Desktop notifications
+
+The `notify` window is transparent, always on top, skips the taskbar and has
+`WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`. It loads `index.html?notify` (`desktop/src/notify/`). The
+page reports its stack size through `notify_layout`. Rust then pins the window to the bottom-right
+of the work area of the main window's monitor (DPI-aware, via `SetWindowPos` with `SWP_NOACTIVATE`).
+When the stack is empty the window is hidden and ignores the cursor.
+
+`notify_show` suppresses popups when the main window is focused (`appFocused`), when Focus Assist
+is set to priority or alarms (WNF quiet-hours state, or `NOC_GLOBAL_SETTING_TOASTS_ENABLED=0`),
+when `SHQueryUserNotificationState` reports busy or D3D fullscreen, or when it reports presentation
+mode. It returns `disabled` when kv `notify.enabled === false`. Clicks go through `notify_clicked`,
+which focuses the main window and emits `notify://click` to it. Every popup auto-dismisses after at
+most 30 s, and nothing pauses that timer. Debug builds can show demo notices with
+`MONOLITH_DEMO_NOTIFY=1 npx tauri dev`.
+
+## AI tools
+
+`ai_tools_detect`, `ai_tools_install({tools, endpoints})` and `ai_tools_uninstall({tools})`.
+`skills/monolith/**` is embedded at build time by `build.rs`. Every file is backed up once to
+`<file>.monolith-backup` before it is first modified, and writes are atomic. JSON files keep key
+order and unknown keys, and unparsable files are never overwritten. TOML is edited with
+`toml_edit`. Managed Markdown blocks sit between `<!-- monolith:begin -->` and
+`<!-- monolith:end -->`. Unit tests run only against temp dirs.
+
+| Tool | Writes |
+|---|---|
+| Claude Code | `~/.claude/skills/monolith/`, `~/.claude.json` `mcpServers` (`type: http`, url, headers) |
+| Codex | `~/.codex/skills/monolith/`, block in `~/.codex/AGENTS.md`, `~/.codex/config.toml` `[mcp_servers.*]` `url` + `http_headers` |
+| Cursor | `~/.cursor/mcp.json` (`url` + `headers`). Guidance comes from the MCP `instructions` |
+| Gemini CLI | `~/.gemini/settings.json` (`httpUrl` + `headers`), block in `~/.gemini/GEMINI.md` |
+| Claude Desktop | `%APPDATA%/Claude/claude_desktop_config.json`: `npx -y mcp-remote <url> --header Authorization:${MONOLITH_AUTH}`, with the token in `env` |
+
+The local MCP server issues an `Mcp-Session-Id` on `initialize` and remembers the `clientInfo` for
+that session. It adds `client` to every `mcp://call`, falling back to the User-Agent.

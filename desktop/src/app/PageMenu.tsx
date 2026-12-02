@@ -1,0 +1,60 @@
+import { useRef } from 'react';
+import { MoreHorizontal, Maximize2, Type, Pin, PinOff, CopyPlus, FolderInput, FileDown, Trash2, PencilLine, Link2, FilePlus } from 'lucide-react';
+import type { PageRecord } from '@monolith/shared';
+import { getState, selectSettings, selectSpaces, updatePage, usePage } from '@/store';
+import { useMenu, type MenuItem } from '@/ui/Popover';
+import { Tooltip } from '@/ui/Tooltip';
+import { copyText, deletePage, duplicatePage, exportMarkdown, movePage, newPage, togglePin } from './actions';
+import { startRename } from './treeState';
+
+export function pageMenuItems(page: PageRecord, opts: { inSidebar?: boolean } = {}): MenuItem[] {
+  const s = getState();
+  const pinned = selectSettings(s)?.pinned.includes(page.id) ?? false;
+  const spaces = selectSpaces(s);
+  const items: MenuItem[] = [];
+  if (opts.inSidebar) {
+    items.push({ id: 'rename', label: 'Rename', icon: PencilLine, onSelect: () => startRename(page.id) });
+    if (page.kind === 'page') items.push({ id: 'sub', label: 'Add subpage', icon: FilePlus, onSelect: () => void newPage({ spaceId: page.spaceId, parentId: page.id }) });
+  } else {
+    items.push(
+      { id: 'full', label: 'Full width', icon: Maximize2, checked: page.fullWidth, onSelect: () => void updatePage(page, { fullWidth: !page.fullWidth }) },
+      {
+        id: 'font', label: 'Font', icon: Type, submenu: (['sans', 'serif', 'mono'] as const).map((f) => ({
+          id: f, label: f === 'sans' ? 'Sans · Geist' : f === 'serif' ? 'Serif · Fraunces' : 'Mono · JetBrains', checked: page.font === f, onSelect: () => void updatePage(page, { font: f }),
+        })),
+      },
+    );
+  }
+  items.push(
+    { id: 'pin', label: pinned ? 'Unpin' : 'Pin to sidebar', icon: pinned ? PinOff : Pin, separatorBefore: !opts.inSidebar, onSelect: () => togglePin(page.id) },
+    { id: 'dup', label: 'Duplicate', icon: CopyPlus, onSelect: () => void duplicatePage(page) },
+    {
+      id: 'move', label: 'Move to', icon: FolderInput,
+      submenu: spaces.map((sp) => ({
+        id: sp.id, label: sp.name, icon: sp.icon ?? undefined, checked: sp.id === page.spaceId && !page.parentId,
+        onSelect: () => void movePage(page, sp.id, null),
+      })),
+    },
+    { id: 'link', label: 'Copy page ID', icon: Link2, onSelect: () => void copyText(`monolith://page/${page.id}`, 'Page link copied') },
+    { id: 'md', label: 'Export as Markdown', icon: FileDown, onSelect: () => void exportMarkdown(page) },
+    { id: 'del', label: 'Delete', icon: Trash2, danger: true, separatorBefore: true, onSelect: () => void deletePage(page) },
+  );
+  return items;
+}
+
+export function PageMenuButton({ id }: { id: string }) {
+  const page = usePage(id);
+  const menu = useMenu();
+  const btn = useRef<HTMLButtonElement>(null);
+  if (!page) return null;
+  return (
+    <>
+      <Tooltip content="Page options">
+        <button ref={btn} className="mono-iconbtn" aria-label="Page options" onClick={() => btn.current && menu.open(btn.current)}>
+          <MoreHorizontal size={17} strokeWidth={1.6} />
+        </button>
+      </Tooltip>
+      {menu.render(pageMenuItems(page), 'bottom-end')}
+    </>
+  );
+}

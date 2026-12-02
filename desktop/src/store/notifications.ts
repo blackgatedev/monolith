@@ -1,0 +1,167 @@
+// Notification center state + delivery (in-app toast when focused, custom desktop popup otherwise).
+import { create } from 'zustand';
+import type { AppNotification, ID, NotificationKind, NotificationPrefs } from '@monolith/shared';
+import { newId } from '@monolith/shared';
+import { bridge } from '@/lib/bridge';
+import { getState, selectSettings } from './index';
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  desktop: true, inApp: true, sound: false, respectFocusAssist: true,
+  quietHours: { enabled: false, start: '22:00', end: '08:00' },
+  kinds: {}, aiActivity: 'assignedToMe',
+};
+
+export function notificationPrefs(): NotificationPrefs {
+  const p = selectSettings(getState())?.notifications;
+  return { ...DEFAULT_NOTIFICATION_PREFS, ...p, quietHours: { ...DEFAULT_NOTIFICATION_PREFS.quietHours, ...p?.quietHours }, kinds: { ...p?.kinds } };
+}
+
+interface NState { items: AppNotification[]; unread: number; loaded: boolean }
+export const useNotifications = create<NState>(() => ({ items: [], unread: 0, loaded: false }));
+
+const countUnread = (items: AppNotification[]) => items.reduce((n, x) => n + (x.readAt ? 0 : 1), 0);
+
+/** Merge a server page of notifications (newest first). */
+export function setNotifications(items: AppNotification[], unread?: number) {
+  useNotifications.setState((s) => {
+    const map = new Map(s.items.map((x) => [x.id, x]));
+    for (const x of items) map.set(x.id, x);
+    const all = [...map.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 300);
+    return { items: all, unread: unread ?? countUnread(all), loaded: true };
+  });
+}
+
+/** A new notification arrived (WS, or generated locally). Adds it and delivers it per prefs. */
+export function pushNotification(n: AppNotification, opts: { deliver?: boolean } = {}) {
+  if (useNotifications.getState().items.some((x) => x.id === n.id)) return;
+  useNotifications.setState((s) => {
+    const items = [n, ...s.items].slice(0, 300);
+    return { items, unread: s.unread + (n.readAt ? 0 : 1) };
+  });
+  if (opts.deliver !== false) void deliver(n);
+}
+
+/** Build + push a locally generated notification (local-only spaces). */
+export function localNotification(n: Omit<AppNotification, 'id' | 'createdAt' | 'readAt' | 'userId'>) {
+  const full: AppNotification = { ...n, id: `local-${newId()}`, userId: getState().session?.user.id ?? 'local', createdAt: Date.now(), readAt: null };
+  pushNotification(full);
+  return full;
+}
+
+export async function markRead(ids: ID[] | 'all') {
+  const now = Date.now();
+  useNotifications.setState((s) => {
+    const items = s.items.map((x) => (!x.readAt && (ids === 'all' || ids.includes(x.id)) ? { ...x, readAt: now } : x));
+    return { items, unread: countUnread(items) };
+  });
+  if (getState().session?.mode !== 'cloud') return;
+  const serverIds = ids === 'all' ? undefined : ids.filter((id) => !id.startsWith('local-'));
+  if (serverIds && !serverIds.length) return;
+  try {
+    const { apiJson } = await import('@/lib/api');
+    await apiJson('/notifications/read', { method: 'POST', body: JSON.stringify(ids === 'all' ? { all: true } : { ids: serverIds }) });
+  } catch { /* retried implicitly on next load */ }
+}
+
+export function removeNotification(id: ID) {
+  useNotifications.setState((s) => { const items = s.items.filter((x) => x.id !== id); return { items, unread: countUnread(items) }; });
+}
+
+export async function loadNotifications() {
+  if (getState().session?.mode !== 'cloud') { useNotifications.setState({ loaded: true }); return; }
+  try {
+    const { apiJson } = await import('@/lib/api');
+    const r = await apiJson<{ items: AppNotification[]; unread: number }>('/notifications?limit=100');
+    const localUnread = useNotifications.getState().items.filter((x) => x.id.startsWith('local-') && !x.readAt).length;
+    setNotifications(r.items, r.unread + localUnread);
+  } catch { useNotifications.setState({ loaded: true }); }
+}
+
+// ── Delivery ────────────────────────────────────────────────────────────────
+export const KIND_GROUP: Record<NotificationKind, 'ai' | 'tasks' | 'mentions' | 'requests'> = {
+  'ai.started': 'ai', 'ai.finished': 'ai', 'ai.needsInput': 'ai',
+  'task.assigned': 'tasks', 'task.statusChanged': 'tasks', 'task.dueSoon': 'tasks',
+  mention: 'mentions',
+  'space.joinRequest': 'requests', 'space.approved': 'requests', 'workspace.joinRequest': 'requests', 'workspace.invite': 'requests', 'workspace.approved': 'requests',
+};
+
+function inQuietHours(q: NotificationPrefs['quietHours'], d = new Date()): boolean {
+  if (!q.enabled) return false;
+  const toMin = (s: string) => { const [h, m] = s.split(':').map(Number); return (h ?? 0) * 60 + (m ?? 0); };
+  const now = d.getHours() * 60 + d.getMinutes();
+  const a = toMin(q.start), b = toMin(q.end);
+  return a <= b ? now >= a && now < b : now >= a || now < b;
+}
+
+function accentFor(kind: NotificationKind): 'default' | 'ai' | 'success' | 'warning' | 'danger' {
+  if (kind.startsWith('ai.')) return 'ai';
+  if (kind.endsWith('approved')) return 'success';
+  return 'default';
+}
+
+async function deliver(n: AppNotification) {
+  const p = notificationPrefs();
+  if (p.kinds[n.kind] === false) return;
+  if (n.kind.startsWith('ai.') && p.aiActivity === 'off' && n.kind !== 'ai.needsInput') return;
+  const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
+  if (focused || bridge.kind === 'mock') {
+    if (!p.inApp) return;
+    const { toast } = await import('@/ui/Toast');
+    toast.notice({
+      title: n.title, body: n.body, actorName: n.actor?.name ?? null, avatarAssetId: n.actor?.avatarAssetId ?? null,
+      agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null, accent: accentFor(n.kind),
+      onClick: () => { void openNotificationTarget(n); },
+    });
+    return;
+  }
+  if (!p.desktop || inQuietHours(p.quietHours)) return;
+  const avatarUrl = n.actor?.avatarAssetId ? bridge.assets.url(n.actor.avatarAssetId) : null;
+  await bridge.notify.show({
+    id: n.id, title: n.title, body: n.body, avatarUrl, agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null,
+    accent: accentFor(n.kind), actionLabel: n.target?.pageId ? 'Open' : null, target: n.target, sound: p.sound, durationMs: 30_000,
+  }, { respectFocus: p.respectFocusAssist }).catch(() => null);
+}
+
+export function agentLabelOf(a: string): string {
+  return ({ 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', 'gemini-cli': 'Gemini CLI', 'claude-desktop': 'Claude Desktop' } as Record<string, string>)[a] ?? 'AI';
+}
+
+export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'target' | 'kind'>) {
+  const { navigate, switchWorkspace } = await import('./index');
+  void markRead([n.id]);
+  const t = n.target;
+  if (!t) { navigate({ name: 'inbox' }); return; }
+  if (t.workspaceId && n.kind.startsWith('workspace.')) { navigate({ name: 'workspace', id: t.workspaceId, tab: n.kind === 'workspace.joinRequest' ? 'requests' : 'overview' }); return; }
+  if (t.pageId) {
+    const rec = getState().records.get(t.pageId);
+    const sp = rec ? getState().records.get(rec.spaceId) : undefined;
+    if (sp?.type === 'space') switchWorkspace(sp.workspaceId ?? null, { silent: true });
+    navigate({ name: 'page', id: t.pageId });
+    return;
+  }
+  if (t.spaceId) { navigate({ name: 'space', id: t.spaceId, tab: n.kind === 'space.joinRequest' ? 'requests' : undefined }); return; }
+  navigate({ name: 'inbox' });
+}
+
+/** Wire desktop popup clicks to navigation. Call once from the shell. */
+export function listenNotifyClicks() {
+  return bridge.notify.onClick((e) => { void openNotificationTarget({ id: e.id, target: e.target, kind: 'mention' }); });
+}
+
+export async function sendTestNotification() {
+  const s = getState().session;
+  const n: AppNotification = {
+    id: `local-test-${Date.now()}`, userId: s?.user.id ?? 'local', kind: 'ai.finished',
+    title: `${(s?.user.name ?? 'Your').split(' ')[0]}’s Claude Code finished`, body: 'Fix login loop → Implemented · untested · 14m',
+    icon: null, actor: { userId: s?.user.id ?? null, name: s?.user.name ?? 'You', avatarAssetId: s?.user.avatarAssetId ?? null, agent: 'claude-code' },
+    target: null, createdAt: Date.now(), readAt: null,
+  };
+  const p = notificationPrefs();
+  // test both channels explicitly
+  const { toast } = await import('@/ui/Toast');
+  if (bridge.kind === 'tauri' && p.desktop) {
+    const r = await bridge.notify.show({ id: n.id, title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
+    if (!r.shown) toast('The desktop popup was suppressed');
+  }
+  toast.notice({ title: n.title, body: n.body, actorName: n.actor!.name, avatarAssetId: n.actor!.avatarAssetId, agentLabel: 'Claude Code', accent: 'ai' });
+}

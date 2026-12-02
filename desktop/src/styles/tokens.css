@@ -1,0 +1,96 @@
+/* ───────────────────────────────────────────────────────────────────────────
+   Monolith design tokens. Monochrome, near-black, light as the only accent.
+   Everyone uses these vars — never hardcode colors/durations in components.
+   ─────────────────────────────────────────────────────────────────────────── */
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource-variable/fraunces';
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces (bottom → top) */
+  --bg: #070707;
+  --bg-sidebar: #0a0a0a;
+  --surface-1: #0e0e0e;
+  --surface-2: #141414;
+  --surface-3: #1b1b1b;
+  --surface-hover: rgba(255, 255, 255, 0.045);
+  --surface-active: rgba(255, 255, 255, 0.075);
+  --overlay: rgba(0, 0, 0, 0.6);
+
+  /* lines */
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.12);
+  --line-focus: rgba(255, 255, 255, 0.32);
+
+  /* text */
+  --text: #f2f2f2;
+  --text-2: #a3a3a3;
+  --text-3: #6b6b6b;
+  --text-4: #474747;
+  --text-inverse: #0a0a0a;
+
+  /* accent — user-customizable (settings.theme.accent), white by default */
+  --accent: #ffffff;
+  --accent-glow: rgba(255, 255, 255, 0.18);
+
+  /* semantic */
+  --danger: #ff5a5a;
+  --warn: #f5b84a;
+  --ok: #4ade80;
+  --info: #6aa8ff;
+
+  /* tag colors (database select options) — bg / fg */
+  --tag-default-bg: rgba(255, 255, 255, 0.08); --tag-default-fg: #d4d4d4;
+  --tag-gray-bg: rgba(155, 155, 155, 0.16);    --tag-gray-fg: #c4c4c4;
+  --tag-brown-bg: rgba(160, 110, 80, 0.22);    --tag-brown-fg: #d9a988;
+  --tag-orange-bg: rgba(240, 140, 60, 0.18);   --tag-orange-fg: #f5a66b;
+  --tag-yellow-bg: rgba(235, 200, 70, 0.16);   --tag-yellow-fg: #ecd27a;
+  --tag-green-bg: rgba(70, 200, 120, 0.16);    --tag-green-fg: #7fd9a1;
+  --tag-blue-bg: rgba(80, 150, 255, 0.18);     --tag-blue-fg: #8bb8ff;
+  --tag-purple-bg: rgba(160, 110, 255, 0.18);  --tag-purple-fg: #bfa1ff;
+  --tag-pink-bg: rgba(240, 100, 180, 0.17);    --tag-pink-fg: #f29ccb;
+  --tag-red-bg: rgba(255, 85, 85, 0.17);       --tag-red-fg: #ff9a9a;
+
+  /* type */
+  --font-sans: 'Geist Variable', 'Inter Variable', system-ui, sans-serif;
+  --font-serif: 'Fraunces Variable', Georgia, serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 28px;
+  --fs-display: 56px;
+
+  /* radii */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
+
+  /* elevation */
+  --shadow-pop: 0 0 0 1px var(--line-strong), 0 12px 32px -8px rgba(0, 0, 0, 0.8), 0 2px 6px rgba(0, 0, 0, 0.5);
+  --shadow-modal: 0 0 0 1px var(--line-strong), 0 40px 120px -20px rgba(0, 0, 0, 0.9);
+
+  /* motion — strong ease-outs; nothing linear, nothing bouncy unless deliberate */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-1: 120ms; /* hovers, presses */
+  --dur-2: 200ms; /* menus, popovers */
+  --dur-3: 320ms; /* panels, page transitions */
+  --dur-4: 560ms; /* hero / banner */
+
+  /* layout */
+  --titlebar-h: 40px;
+  --sidebar-w: 264px;
+}
+
+[data-reduce-motion='true'] {
+  --dur-1: 0ms; --dur-2: 0ms; --dur-3: 0ms; --dur-4: 0ms;
+}

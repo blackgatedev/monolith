@@ -1,0 +1,20 @@
+[Unit]
+Description=Monolith off-site backup to OCI Object Storage
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/monolith
+
+[Service]
+Type=oneshot
+User=monolith
+Group=monolith
+EnvironmentFile=-/etc/monolith/backup.env
+ExecStart=/bin/bash /opt/monolith/deploy/backup-to-object-storage.sh
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# sqlite3 needs to open the WAL's -shm file when it has to create a fresh snapshot.
+ReadWritePaths=/var/lib/monolith

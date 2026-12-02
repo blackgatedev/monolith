@@ -1,0 +1,182 @@
+// Shell-level actions shared by sidebar, palette, home, titlebar and keyboard shortcuts.
+import type { Banner, Icon, ID, PageRecord, SpaceRecord, SpaceVisibility, StorageMode } from '@monolith/shared';
+import { keyBetween, newId, newSpace } from '@monolith/shared';
+import { bridge } from '@/lib/bridge';
+import {
+  createPage, getState, mutateMany, navigate, selectActiveWorkspaceId, selectChildren, selectRows, selectSettings, selectSpaces, selectWorkspaceSpaces, updateSettings,
+} from '@/store';
+import { toast } from '@/ui/Toast';
+import { loadDatabase, loadEditor, loadMarkdown, type TemplateId } from './external';
+
+const uid = () => getState().session?.user.id ?? 'local';
+
+// ── Spaces ──────────────────────────────────────────────────────────────────
+export async function createSpace(p: { name: string; icon?: Icon; banner?: Banner; storage: StorageMode; description?: string; workspaceId?: ID | null; visibility?: SpaceVisibility }): Promise<SpaceRecord> {
+  const spaces = selectSpaces(getState());
+  const last = spaces[spaces.length - 1]?.sortKey ?? null;
+  const inWs = !!p.workspaceId;
+  const rec: SpaceRecord = {
+    ...newSpace({ name: p.name.trim() || 'Untitled space', storage: inWs ? 'cloud' : p.storage, userId: uid(), sortKey: keyBetween(last, null) }),
+    icon: p.icon ?? null, banner: p.banner ?? null, description: p.description ?? '',
+    workspaceId: p.workspaceId ?? null, visibility: inWs ? p.visibility ?? 'open' : 'private',
+  };
+  if (rec.storage === 'cloud') {
+    const { createCloudSpace } = await import('@/lib/sync');
+    return createCloudSpace(rec);
+  }
+  await mutateMany([{ type: 'space', id: rec.id, spaceId: rec.id, patch: rec }]);
+  return rec;
+}
+
+/** Space for "new page" actions: current page's space, else the first space (created if none). */
+export async function currentSpaceId(): Promise<string> {
+  const s = getState();
+  const r = s.route;
+  if (r.name === 'page') { const p = s.records.get(r.id); if (p) return p.spaceId; }
+  if (r.name === 'space') return r.id;
+  const ws = selectActiveWorkspaceId(s);
+  const first = selectWorkspaceSpaces(s, ws)[0];
+  if (first) return first.id;
+  if (ws) return (await createSpace({ name: 'General', storage: 'cloud', workspaceId: ws, visibility: 'open', icon: { type: 'lucide', name: 'Hash' } })).id;
+  return (await createSpace({ name: 'Personal', storage: 'local', icon: { type: 'lucide', name: 'House' } })).id;
+}
+
+// ── Pages ───────────────────────────────────────────────────────────────────
+export async function newPage(opts: { spaceId?: string; parentId?: ID | null; title?: string; open?: boolean } = {}) {
+  const spaceId = opts.spaceId ?? (await currentSpaceId());
+  const page = await createPage({ spaceId, parentId: opts.parentId ?? null, title: opts.title ?? '' });
+  if (opts.parentId) { const { setExpanded } = await import('./treeState'); setExpanded(opts.parentId, true); }
+  setExpanded2(spaceId);
+  if (opts.open !== false) navigate({ name: 'page', id: page.id });
+  return page;
+}
+function setExpanded2(spaceId: string) { void import('./treeState').then((m) => m.setExpanded(`space:${spaceId}`, true)); }
+
+export async function createDatabase(template: TemplateId, opts: { spaceId?: string; parentId?: ID | null; open?: boolean } = {}) {
+  const spaceId = opts.spaceId ?? (await currentSpaceId());
+  let page: PageRecord | null = null;
+  const m = await loadDatabase();
+  if (m?.createDatabaseFromTemplate) {
+    page = await m.createDatabaseFromTemplate(spaceId, template, opts.parentId ?? null);
+  } else {
+    // fallback: shared templates (database agent) or a bare table
+    const t = Object.values(import.meta.glob('../../../packages/shared/src/templates.ts'))[0];
+    const siblings = selectChildren(getState(), spaceId, opts.parentId ?? null);
+    const sortKey = keyBetween(siblings[siblings.length - 1]?.sortKey ?? null, null);
+    if (t) {
+      const mod = (await t()) as { buildDatabaseTemplate?: (id: TemplateId, o: object) => { database: PageRecord; rows: PageRecord[] } };
+      if (mod.buildDatabaseTemplate) {
+        const res = mod.buildDatabaseTemplate(template, { spaceId, userId: uid(), parentId: opts.parentId ?? null, sortKey });
+        await mutateMany([res.database, ...res.rows].map((r) => ({ type: 'page', id: r.id, spaceId: r.spaceId, patch: r })));
+        page = res.database;
+      }
+    }
+    if (!page) {
+      const viewId = newId();
+      page = await createPage({
+        spaceId, parentId: opts.parentId ?? null, kind: 'database', title: 'Untitled database', template,
+        database: { properties: [{ id: 'title', name: 'Name', type: 'title' }], views: [{ id: viewId, name: 'Table', type: 'table', filters: [], filterMode: 'and', sorts: [] }], activeViewId: viewId },
+      });
+    }
+  }
+  setExpanded2(spaceId);
+  if (opts.open !== false && page) navigate({ name: 'page', id: page.id });
+  return page;
+}
+
+function subtree(rootId: ID): PageRecord[] {
+  const s = getState();
+  const out: PageRecord[] = [];
+  const walk = (id: ID) => { for (const r of selectRows(s, id)) { out.push(r); walk(r.id); } };
+  walk(rootId);
+  return out;
+}
+
+export async function duplicatePage(page: PageRecord) {
+  const map = new Map<ID, ID>([[page.id, newId()]]);
+  const all = [page, ...subtree(page.id)];
+  for (const p of all.slice(1)) map.set(p.id, newId());
+  const siblings = selectChildren(getState(), page.spaceId, page.parentId);
+  const idx = siblings.findIndex((x) => x.id === page.id);
+  const next = siblings[idx + 1]?.sortKey ?? null;
+  const now = Date.now();
+  const copies = all.map((p) => ({
+    ...p, id: map.get(p.id)!, parentId: p.id === page.id ? p.parentId : map.get(p.parentId!) ?? p.parentId,
+    title: p.id === page.id ? `${p.title || 'Untitled'} (copy)` : p.title,
+    sortKey: p.id === page.id ? keyBetween(page.sortKey, next) : p.sortKey,
+    createdAt: now, updatedAt: now, createdBy: uid(), seq: 0,
+  }));
+  await mutateMany(copies.map((c) => ({ type: 'page', id: c.id, spaceId: c.spaceId, patch: c })));
+  toast.success('Page duplicated');
+  return copies[0]!;
+}
+
+export async function movePage(page: PageRecord, spaceId: string, parentId: ID | null, before?: { prev: string | null; next: string | null }) {
+  if (parentId === page.id) return;
+  // refuse moving into own descendant
+  const desc = subtree(page.id);
+  if (parentId && desc.some((d) => d.id === parentId)) return;
+  let sortKey: string;
+  if (before) sortKey = keyBetween(before.prev, before.next);
+  else {
+    const sib = selectChildren(getState(), spaceId, parentId).filter((x) => x.id !== page.id);
+    sortKey = keyBetween(sib[sib.length - 1]?.sortKey ?? null, null);
+  }
+  const items = [{ type: 'page' as const, id: page.id, spaceId, patch: { parentId, sortKey, spaceId } }];
+  if (spaceId !== page.spaceId) for (const d of desc) items.push({ type: 'page', id: d.id, spaceId, patch: { ...d, spaceId } as never });
+  await mutateMany(items);
+}
+
+export async function deletePage(page: PageRecord) {
+  const all = [page, ...subtree(page.id)];
+  await mutateMany(all.map((p) => ({ type: 'page', id: p.id, spaceId: p.spaceId, patch: { deleted: true } })));
+  const r = getState().route;
+  if (r.name === 'page' && all.some((p) => p.id === r.id)) navigate({ name: 'home' });
+  toast(`Moved “${page.title || 'Untitled'}” to trash`, {
+    action: { label: 'Undo', onClick: () => void mutateMany(all.map((p) => ({ type: 'page', id: p.id, spaceId: p.spaceId, patch: { deleted: false } }))) },
+  });
+}
+
+export function togglePin(id: ID) {
+  const s = selectSettings(getState());
+  if (!s) return;
+  const pinned = s.pinned.includes(id) ? s.pinned.filter((x) => x !== id) : [...s.pinned, id];
+  void updateSettings({ pinned });
+}
+
+export async function pageToMarkdown(page: PageRecord): Promise<string> {
+  const ed = await loadEditor();
+  const md = ed?.editorToMarkdown ?? (await loadMarkdown())?.editorToMarkdown;
+  const body = md && page.content ? md(page.content) : plainText(page.content);
+  return `# ${page.title || 'Untitled'}\n\n${body}`;
+}
+
+export function plainText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { type?: string; text?: string; content?: unknown[] };
+  if (n.type === 'text') return n.text ?? '';
+  const inner = (n.content ?? []).map(plainText).join(n.type === 'doc' || n.type?.endsWith('List') ? '\n' : '');
+  return ['paragraph', 'heading', 'listItem', 'taskItem', 'blockquote', 'codeBlock'].includes(n.type ?? '') ? inner + '\n' : inner;
+}
+
+export async function exportMarkdown(page: PageRecord) {
+  const md = await pageToMarkdown(page);
+  const name = `${(page.title || 'Untitled').replace(/[\\/:*?"<>|]/g, '-')}.md`;
+  const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast.success(`Exported ${name}`);
+}
+
+export async function uploadImage(spaceId: string, maxBytes = 20 * 1024 * 1024): Promise<string | null> {
+  const f = (await bridge.win.pickFile({ accept: ['image/*', '.png', '.jpg', '.jpeg', '.webp', '.gif'] }))[0];
+  if (!f) return null;
+  if (f.bytes.byteLength > maxBytes) { toast.error('That image is too large'); return null; }
+  const a = await bridge.assets.put({ spaceId, name: f.name, mime: f.mime, bytes: f.bytes });
+  return a.id;
+}
+
+export async function copyText(text: string, what = 'Copied') {
+  try { await navigator.clipboard.writeText(text); toast.success(what); } catch { toast.error('Clipboard unavailable'); }
+}

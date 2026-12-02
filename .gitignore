@@ -1,0 +1,15 @@
+node_modules
+dist
+out
+release
+*.db
+*.db-*
+server/data
+.env
+/.release
+/server-data
+
+# private design references / originals (never publish)
+assets/reference-home.png
+/*.png
+/Monolith star transparent

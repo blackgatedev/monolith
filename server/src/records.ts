@@ -1,0 +1,364 @@
+// Generic record store with field-level last-writer-wins merge.
+import type { AnyRecord, Change, Mutation, MutationResult, RecordType, SpaceRecord } from '@monolith/shared';
+import { inviteCode, PROTECTED_FIELDS } from '@monolith/shared';
+import { atLeast, PULL_SCOPES_SQL, roleOf, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
+import { afterCommit, all, currentSeq, get, nextSeq, run, tx } from './db.ts';
+import { forbidden, HttpError } from './http.ts';
+
+export const RECORD_TYPES: readonly RecordType[] = ['workspace', 'space', 'page', 'asset', 'settings'];
+const VISIBILITIES = new Set(['open', 'restricted', 'private']);
+
+/** field -> [ts, clientId] of the winning write. */
+type FieldTs = Record<string, [number, string]>;
+
+interface Row {
+  id: string;
+  type: RecordType;
+  space_id: string;
+  data: string;
+  field_ts: string;
+  seq: number;
+  updated_at: number;
+  deleted: number;
+}
+
+const SKIP = new Set<string>([...PROTECTED_FIELDS, 'updatedAt', 'updatedBy']);
+/** Space fields only the server may set. */
+export const SPACE_SERVER_FIELDS = new Set(['inviteCode', 'ownerId', 'storage', 'workspaceId']);
+/** Workspace fields only the server may set. */
+export const WORKSPACE_SERVER_FIELDS = new Set(['inviteCode', 'ownerId', 'allowedEmailDomains' /* removed feature: ignored */]);
+const FIELD_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+const BAD_FIELDS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Tolerated client clock skew into the future (prevents "locking" a field with a far-future ts). */
+const MAX_FUTURE_MS = 60_000;
+const SERVER_CLIENT = '~server';
+
+// ── Change fan-out (hub subscribes) ─────────────────────────────────────────
+type Listener = (changes: Change[]) => void;
+const listeners = new Set<Listener>();
+export const onChanges = (l: Listener) => listeners.add(l);
+
+/** Called inside the transaction for every client-originated write (prev = null on create). */
+type WriteHook = (prev: AnyRecord | null, next: AnyRecord, actorId: string) => void;
+const writeHooks = new Set<WriteHook>();
+export const onClientWrite = (h: WriteHook) => writeHooks.add(h);
+function runWriteHooks(prev: AnyRecord | null, next: AnyRecord, actorId: string) {
+  for (const h of writeHooks) {
+    try {
+      h(prev, next, actorId);
+    } catch (e) {
+      console.error('write hook failed', e);
+    }
+  }
+}
+export const broadcastChanges = (changes: Change[]) => emit(changes);
+function emit(changes: Change[]) {
+  if (!changes.length) return;
+  afterCommit(() => {
+    for (const l of listeners) l(changes);
+  });
+}
+
+// ── Row helpers ─────────────────────────────────────────────────────────────
+const loadRow = (id: string) => get<Row>(`SELECT * FROM records WHERE id = ?`, id);
+
+export function rowToRecord(row: Pick<Row, 'data' | 'seq'>): AnyRecord {
+  const rec = JSON.parse(row.data) as AnyRecord;
+  rec.seq = Number(row.seq);
+  return rec;
+}
+
+export function getRecord(id: string): AnyRecord | null {
+  const r = loadRow(id);
+  return r ? rowToRecord(r) : null;
+}
+
+function writeRow(rec: Record<string, unknown>, fts: FieldTs, seq: number, exists: boolean) {
+  const { seq: _drop, ...data } = rec;
+  const json = JSON.stringify(data);
+  const updatedAt = Number(rec.updatedAt) || Date.now();
+  const deleted = rec.deleted ? 1 : 0;
+  if (exists) {
+    run(`UPDATE records SET data = ?, field_ts = ?, seq = ?, updated_at = ?, deleted = ? WHERE id = ?`,
+      json, JSON.stringify(fts), seq, updatedAt, deleted, rec.id as string);
+  } else {
+    run(`INSERT INTO records (id, type, space_id, data, field_ts, seq, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      rec.id as string, rec.type as string, rec.spaceId as string, json, JSON.stringify(fts), seq, updatedAt, deleted);
+  }
+  // Mirror the access-relevant space field into the spaces table.
+  if (rec.type === 'space') {
+    const vis = typeof rec.visibility === 'string' && VISIBILITIES.has(rec.visibility) ? rec.visibility : 'private';
+    run(`UPDATE spaces SET visibility = ? WHERE id = ?`, vis, rec.id as string);
+  }
+}
+
+function patchableFields(type: RecordType, patch: Record<string, unknown>): [string, unknown][] {
+  const out: [string, unknown][] = [];
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined || SKIP.has(k) || BAD_FIELDS.has(k) || !FIELD_RE.test(k)) continue;
+    // Space deletion is owner-only via DELETE /spaces/:id, never via a synced patch.
+    if (type === 'space' && (SPACE_SERVER_FIELDS.has(k) || k === 'deleted')) continue;
+    if (type === 'space' && k === 'visibility' && !(typeof v === 'string' && VISIBILITIES.has(v))) continue;
+    if (type === 'workspace' && (WORKSPACE_SERVER_FIELDS.has(k) || k === 'deleted')) continue;
+    out.push([k, v]);
+  }
+  return out;
+}
+
+const wins = (ts: number, clientId: string, cur: [number, string] | undefined) =>
+  !cur || ts > cur[0] || (ts === cur[0] && clientId > cur[1]);
+
+// ── Space creation (POST /spaces and push of a new cloud space record) ──────
+function uniqueInviteCode(): string {
+  for (;;) {
+    const code = inviteCode();
+    if (!get(`SELECT 1 FROM spaces WHERE invite_code = ?`, code)) return code;
+  }
+}
+
+export function createSpace(userId: string, input: Record<string, unknown>, ts = Date.now(), clientId = SERVER_CLIENT): SpaceRecord {
+  const id = input.id as string;
+  const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId ? input.workspaceId : null;
+  // Spaces in a workspace: creator must be a full member (not a guest). Such spaces are always cloud.
+  if (workspaceId && !wsAtLeast(workspaceRoleOf(userId, workspaceId), 'member')) throw forbidden();
+  return tx(() => {
+    const now = Date.now();
+    const code = uniqueInviteCode();
+    run(`INSERT INTO spaces (id, owner_id, invite_code, created_at, workspace_id) VALUES (?, ?, ?, ?, ?)`, id, userId, code, now, workspaceId);
+    run(`INSERT INTO members (space_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)`, id, userId, now);
+    const rec: Record<string, unknown> = {
+      name: '', description: '', icon: null, banner: null, requireApproval: true, sortKey: 'V', deleted: false,
+      visibility: 'private',
+    };
+    for (const [k, v] of patchableFields('space', input)) rec[k] = v;
+    Object.assign(rec, {
+      id, type: 'space', spaceId: id,
+      createdAt: typeof input.createdAt === 'number' ? input.createdAt : now,
+      createdBy: userId, updatedAt: Math.max(ts, now), updatedBy: userId,
+      storage: 'cloud', ownerId: userId, inviteCode: code, workspaceId,
+    });
+    const fts: FieldTs = {};
+    for (const k of Object.keys(rec)) fts[k] = SPACE_SERVER_FIELDS.has(k) ? [now, SERVER_CLIENT] : [ts, clientId];
+    const seq = nextSeq();
+    writeRow(rec, fts, seq, false);
+    const out = { ...rec, seq } as unknown as SpaceRecord;
+    emit([{ record: out, seq }]);
+    return out;
+  });
+}
+
+// ── Mutation application ────────────────────────────────────────────────────
+type Outcome = { ok: true; record: AnyRecord | null; seq: number; emitted?: boolean } | { ok: false; error: NonNullable<MutationResult['error']> };
+
+function authorize(userId: string, m: Mutation, exists: boolean): Outcome | 'create-space' | null {
+  const owner = userScopeOf(m.spaceId);
+  if (owner !== null) {
+    if (owner !== userId) return { ok: false, error: 'forbidden' };
+    if (m.type === 'space') return { ok: false, error: 'invalid' };
+    if (m.type === 'settings' && m.id !== `settings:${userId}`) return { ok: false, error: 'invalid' };
+    return null;
+  }
+  if (m.type === 'settings') return { ok: false, error: 'invalid' };
+  const ws = workspaceScopeOf(m.spaceId);
+  if (m.type === 'workspace' || ws !== null) {
+    if (m.type !== 'workspace' || m.spaceId !== `ws:${m.id}`) return { ok: false, error: 'invalid' };
+    // Workspaces are created via POST /workspaces (server assigns owner + invite code).
+    if (!exists) return { ok: false, error: 'not_found' };
+    return wsAtLeast(workspaceRoleOf(userId, m.id), 'admin') ? null : { ok: false, error: 'forbidden' };
+  }
+  if (m.type === 'space') {
+    if (m.id !== m.spaceId) return { ok: false, error: 'invalid' };
+    if (!exists) {
+      // A new cloud space pushed through the outbox: same as POST /spaces.
+      if (get(`SELECT 1 FROM spaces WHERE id = ?`, m.id)) return { ok: false, error: 'forbidden' };
+      return 'create-space';
+    }
+    return atLeast(roleOf(userId, m.spaceId), 'admin') ? null : { ok: false, error: 'forbidden' };
+  }
+  return atLeast(roleOf(userId, m.spaceId), 'editor') ? null : { ok: false, error: 'forbidden' };
+}
+
+function applyOne(userId: string, m: Mutation): Outcome {
+  if (!RECORD_TYPES.includes(m.type) || typeof m.patch !== 'object' || m.patch === null || Array.isArray(m.patch)) {
+    return { ok: false, error: 'invalid' };
+  }
+  const row = loadRow(m.id);
+  if (row && (row.type !== m.type || row.space_id !== m.spaceId)) return { ok: false, error: 'forbidden' };
+
+  const auth = authorize(userId, m, !!row);
+  if (auth === 'create-space') {
+    const rec = createSpace(userId, { ...m.patch, id: m.id }, Math.min(m.ts, Date.now() + MAX_FUTURE_MS), m.clientId);
+    return { ok: true, record: rec, seq: rec.seq, emitted: true };
+  }
+  if (auth) return auth;
+
+  const now = Date.now();
+  const ts = Math.min(Number(m.ts) || now, now + MAX_FUTURE_MS);
+  const fields = patchableFields(m.type, m.patch);
+
+  if (!row) {
+    const rec: Record<string, unknown> = { deleted: false };
+    const fts: FieldTs = {};
+    for (const [k, v] of fields) {
+      rec[k] = v;
+      fts[k] = [ts, m.clientId];
+    }
+    Object.assign(rec, {
+      id: m.id, type: m.type, spaceId: m.spaceId,
+      createdAt: typeof m.patch.createdAt === 'number' ? m.patch.createdAt : ts,
+      createdBy: userId, updatedAt: ts, updatedBy: userId,
+    });
+    fts.deleted ??= [ts, m.clientId];
+    const seq = nextSeq();
+    writeRow(rec, fts, seq, false);
+    const created = { ...rec, seq } as unknown as AnyRecord;
+    runWriteHooks(null, created, userId);
+    return { ok: true, record: created, seq };
+  }
+
+  const prev = rowToRecord(row);
+  const rec = JSON.parse(row.data) as Record<string, unknown>;
+  const fts = JSON.parse(row.field_ts) as FieldTs;
+  let accepted = 0;
+  let rejected = 0;
+  for (const [k, v] of fields) {
+    if (wins(ts, m.clientId, fts[k])) {
+      rec[k] = v;
+      fts[k] = [ts, m.clientId];
+      accepted++;
+    } else rejected++;
+  }
+  if (!accepted && !rejected) return { ok: true, record: null, seq: Number(row.seq) };
+  if (accepted) {
+    rec.updatedAt = Math.max(Number(rec.updatedAt) || 0, ts);
+    rec.updatedBy = userId;
+  }
+  // Rejected fields also bump seq so the writer receives the winning state and converges.
+  const seq = nextSeq();
+  writeRow(rec, fts, seq, true);
+  const next = { ...rec, seq } as unknown as AnyRecord;
+  if (accepted) runWriteHooks(prev, next, userId);
+  return { ok: true, record: next, seq };
+}
+
+export interface ApplyResult {
+  results: MutationResult[];
+  changes: Change[];
+  cursor: number;
+}
+
+/** Applies a batch atomically-per-mutation inside one transaction, then fans out changes. */
+export function applyMutations(userId: string, mutations: Mutation[]): ApplyResult {
+  return tx(() => {
+    const results: MutationResult[] = [];
+    const changed = new Map<string, Change>();
+    const alreadyEmitted = new Set<string>();
+    for (const m of mutations) {
+      const prior = get<{ user_id: string; ok: number; seq: number | null; error: string | null }>(
+        `SELECT user_id, ok, seq, error FROM processed_mids WHERE mid = ?`, m.mid,
+      );
+      if (prior) {
+        results.push(prior.user_id !== userId
+          ? { mid: m.mid, ok: false, error: 'conflict' }
+          : prior.ok
+            ? { mid: m.mid, ok: true, seq: Number(prior.seq ?? 0) }
+            : { mid: m.mid, ok: false, error: (prior.error ?? 'invalid') as MutationResult['error'] });
+        continue;
+      }
+      let out: Outcome;
+      try {
+        out = applyOne(userId, m);
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 403) out = { ok: false, error: 'forbidden' };
+        else if (e instanceof HttpError && e.status === 404) out = { ok: false, error: 'not_found' };
+        else {
+          console.error('mutation failed', m.id, e);
+          out = { ok: false, error: 'invalid' };
+        }
+      }
+      if (out.ok) {
+        if (out.record) changed.set(out.record.id, { record: out.record, seq: out.seq });
+        if (out.record && out.emitted) alreadyEmitted.add(out.record.id);
+        else if (out.record) alreadyEmitted.delete(out.record.id);
+        results.push({ mid: m.mid, ok: true, seq: out.seq });
+      } else {
+        results.push({ mid: m.mid, ok: false, error: out.error });
+      }
+      run(`INSERT INTO processed_mids (mid, user_id, record_id, ok, seq, error, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        m.mid, userId, m.id, out.ok ? 1 : 0, out.ok ? out.seq : null, out.ok ? null : out.error, Date.now());
+    }
+    // Space creation emits itself; everything else is emitted here.
+    const changes = [...changed.values()].sort((a, b) => a.seq - b.seq);
+    emit(changes.filter((c) => !alreadyEmitted.has(c.record.id)));
+    return { results, changes, cursor: currentSeq() };
+  });
+}
+
+/** Server-authoritative write: force-sets fields (bypasses LWW), bumps seq, broadcasts. */
+export function serverWrite(id: string, fields: Record<string, unknown>): AnyRecord {
+  return tx(() => {
+    const row = loadRow(id);
+    if (!row) throw new Error(`serverWrite: ${id} not found`);
+    const rec = JSON.parse(row.data) as Record<string, unknown>;
+    const fts = JSON.parse(row.field_ts) as FieldTs;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(fields)) {
+      rec[k] = v;
+      fts[k] = [Math.max(now, fts[k]?.[0] ?? 0), SERVER_CLIENT];
+    }
+    rec.updatedAt = Math.max(Number(rec.updatedAt) || 0, now);
+    const seq = nextSeq();
+    writeRow(rec, fts, seq, true);
+    const out = { ...rec, seq } as unknown as AnyRecord;
+    emit([{ record: out, seq }]);
+    return out;
+  });
+}
+
+/** Server-side create (e.g. an asset uploaded before its record was pushed). */
+export function serverCreate(rec: AnyRecord): AnyRecord {
+  return tx(() => {
+    const now = Date.now();
+    const fts: FieldTs = {};
+    for (const k of Object.keys(rec)) fts[k] = [now, SERVER_CLIENT];
+    const seq = nextSeq();
+    writeRow(rec as unknown as Record<string, unknown>, fts, seq, false);
+    const out = { ...rec, seq } as AnyRecord;
+    emit([{ record: out, seq }]);
+    return out;
+  });
+}
+
+// ── Pull / snapshot ─────────────────────────────────────────────────────────
+const COLS = `data, seq`;
+
+export function pull(userId: string, since: number, limit: number, spaceId?: string) {
+  let rows: Pick<Row, 'data' | 'seq'>[];
+  if (spaceId) {
+    rows = all(`SELECT ${COLS} FROM records WHERE space_id = ? AND seq > ? ORDER BY seq LIMIT ?`, spaceId, since, limit + 1);
+  } else {
+    rows = all(
+      `SELECT ${COLS} FROM records
+        WHERE seq > ?2 AND space_id IN (${PULL_SCOPES_SQL})
+        ORDER BY seq LIMIT ?3`,
+      userId, since, limit + 1,
+    );
+  }
+  const more = rows.length > limit;
+  if (more) rows.length = limit;
+  const changes: Change[] = rows.map((r) => ({ record: rowToRecord(r), seq: Number(r.seq) }));
+  const last = changes.at(-1)?.seq;
+  // Global pulls with nothing left jump to the global head; space pulls never advance past what they saw.
+  const cursor = more ? last! : spaceId ? Math.max(since, last ?? 0) : Math.max(currentSeq(), since);
+  return { changes, cursor, more };
+}
+
+export function snapshot(spaceId: string) {
+  const rows = all<Pick<Row, 'data' | 'seq'>>(`SELECT ${COLS} FROM records WHERE space_id = ? ORDER BY seq`, spaceId);
+  const records = rows.map(rowToRecord);
+  return { records, cursor: records.reduce((m, r) => Math.max(m, r.seq), 0) };
+}
+
+export function pruneMids() {
+  run(`DELETE FROM processed_mids WHERE at < ?`, Date.now() - 7 * 24 * 3600 * 1000);
+}

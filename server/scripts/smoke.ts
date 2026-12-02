@@ -1,0 +1,446 @@
+// End-to-end smoke test against a running server.
+//   BASE=http://127.0.0.1:8787 npx tsx scripts/smoke.ts
+import { spawn, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+import type { AuthRes, Mutation, ServerWsMsg, SpaceRecord } from '@monolith/shared';
+import { MCP_TOOL_DEFS, MCP_TOOLS, newId, newPage, newSpace } from '@monolith/shared';
+
+const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
+let failures = 0;
+const ok = (cond: unknown, label: string) => {
+  if (cond) console.log(`  ok  ${label}`);
+  else {
+    failures++;
+    console.error(`  FAIL ${label}`);
+  }
+};
+
+async function api<T = any>(method: string, path: string, body?: unknown, token?: string, headers: Record<string, string> = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      ...(body !== undefined && !(body instanceof Uint8Array) ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
+    body: body === undefined ? undefined : body instanceof Uint8Array ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = text;
+  }
+  return { status: res.status, body: json as T, headers: res.headers };
+}
+
+class WsClient {
+  ws: WebSocket;
+  msgs: ServerWsMsg[] = [];
+  private waiters: { pred: (m: ServerWsMsg) => boolean; resolve: (m: ServerWsMsg) => void }[] = [];
+  closed: Promise<number>;
+  constructor(token: string) {
+    this.ws = new WebSocket(BASE.replace(/^http/, 'ws') + `/sync/ws?token=${encodeURIComponent(token)}`);
+    this.closed = new Promise((res) => this.ws.addEventListener('close', (ev) => res(ev.code)));
+    this.ws.onmessage = (ev) => {
+      const m = JSON.parse(String(ev.data)) as ServerWsMsg;
+      this.msgs.push(m);
+      this.waiters = this.waiters.filter((w) => (w.pred(m) ? (w.resolve(m), false) : true));
+    };
+  }
+  open() {
+    return new Promise<void>((res, rej) => {
+      this.ws.onopen = () => res();
+      this.ws.onerror = (e) => rej(e);
+    });
+  }
+  send(m: unknown) {
+    this.ws.send(JSON.stringify(m));
+  }
+  wait(pred: (m: ServerWsMsg) => boolean, ms = 3000): Promise<ServerWsMsg | null> {
+    const hit = this.msgs.find(pred);
+    if (hit) return Promise.resolve(hit);
+    return new Promise((resolve) => {
+      const w = { pred, resolve };
+      this.waiters.push(w);
+      setTimeout(() => resolve(null), ms);
+    });
+  }
+}
+
+const mut = (p: Omit<Mutation, 'mid' | 'clientId' | 'ts'> & Partial<Mutation>): Mutation => ({
+  mid: newId(), clientId: 'client-a', ts: Date.now(), ...p,
+});
+
+// Optional: let the smoke test own the server process (needed for the restart check).
+//   SMOKE_SPAWN=1 SMOKE_DATA_DIR=<tmp dir> BASE=http://127.0.0.1:8787 npx tsx scripts/smoke.ts   (run `npm run build` first)
+const server = (() => {
+  if (!process.env.SMOKE_SPAWN) return { canRestart: false, start: async () => {}, stop: async () => {}, restart: async () => {} };
+  let child: ChildProcess | null = null;
+  const port = new URL(BASE).port || '8787';
+  const env = {
+    ...process.env, PORT: port, HOST: '127.0.0.1', DATA_DIR: process.env.SMOKE_DATA_DIR ?? 'smoke-data',
+    AI_PRESENCE_TTL_MS: process.env.AI_PRESENCE_TTL_MS ?? '4000',
+  };
+  const entry = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+  const healthy = async () => {
+    for (let i = 0; i < 100; i++) {
+      try {
+        if ((await fetch(`${BASE}/health`)).ok) return;
+      } catch {
+        /* not up yet */
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('server did not start');
+  };
+  const start = async () => {
+    child = spawn(process.execPath, [entry], { env, stdio: 'ignore' });
+    await healthy();
+  };
+  const stop = async () => {
+    if (!child) return;
+    const c = child;
+    child = null;
+    const exited = new Promise((r) => c.once('exit', r));
+    c.kill('SIGTERM');
+    await exited;
+  };
+  return { canRestart: true, start, stop, restart: async () => { await stop(); await start(); } };
+})();
+
+async function main() {
+  await server.start();
+  console.log(`smoke → ${BASE}`);
+  const health = await api('GET', '/health');
+  ok(health.status === 200 && health.body.ok, `health (v${health.body?.version})`);
+
+  const suffix = Math.random().toString(36).slice(2, 7);
+  const reg = (u: string) =>
+    api<AuthRes>('POST', '/auth/register', { username: `${u}_${suffix}`, email: `${u}_${suffix}@example.com`, name: u, password: 'correct horse battery' });
+  const a = await reg('alice');
+  ok(a.status === 200 && a.body.accessToken, 'register alice');
+  const b = await reg('bob');
+  ok(b.status === 200, 'register bob');
+  ok((await reg('alice')).status === 409, 'duplicate username → 409');
+  ok((await api('POST', '/auth/register', { username: 'X!', email: 'nope', name: 'x', password: 'short' })).status === 400, 'invalid register → 400');
+
+  const login = await api<AuthRes>('POST', '/auth/login', { login: `alice_${suffix}@example.com`, password: 'correct horse battery' });
+  ok(login.status === 200, 'login by email');
+  ok((await api('POST', '/auth/login', { login: `alice_${suffix}`, password: 'wrong password' })).status === 401, 'wrong password → 401');
+
+  // Refresh rotation and reuse detection.
+  const r1 = await api<AuthRes>('POST', '/auth/refresh', { refreshToken: login.body.refreshToken });
+  ok(r1.status === 200 && r1.body.refreshToken !== login.body.refreshToken, 'refresh rotates');
+  const reuse = await api('POST', '/auth/refresh', { refreshToken: login.body.refreshToken });
+  ok(reuse.status === 401 && reuse.body.error === 'token_reused', 'reuse detected');
+  ok((await api('POST', '/auth/refresh', { refreshToken: r1.body.refreshToken })).status === 401, 'family revoked after reuse');
+
+  const A = a.body.accessToken;
+  const B = b.body.accessToken;
+  const aliceId = a.body.user.id;
+  const me = await api('GET', '/me', undefined, A);
+  ok(me.body.username === `alice_${suffix}`, 'GET /me');
+  ok((await api('PATCH', '/me', { name: 'Alice' }, A)).body.name === 'Alice', 'PATCH /me');
+
+  // Cloud space.
+  const space = newSpace({ name: 'Team', storage: 'cloud', userId: aliceId });
+  const created = await api<SpaceRecord>('POST', '/spaces', { record: space }, A);
+  ok(created.status === 200 && created.body.inviteCode && created.body.ownerId === aliceId, 'create cloud space');
+  const list = await api('GET', '/spaces', undefined, A);
+  ok(list.body.roles[space.id] === 'owner', 'list spaces with role');
+
+  let wsA = new WsClient(A);
+  await wsA.open();
+  wsA.send({ t: 'hello', cursor: 0, clientId: 'client-a' });
+
+  // Push a page.
+  const page = newPage({ spaceId: space.id, userId: aliceId, title: 'Hello' });
+  const m1 = mut({ type: 'page', id: page.id, spaceId: space.id, patch: page });
+  const push = await api('POST', '/sync/push', { mutations: [m1] }, A);
+  ok(push.status === 200 && push.body.results[0].ok, 'push page');
+  const again = await api('POST', '/sync/push', { mutations: [m1] }, A);
+  ok(again.body.results[0].seq === push.body.results[0].seq, 'push idempotent by mid');
+
+  // LWW: older edit loses, newer wins, different fields merge.
+  await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: page.id, spaceId: space.id, patch: { title: 'Old' }, ts: m1.ts - 1000 })] }, A);
+  await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: page.id, spaceId: space.id, patch: { fullWidth: true }, ts: m1.ts + 10 })] }, A);
+  const pulled = await api('GET', '/sync/pull?since=0', undefined, A);
+  const rec = pulled.body.changes.find((c: any) => c.record.id === page.id)?.record;
+  ok(rec && rec.title === 'Hello' && rec.fullWidth === true, 'pull returns LWW-merged page');
+  ok(pulled.body.more === false && pulled.body.cursor >= push.body.results[0].seq, 'pull cursor');
+  ok((await wsA.wait((m) => m.t === 'changes' && m.changes.some((c) => c.record.id === page.id))) !== null, 'owner WS got change');
+
+  // Join flow with approval.
+  let wsB = new WsClient(B);
+  await wsB.open();
+  const join = await api('POST', '/spaces/join', { inviteCode: created.body.inviteCode!.toLowerCase(), message: 'let me in' }, B);
+  ok(join.body.status === 'pending' && join.body.spaceId === space.id, 'join → pending');
+  ok((await wsA.wait((m) => m.t === 'membership' && m.event === 'requested')) !== null, 'admin WS got request event');
+  ok((await api('GET', `/sync/pull?since=0&spaceId=${space.id}`, undefined, B)).status === 403, 'non-member pull → 403');
+  const reqs = await api('GET', `/spaces/${space.id}/requests`, undefined, A);
+  ok(reqs.body.length === 1 && reqs.body[0].message === 'let me in', 'list requests');
+  const approve = await api('POST', `/spaces/${space.id}/requests/${b.body.user.id}/approve`, { role: 'editor' }, A);
+  ok(approve.body.role === 'editor', 'approve as editor');
+  ok((await wsB.wait((m) => m.t === 'membership' && m.event === 'approved')) !== null, 'joiner WS got approved');
+
+  const bPull = await api('GET', `/sync/pull?since=0&spaceId=${space.id}`, undefined, B);
+  ok(bPull.body.changes.some((c: any) => c.record.id === page.id), 'joiner pulls space since=0');
+
+  // Realtime: alice edits over WS → bob receives.
+  wsA.send({ t: 'push', mutations: [mut({ type: 'page', id: page.id, spaceId: space.id, patch: { title: 'Realtime' } })] });
+  ok((await wsA.wait((m) => m.t === 'pushResult')) !== null, 'WS pushResult');
+  const got = await wsB.wait((m) => m.t === 'changes' && m.changes.some((c) => (c.record as any).title === 'Realtime'));
+  ok(got !== null, 'second user WS receives change');
+
+  // Presence.
+  wsB.send({ t: 'presence', pageId: page.id });
+  const pres = await wsA.wait((m) => m.t === 'presence' && m.users.some((u) => u.pageId === page.id));
+  ok(pres !== null && pres.t === 'presence' && /^#/.test(pres.users[0]!.color), 'presence with color');
+
+  // Role enforcement.
+  await api('PATCH', `/spaces/${space.id}/members/${b.body.user.id}`, { role: 'viewer' }, A);
+  const denied = await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: page.id, spaceId: space.id, patch: { title: 'nope' } })] }, B);
+  ok(denied.body.results[0].error === 'forbidden', 'viewer push → forbidden');
+  const spPatch = await api('POST', '/sync/push', { mutations: [mut({ type: 'space', id: space.id, spaceId: space.id, patch: { name: 'Renamed', inviteCode: 'HACK-HACK' } })] }, A);
+  ok(spPatch.body.results[0].ok, 'owner patches space record');
+  const sp = (await api('GET', '/spaces', undefined, A)).body.spaces.find((s: any) => s.id === space.id);
+  ok(sp.name === 'Renamed' && sp.inviteCode === created.body.inviteCode, 'server-controlled inviteCode ignored');
+
+  // Assets.
+  const bytes = new TextEncoder().encode('hello asset ' + suffix);
+  const assetId = newId();
+  const up = await api('PUT', `/assets/${assetId}`, bytes, A, { 'content-type': 'text/plain', 'x-space-id': space.id, 'x-asset-name': 'hello.txt' });
+  ok(up.status === 200 && up.body.sha256?.length === 64 && up.body.size === bytes.length, 'upload asset');
+  const dl = await fetch(`${BASE}/assets/${assetId}`, { headers: { authorization: `Bearer ${B}` } });
+  ok(dl.status === 200 && (await dl.text()) === 'hello asset ' + suffix && dl.headers.get('cache-control')?.includes('immutable'), 'member downloads asset');
+  const etag = dl.headers.get('etag')!;
+  ok((await fetch(`${BASE}/assets/${assetId}`, { headers: { authorization: `Bearer ${B}`, 'if-none-match': etag } })).status === 304, 'ETag 304');
+
+  // Snapshot.
+  const snap = await fetch(`${BASE}/sync/snapshot/${space.id}?raw=1`, { headers: { authorization: `Bearer ${A}` } });
+  const snapJson = JSON.parse(gunzipSync(Buffer.from(await snap.arrayBuffer())).toString());
+  ok(snapJson.records.length >= 3 && snapJson.cursor > 0, 'gzip snapshot');
+
+  // MCP with a personal access token.
+  const pat = await api('POST', '/me/tokens', { name: 'smoke' }, A);
+  ok(pat.body.token?.startsWith('mono_pat_'), 'create PAT');
+  const mcp = (body: unknown) =>
+    api('POST', '/mcp', body, pat.body.token, { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18' });
+  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } });
+  ok(init.status === 200 && init.body?.result?.serverInfo?.name === 'monolith', 'MCP initialize');
+  const tools = await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+  ok(Array.isArray(tools.body?.result?.tools) && tools.body.result.tools.length > 0, `MCP tools/list (${tools.body?.result?.tools?.length})`);
+  const call = await mcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_spaces', arguments: {} } });
+  ok(String(call.body?.result?.content?.[0]?.text ?? '').includes(space.id), 'MCP list_spaces');
+  ok((await api('POST', '/mcp', {}, A.slice(0, -2) + 'xx')).status === 401, 'MCP rejects bad token');
+  ok(tools.body?.result?.tools?.length === MCP_TOOL_DEFS.length, `MCP exposes all ${MCP_TOOL_DEFS.length} defined tools`);
+  if (MCP_TOOL_DEFS.length !== MCP_TOOLS.length) console.log(`  (note: shared MCP_TOOLS lists ${MCP_TOOLS.length} names but MCP_TOOL_DEFS defines ${MCP_TOOL_DEFS.length})`);
+
+  // MCP can do what a user can: create a cloud space, a todo database, a row, approve a join, set an icon.
+  let rpcId = 10;
+  const tool = async (name: string, args: Record<string, unknown>) => {
+    const r = await mcp({ jsonrpc: '2.0', id: rpcId++, method: 'tools/call', params: { name, arguments: args } });
+    const text = String(r.body?.result?.content?.[0]?.text ?? '');
+    let data: any = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    if (r.body?.result?.isError) console.error(`    ${name} error: ${text}`);
+    return { isError: !!r.body?.result?.isError, data };
+  };
+  const ms = await tool('create_space', { name: 'MCP Space', storage: 'cloud' });
+  const mcpSpaceId: string = ms.data?.created?.id;
+  ok(!ms.isError && mcpSpaceId && ms.data.created.invite_code, 'MCP create_space (cloud, invite code)');
+  const db = await tool('create_database', { title: 'Tasks', template: 'todo', space_id: mcpSpaceId });
+  const dbId: string = db.data?.created?.id;
+  ok(!db.isError && dbId, 'MCP create_database from todo template');
+  const row = await tool('create_database_row', { database_id: dbId, title: 'Ship the server' });
+  ok(!row.isError && JSON.stringify(row.data).includes('Ship the server'), 'MCP create_database_row');
+  ok((await wsA.wait((m) => m.t === 'changes' && m.changes.some((c) => (c.record as any).title === 'Ship the server'))) !== null,
+    'MCP write broadcast over WS');
+  const bJoin = await api('POST', '/spaces/join', { inviteCode: ms.data.created.invite_code }, B);
+  ok(bJoin.body.status === 'pending', 'bob requests to join MCP space');
+  const appr = await tool('approve_join_request', { space_id: mcpSpaceId, user: `bob_${suffix}` });
+  ok(!appr.isError && (await api('GET', '/spaces', undefined, B)).body.roles[mcpSpaceId] === 'editor', 'MCP approve_join_request');
+  const approvedMsg = await wsB.wait((m) => m.t === 'membership' && m.event === 'approved' && m.spaceId === mcpSpaceId);
+  ok(approvedMsg?.t === 'membership' && approvedMsg.spaceName === 'MCP Space', 'membership event carries spaceName');
+  const ic = await tool('set_icon', { target_id: dbId, icon: '🚀' });
+  const dbRec = (await api('GET', `/sync/pull?since=0&spaceId=${mcpSpaceId}`, undefined, A)).body.changes.find((c: any) => c.record.id === dbId)?.record;
+  ok(!ic.isError && dbRec?.icon?.type === 'emoji' && dbRec.icon.value === '🚀', 'MCP set_icon from emoji');
+
+  // ── Workspaces ─────────────────────────────────────────────────────────────
+  console.log('  -- workspaces');
+  const bobId = b.body.user.id;
+  const wsRes = await api('POST', '/workspaces', { record: { id: newId(), name: 'Blackgate', openSpaceRole: 'editor' } }, A);
+  const wsId: string = wsRes.body.id;
+  ok(wsRes.status === 200 && wsRes.body.inviteCode && wsRes.body.ownerId === aliceId, 'create workspace "Blackgate"');
+  const wj = await api('POST', '/workspaces/join', { inviteCode: wsRes.body.inviteCode, message: 'hi' }, B);
+  ok(wj.body.status === 'pending', 'bob joins by code → pending');
+  const aliceNotes = await api('GET', '/notifications', undefined, A);
+  ok(aliceNotes.body.items.some((n: any) => n.kind === 'workspace.joinRequest'), 'admin notified of workspace join request');
+  const wa = await api('POST', `/workspaces/${wsId}/requests/${bobId}/approve`, {}, A);
+  ok(wa.body.role === 'member', 'approve bob as member');
+  ok((await wsB.wait((m) => m.t === 'membership' && m.scope === 'workspace' && m.event === 'approved')) !== null, 'bob WS: workspace membership event');
+
+  const carol = await api<AuthRes>('POST', '/auth/register', { username: `carol_${suffix}`, email: `carol_${suffix}@example.com`, name: 'Carol', password: 'correct horse battery' });
+  const C = carol.body.accessToken;
+  ok((await api('POST', '/workspaces/join', { inviteCode: wsRes.body.inviteCode }, C)).body.status === 'pending', 'carol joins by code → pending');
+  ok((await api('POST', `/workspaces/${wsId}/requests/${carol.body.user.id}/approve`, {}, A)).body.role === 'member', 'approve carol');
+  ok((await api('GET', '/me/joinable-workspaces', undefined, C)).status === 404, 'domain auto-join endpoints are gone');
+  const outsider = await api<AuthRes>('POST', '/auth/register', { username: `dave_${suffix}`, email: `dave_${suffix}@example.com`, name: 'Dave', password: 'correct horse battery' });
+
+  // Open vs private spaces.
+  const openSp = { ...newSpace({ name: 'Engineering', storage: 'cloud', userId: aliceId }), workspaceId: wsId, visibility: 'open' };
+  const privSp = { ...newSpace({ name: 'Board room', storage: 'cloud', userId: aliceId }), workspaceId: wsId, visibility: 'private' };
+  ok((await api('POST', '/spaces', { record: openSp }, A)).body.workspaceId === wsId, 'create open space in workspace');
+  await api('POST', '/spaces', { record: privSp }, A);
+  const openPage = newPage({ spaceId: openSp.id, userId: aliceId, title: 'Roadmap' });
+  const privPage = newPage({ spaceId: privSp.id, userId: aliceId, title: 'Secret' });
+  await api('POST', '/sync/push', { mutations: [
+    mut({ type: 'page', id: openPage.id, spaceId: openSp.id, patch: openPage }),
+    mut({ type: 'page', id: privPage.id, spaceId: privSp.id, patch: privPage }),
+  ] }, A);
+  const bSpaces = await api('GET', '/spaces', undefined, B);
+  ok(bSpaces.body.roles[openSp.id] === 'editor', 'bob has implicit editor role on open space');
+  ok(!bSpaces.body.spaces.some((s: any) => s.id === privSp.id), 'private space invisible to bob');
+  const bAll = await api('GET', '/sync/pull?since=0&limit=5000', undefined, B);
+  const bIds = new Set(bAll.body.changes.map((c: any) => c.record.id));
+  ok(bIds.has(openPage.id) && bIds.has(wsId) && !bIds.has(privPage.id), 'bob pull: open page + workspace record, not private');
+  ok((await api('GET', `/sync/pull?since=0&spaceId=${privSp.id}`, undefined, B)).status === 403, 'bob cannot pull private space');
+  const bEdit = await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: openPage.id, spaceId: openSp.id, patch: { title: 'Roadmap 2027' }, clientId: 'client-b' })] }, B);
+  ok(bEdit.body.results[0].ok, 'bob edits open-space page via implicit role');
+  const browse = await api('GET', `/workspaces/${wsId}/spaces`, undefined, B);
+  ok(browse.body.spaces.some((s: any) => s.id === openSp.id) && !browse.body.spaces.some((s: any) => s.id === privSp.id), 'browse spaces hides private');
+
+  // ── AI presence (via MCP, persisted) ───────────────────────────────────────
+  console.log('  -- ai presence');
+  const ttl = Number(health.body.aiPresenceTtlMs ?? 120000);
+  const ps = await tool('presence_start', { task: 'Refactor the sync engine', status: 'Reading the code', page_id: openPage.id, model: 'claude-opus-5-5' });
+  const sessId: string = ps.data?.session_id;
+  ok(!ps.isError && sessId, 'MCP presence_start');
+  const seen = await wsB.wait((m) => m.t === 'aiPresenceUpdate' && m.session.id === sessId);
+  ok(seen?.t === 'aiPresenceUpdate' && seen.session.spaceId === openSp.id && seen.session.workspaceId === wsId, 'bob WS receives AI presence (space/workspace derived server-side)');
+  ok((await api('GET', `/ai/sessions?spaceId=${openSp.id}`, undefined, B)).body.some((s: any) => s.id === sessId), 'GET /ai/sessions lists it');
+  ok((await api('GET', '/ai/sessions', undefined, C)).body.some((s: any) => s.id === sessId), 'carol (member) also sees open-space session');
+  ok(!(await api('GET', '/ai/sessions', undefined, outsider.body.accessToken)).body.some((s: any) => s.id === sessId), 'outsider does not see it');
+
+  if (server.canRestart) {
+    await server.restart();
+    const after = await api('GET', `/ai/sessions?userId=${aliceId}`, undefined, B);
+    ok(after.body.some((s: any) => s.id === sessId && s.endedAt === null), 'active session survives a server restart');
+    wsA = new WsClient(A);
+    wsB = new WsClient(B);
+    await Promise.all([wsA.open(), wsB.open()]);
+    const snap = await wsB.wait((m) => m.t === 'aiPresence');
+    ok(snap?.t === 'aiPresence' && snap.sessions.some((x) => x.id === sessId) && snap.lastActive.some((l) => l.sessionId === sessId && l.active),
+      'WS snapshot after restart includes session + lastActive');
+  } else console.log('  (skipping restart check: set SMOKE_SPAWN=1 to let the smoke test manage the server)');
+
+  const pe = await tool('presence_end', { session_id: sessId, outcome: 'done', summary: 'Refactor merged' });
+  ok(!pe.isError, 'MCP presence_end');
+  const la = (await api('GET', '/ai/last-active', undefined, B)).body.find((l: any) => l.userId === aliceId);
+  ok(la && la.active === false && la.outcome === 'done' && la.pageTitle === 'Roadmap 2027' && la.summary === 'Refactor merged', 'last-active after end (with page title)');
+  const pageAi = await api('GET', `/ai/page/${openPage.id}`, undefined, B);
+  ok(pageAi.body.history?.some((x: any) => x.id === sessId) && pageAi.body.active.length === 0, 'GET /ai/page/:id history');
+
+  // Alice's AI moves to a private page: bob still sees "last active" but no title/page/task.
+  const ps2 = await tool('presence_start', { task: 'Board deck', status: 'Drafting', page_id: privPage.id, model: 'claude-opus-5-5' });
+  const sess2: string = ps2.data?.session_id;
+  const laB = (await api('GET', '/ai/last-active', undefined, B)).body.find((l: any) => l.userId === aliceId);
+  ok(laB && laB.sessionId === sess2 && laB.pageTitle === null && laB.pageId === null && laB.task === '', 'bob: private-page session redacted (no pageTitle)');
+  const laA = (await api('GET', '/ai/last-active', undefined, A)).body.find((l: any) => l.sessionId === sess2);
+  ok(laA?.pageTitle === 'Secret', 'alice sees her own private page title');
+  ok((await api('GET', `/ai/page/${privPage.id}`, undefined, B)).status === 404, 'bob cannot read AI history of a private page');
+  if (ttl <= 10000) {
+    const expired = await wsA.wait((m) => m.t === 'aiPresenceUpdate' && m.session.id === sess2 && m.session.endedAt !== null, ttl + 4000);
+    ok(expired?.t === 'aiPresenceUpdate' && expired.session.outcome === 'abandoned', `silent session swept as abandoned after TTL (${ttl} ms)`);
+  } else console.log(`  (skipping abandoned check: TTL ${ttl} ms; run server with AI_PRESENCE_TTL_MS=4000)`);
+
+  // ── Notifications: assignment ─────────────────────────────────────────────
+  console.log('  -- notifications');
+  const tdb = await tool('create_database', { title: 'Sprint', template: 'todo', space_id: openSp.id });
+  const tdbId: string = tdb.data?.created?.id;
+  const dbRecord = (await api('GET', `/sync/pull?since=0&spaceId=${openSp.id}&limit=5000`, undefined, A)).body.changes.find((c: any) => c.record.id === tdbId)?.record;
+  const assigneeProp = dbRecord?.database?.properties?.find((p: any) => p.role === 'assignee');
+  ok(assigneeProp, 'todo template has an assignee property');
+  const task = newPage({ spaceId: openSp.id, userId: aliceId, parentId: tdbId, title: 'Fix login loop', props: {} });
+  await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: task.id, spaceId: openSp.id, patch: task })] }, A);
+  await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: task.id, spaceId: openSp.id, patch: { props: { [assigneeProp?.id ?? 'assignee']: [bobId] } } })] }, A);
+  const nB = await wsB.wait((m) => m.t === 'notification' && m.notification.kind === 'task.assigned');
+  ok(nB?.t === 'notification' && nB.notification.target?.pageId === task.id, 'bob WS gets task.assigned notification');
+  const bobNotes = await api('GET', '/notifications', undefined, B);
+  ok(bobNotes.body.unread > 0 && bobNotes.body.items.some((n: any) => n.kind === 'task.assigned'), 'GET /notifications lists it');
+  ok((await api('POST', '/notifications/read', { all: true }, B)).body.unread === 0, 'mark all read');
+  const sent = await api('POST', '/notifications', { userId: aliceId, kind: 'ai.needsInput', title: 'Can you review?', body: 'Roadmap', target: { pageId: openPage.id } }, B);
+  ok(sent.status === 200 && (await wsA.wait((m) => m.t === 'notification' && m.notification.id === sent.body.id)) !== null, 'POST /notifications reaches a coworker');
+  ok((await api('POST', '/notifications', { userId: aliceId, kind: 'ai.needsInput', title: 'spam' }, outsider.body.accessToken)).status === 403, 'POST /notifications rejects non-coworkers');
+
+  // ── Devices & handoff ─────────────────────────────────────────────────────
+  console.log('  -- devices & handoff');
+  const loginAs = (name: string, platform: string) =>
+    api<AuthRes>('POST', '/auth/login', { login: `alice_${suffix}`, password: 'correct horse battery', device: { name, platform, appVersion: '0.1.0' } });
+  const pc = (await loginAs('Desk PC', 'windows')).body;
+  const laptop = (await loginAs('Laptop', 'macos')).body;
+  const wsPc = new WsClient(pc.accessToken);
+  const wsLap = new WsClient(laptop.accessToken);
+  await Promise.all([wsPc.open(), wsLap.open()]);
+  wsPc.send({ t: 'hello', cursor: 0, clientId: 'pc' });
+  wsLap.send({ t: 'hello', cursor: 0, clientId: 'laptop' });
+  await new Promise((r) => setTimeout(r, 300));
+  const t0 = Date.now();
+  wsPc.send({ t: 'push', mutations: [mut({ type: 'page', id: openPage.id, spaceId: openSp.id, patch: { title: 'Typed on the PC' }, clientId: 'pc' })] });
+  const handoff = await wsLap.wait((m) => m.t === 'changes' && m.changes.some((c) => (c.record as any).title === 'Typed on the PC'), 1000);
+  ok(handoff !== null, `laptop receives PC edit over WS within 1 s (${Date.now() - t0} ms)`);
+  wsPc.send({ t: 'activity', activity: { route: { name: 'page', id: openPage.id }, pageTitle: 'Typed on the PC', pageIcon: null, workspaceId: wsId, scrollRatio: 0.4, selection: { from: 3, to: 3 }, viewId: null, editing: true, focused: true } });
+  const act = await wsLap.wait((m) => m.t === 'devices' && m.activities.some((a) => a.deviceName === 'Desk PC' && a.scrollRatio === 0.4));
+  ok(act !== null, 'laptop receives PC activity (handoff)');
+  ok((await wsB.wait((m) => m.t === 'devices' && m.activities.length > 0, 300)) === null, 'activity never reaches other users');
+  const devs = await api('GET', '/me/devices', undefined, pc.accessToken);
+  const lapDev = devs.body.find((d: any) => d.name === 'Laptop');
+  ok(lapDev?.online && devs.body.find((d: any) => d.name === 'Desk PC')?.current, 'device list with online/current');
+  ok((await api('GET', '/me/activity', undefined, laptop.accessToken)).body.some((a: any) => a.deviceName === 'Desk PC'), 'GET /me/activity');
+
+  // A brand-new client (fresh login, cursor 0) gets everything, including asset bytes.
+  const fresh = (await loginAs('New tablet', 'web')).body;
+  let since = 0;
+  const all: any[] = [];
+  for (;;) {
+    const pg = await api('GET', `/sync/pull?since=${since}&limit=2`, undefined, fresh.accessToken);
+    all.push(...pg.body.changes);
+    since = pg.body.cursor;
+    if (!pg.body.more) break;
+  }
+  const latest = new Map(all.map((c) => [c.record.id, c.record]));
+  ok(latest.get(openPage.id)?.title === 'Typed on the PC' && latest.has(page.id) && latest.has(assetId) && latest.has(wsId), 'fresh client pulls everything (paginated)');
+  const freshAsset = await fetch(`${BASE}/assets/${assetId}`, { headers: { authorization: `Bearer ${fresh.accessToken}` } });
+  ok(freshAsset.status === 200 && (await freshAsset.text()) === 'hello asset ' + suffix, 'fresh client downloads asset bytes');
+
+  // Revoke the laptop: its socket closes with 4401 and its refresh token dies.
+  ok((await api('DELETE', `/me/devices/${lapDev.id}`, undefined, pc.accessToken)).body.ok, 'revoke laptop');
+  const code = await Promise.race([wsLap.closed, new Promise<number>((r) => setTimeout(() => r(-1), 2000))]);
+  ok(code === 4401, `revoked device socket closed with 4401 (${code})`);
+  ok((await api('POST', '/auth/refresh', { refreshToken: laptop.refreshToken })).status === 401, 'revoked device cannot refresh');
+  ok((await api('GET', '/me', undefined, laptop.accessToken)).status === 401, 'revoked device access token rejected');
+  wsPc.ws.close();
+
+  // Leave / delete.
+  ok((await api('DELETE', `/spaces/${space.id}`, undefined, B)).status === 403, 'non-owner cannot delete space');
+  ok((await api('DELETE', `/spaces/${space.id}`, undefined, A)).body.ok, 'owner deletes space');
+  ok((await wsB.wait((m) => m.t === 'membership' && m.event === 'removed')) !== null, 'member notified of deletion');
+
+  wsA.ws.close();
+  wsB.ws.close();
+  console.log(failures ? `\n${failures} check(s) FAILED` : '\nall checks passed');
+  await server.stop();
+  process.exit(failures ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

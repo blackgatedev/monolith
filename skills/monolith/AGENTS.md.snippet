@@ -1,0 +1,29 @@
+<!-- monolith:begin (managed by the Monolith app; edits inside this block are overwritten) -->
+## Monolith (notes, tasks, bugs) via the `monolith` MCP server
+
+The user keeps tasks, bug trackers, notes and docs in **Monolith**. Use its MCP tools for anything about todos, bugs, notes, workspaces/spaces, "what should I work on", or project names stored there.
+
+**Model:** Workspace (org) → Space (project) → Pages (Markdown) and Databases → Rows. Address properties, options, views and people **by name** (`{"Status":"In progress","Due":"tomorrow 3pm"}`). Status groups: todo → inProgress → complete. Roles: due, done, status, assignee, priority, labels. Call `whoami` once to learn the user, workspaces and capabilities.
+
+**Presence protocol (mandatory for multi-step work):**
+1. `presence_start {task, status, model, page_id?, project?, branch?}` → keep `session_id`.
+2. `presence_update {session_id, status, phase?, progress?}` at each step and **at least every 60 s**.
+3. Always end: `finish_task` (ends the session) or `presence_end {outcome, summary}`, including on failure or abandonment.
+Status text: short, present tense; **no secrets, no full file paths**.
+
+**Task workflow:**
+- "What's the todo?" / "bugs on golf" → `find_work {query}` → concise list grouped by status, priority first; note `ai_working`.
+- Doing a task → check `ai_working` / `list_ai_activity` (**if another AI is on it, ask the user**) → `presence_start` → `claim_task {task, session_id}` → work with updates → run tests →
+  `finish_task {task, outcome, summary, session_id}`:
+  - `done` only if tests pass and the user's criteria are met
+  - `implemented_untested` if unverified
+  - `bugged` if still broken
+  - `blocked` if you need something (say what)
+- Notes during work: `add_task_note {task, markdown}`.
+
+**Common tools:** search_pages, list_pages, get_page, create_page, update_page (modes: replace/append/prepend/insert_after_heading/replace_section), query_database, create_database_row, update_database_row, create_task, list_tasks, list_ai_activity, get_last_activity ("what was I working on"), invite_to_workspace, notify_user.
+
+**Etiquette:** confirm destructive actions (they need `confirm: true`); prefer appending to rewriting; use `notify_user` only when blocked or a human must decide; don't change other people's tasks unless asked.
+
+**Markdown:** headings, `- [ ]` todos, `> [!NOTE]`/`[!TIP]`/`[!WARNING]` callouts, `<details><summary>…</summary>…</details>` toggles for long output, fenced code with a language, GFM tables, `[[Page Title]]` links.
+<!-- monolith:end -->

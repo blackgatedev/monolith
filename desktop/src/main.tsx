@@ -1,0 +1,34 @@
+import { createRoot } from 'react-dom/client';
+import './styles/global.css';
+
+// Everything loads dynamically so one broken module shows an error instead of a white screen.
+const q = new URLSearchParams(location.search);
+
+function showError(where: string, e: unknown) {
+  console.error(`[monolith] failed to load ${where}`, e);
+  const el = document.createElement('pre');
+  el.style.cssText = 'position:fixed;inset:auto 16px 16px 16px;z-index:2147483647;margin:0;padding:14px 16px;background:#1a0d0d;color:#ffb4b4;border:1px solid #5a2323;border-radius:10px;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
+  el.textContent = `Failed to load ${where} — probably mid-edit; it will hot-reload.\n${e instanceof Error ? e.message : String(e)}`;
+  document.body.appendChild(el);
+}
+
+const harness = q.has('notify') ? 'notify' : q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : null;
+
+if (!harness) {
+  import('./app/App')
+    .then(({ App }) => createRoot(document.getElementById('root')!).render(<App />))
+    .catch((e) => showError('app', e));
+}
+
+// ── TEMP preview harnesses (?intro | ?auth | ?banners | ?db). Remove before ship. ──
+if (harness === 'intro') import('./intro/Harness').then((m) => m.mountIntroHarness()).catch((e) => showError('intro harness', e));
+if (harness === 'db') import('./database/__playground').then((m) => m.mountDbHarness()).catch((e) => showError('db harness', e));
+
+// ── editor agent: TEMP harness (?editor | ?editor=stress). Remove before ship. ──
+if (harness === 'editor') import('./editor/__playground').then((m) => m.mountEditorHarness()).catch((e) => showError('editor harness', e));
+
+// ── search agent: TEMP harness (?search | ?search=<query> | &stress). Remove before ship. ──
+if (harness === 'search') import('./search/Harness').then((m) => m.mountSearchHarness()).catch((e) => showError('search harness', e));
+
+// ── core agent: transparent desktop-notification popup window (?notify). Permanent, not a harness. ──
+if (harness === 'notify') import('./notify').then((m) => m.mountNotify()).catch((e) => showError('notify', e));

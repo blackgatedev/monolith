@@ -1,0 +1,165 @@
+// The app shell: sidebar + titlebar + routed content, global shortcuts, and app-wide modals.
+import { lazy, Suspense, useEffect } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { goBack, goForward, navigate, openSettings, setUi, toggleSidebar, useRoute, useSession, useUi, getState } from '@/store';
+import { startSync, stopSync } from '@/lib/sync';
+import { startMcpHost, stopMcpHost } from '@/lib/mcp-host';
+import { Sidebar } from './Sidebar';
+import { DragGhost } from './PageTree';
+import { Titlebar } from './Titlebar';
+import { Home } from './Home';
+import { PageView } from './PageView';
+import { Inbox } from './Inbox';
+import { UniversalSearch, installRevealListener } from '@/search';
+import { CreateSpaceModal, JoinSpaceModal } from './SpaceModals';
+import { BrowseSpacesModal, CreateWorkspaceModal, JoinWorkspaceModal } from './workspace/WorkspaceModals';
+import { ContinueCard } from './Handoff';
+import { listenNotifyClicks } from '@/store/notifications';
+import { runAutoInstall } from './aiTools';
+import { selectWorkspaces, switchWorkspace } from '@/store';
+import { newPage } from './actions';
+import { loadGoogle } from './external';
+
+const SpaceView = lazy(() => import('./SpaceView').then((m) => ({ default: m.SpaceView })));
+const SettingsModal = lazy(() => import('./Settings').then((m) => ({ default: m.SettingsModal })));
+const WorkspaceView = lazy(() => import('./workspace/WorkspaceView').then((m) => ({ default: m.WorkspaceView })));
+
+export const EASE = [0.22, 1, 0.36, 1] as const;
+
+export function Shell({ entering }: { entering?: boolean }) {
+  const session = useSession();
+  const settingsOpen = useUi((u) => u.settingsOpen);
+  const focusMode = useUi((u) => u.focusMode);
+
+  // background services
+  useEffect(() => {
+    if (session?.mode === 'cloud') startSync(); else stopSync();
+    return () => stopSync();
+  }, [session?.mode, session?.user.id]);
+  useEffect(() => { startMcpHost(); return () => stopMcpHost(); }, []);
+  useEffect(() => listenNotifyClicks(), []);
+  useEffect(() => { installRevealListener(); }, []);
+  useEffect(() => { if (session) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
+  useEffect(() => {
+    if (!session) return;
+    void loadGoogle().then((m) => { try { void m?.startGoogleSync?.(); } catch (e) { console.error(e); } });
+  }, [session?.user.id]);
+
+  useShortcuts();
+
+  return (
+    <motion.div
+      className={`shell ${focusMode ? 'focus-mode' : ''}`}
+      initial="hidden" animate="shown"
+      variants={{ hidden: {}, shown: { transition: { staggerChildren: 0.06, delayChildren: entering ? 0.12 : 0.02 } } }}
+    >
+      <Sidebar />
+      <motion.main
+        className="main"
+        variants={{ hidden: { opacity: 0 }, shown: { opacity: 1, transition: { duration: 0.4 } } }}
+      >
+        <Titlebar />
+        <div
+          className="content"
+          onScrollCapture={(e) => {
+            const main = e.currentTarget.parentElement;
+            const scrolled = String((e.target as HTMLElement).scrollTop > 4);
+            if (main && main.dataset.scrolled !== scrolled) main.dataset.scrolled = scrolled;
+          }}
+        ><Routed /></div>
+      </motion.main>
+      <DragGhost />
+      <UniversalSearch />
+      <CreateSpaceModal />
+      <JoinSpaceModal />
+      <CreateWorkspaceModal />
+      <JoinWorkspaceModal />
+      <BrowseSpacesModal />
+      <ContinueCard />
+      {settingsOpen && <Suspense fallback={null}><SettingsModal /></Suspense>}
+    </motion.div>
+  );
+}
+
+function Routed() {
+  const route = useRoute();
+  const key = route.name === 'page' ? `page:${route.id}` : route.name === 'space' ? `space:${route.id}` : route.name === 'workspace' ? `ws:${route.id}` : route.name;
+  useEffect(() => { document.querySelector<HTMLElement>('.main')?.setAttribute('data-scrolled', 'false'); }, [key]);
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <motion.div
+        key={key}
+        className="route"
+        initial={{ opacity: 0, transform: 'translateY(8px)' }}
+        animate={{ opacity: 1, transform: 'translateY(0px)' }}
+        exit={{ opacity: 0, transition: { duration: 0.14 } }}
+        transition={{ duration: 0.32, ease: EASE }}
+      >
+        {route.name === 'home' && <Home />}
+        {route.name === 'page' && <PageView id={route.id} />}
+        {route.name === 'inbox' && <Inbox />}
+        {route.name === 'space' && <Suspense fallback={null}><SpaceView id={route.id} tab={route.tab} /></Suspense>}
+        {route.name === 'settings' && <SettingsRedirect tab={route.tab} />}
+        {route.name === 'workspace' && <Suspense fallback={null}><WorkspaceView id={route.id} tab={route.tab} /></Suspense>}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
+function SettingsRedirect({ tab }: { tab?: string }) {
+  useEffect(() => { openSettings(tab); goBack(); }, [tab]);
+  return null;
+}
+
+export const SHORTCUTS: { keys: string; label: string }[] = [
+  { keys: 'Ctrl K', label: 'Search and commands' },
+  { keys: 'Ctrl P', label: 'Quick open a page' },
+  { keys: 'Ctrl N', label: 'New page' },
+  { keys: 'Ctrl \\', label: 'Toggle sidebar' },
+  { keys: 'Ctrl [', label: 'Back' },
+  { keys: 'Ctrl ]', label: 'Forward' },
+  { keys: 'Ctrl ,', label: 'Settings' },
+  { keys: 'Ctrl Shift H', label: 'Go home' },
+  { keys: 'Ctrl Shift I', label: 'Open inbox' },
+  { keys: 'Ctrl Shift L', label: 'Focus mode (hide all chrome)' },
+  { keys: 'Ctrl 1…9', label: 'Switch workspace (1 = Personal)' },
+  { keys: 'Alt ← / Alt →', label: 'Back / forward' },
+];
+
+function useShortcuts() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (e.altKey && !mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        const t = e.target as HTMLElement;
+        if (t.closest('input, textarea, [contenteditable="true"]')) return;
+        e.preventDefault(); (e.key === 'ArrowLeft' ? goBack : goForward)(); return;
+      }
+      if (!mod) return;
+      const ui = getState().ui;
+      if (!e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && !ui.searchOpen) {
+        const n = Number(e.key);
+        const list = selectWorkspaces(getState());
+        if (n === 1) { e.preventDefault(); switchWorkspace(null); }
+        else if (list[n - 2]) { e.preventDefault(); switchWorkspace(list[n - 2]!.id); }
+        return;
+      }
+      if (k === 'k' && !e.shiftKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'all' }); }
+      else if (k === 'p' && !e.shiftKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'pages' }); }
+      else if (k === 'n' && !e.shiftKey) { e.preventDefault(); void newPage(); }
+      else if (e.key === '\\') { e.preventDefault(); toggleSidebar(); }
+      else if (e.key === '[') { e.preventDefault(); goBack(); }
+      else if (e.key === ']') { e.preventDefault(); goForward(); }
+      else if (e.key === ',') { e.preventDefault(); openSettings(); }
+      else if (e.shiftKey && k === 'h') { e.preventDefault(); navigate({ name: 'home' }); }
+      else if (e.shiftKey && k === 'i') { e.preventDefault(); navigate({ name: 'inbox' }); }
+      else if (e.shiftKey && k === 'l') { e.preventDefault(); setUi({ focusMode: !ui.focusMode }); }
+    };
+    // mouse back/forward buttons
+    const onMouse = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); goBack(); } else if (e.button === 4) { e.preventDefault(); goForward(); } };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mouseup', onMouse);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mouseup', onMouse); };
+  }, []);
+}

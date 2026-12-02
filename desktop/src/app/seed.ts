@@ -1,0 +1,78 @@
+// First-run content so the app is never empty: a "Personal" space with a rich "Getting started" page
+// and a Tasks database wired up as the Quick Capture inbox.
+import { keyBetween, newPage } from '@monolith/shared';
+import { bridge } from '@/lib/bridge';
+import { defaultHomeWithAi, getState, mutateMany, selectSettings, selectSpaces, updateSettings } from '@/store';
+import { createDatabase, createSpace } from './actions';
+
+type N = Record<string, unknown>;
+const t = (text: string, ...marks: (string | N)[]): N => ({ type: 'text', text, ...(marks.length ? { marks: marks.map((m) => (typeof m === 'string' ? { type: m } : m)) } : {}) });
+const p = (...c: (string | N)[]): N => ({ type: 'paragraph', ...(c.length ? { content: c.map((x) => (typeof x === 'string' ? t(x) : x)) } : {}) });
+const h = (level: number, text: string): N => ({ type: 'heading', attrs: { level }, content: [t(text)] });
+const li = (...c: (string | N)[]): N => ({ type: 'listItem', content: [p(...c)] });
+const task = (checked: boolean, ...c: (string | N)[]): N => ({ type: 'taskItem', attrs: { checked }, content: [p(...c)] });
+
+export const GETTING_STARTED: N = {
+  type: 'doc',
+  content: [
+    p('Monolith is a quiet place for everything you’re working on. Notes, docs, tasks and databases all live in ', t('spaces', 'bold'), ', and everything is saved on this device first.'),
+    h(2, 'The basics'),
+    { type: 'bulletList', content: [
+      li('Press ', t('Ctrl K', 'code'), ' to search, jump anywhere or run a command.'),
+      li('Press ', t('Ctrl N', 'code'), ' for a new page, and ', t('Ctrl \\', 'code'), ' to hide the sidebar.'),
+      li('Type ', t('/', 'code'), ' on an empty line to insert headings, lists, tables, code, math and more.'),
+      li('Drag pages in the sidebar to reorder them or nest them inside each other.'),
+    ] },
+    h(2, 'Write the way you think'),
+    p('Text can be ', t('bold', 'bold'), ', ', t('italic', 'italic'), ', ', t('struck through', 'strike'), ', ', t('highlighted', 'highlight'), ' or ', t('inline code', 'code'), '. Markdown shortcuts work too: start a line with ', t('#', 'code'), ', ', t('-', 'code'), ', ', t('[ ]', 'code'), ' or ', t('>', 'code'), '.'),
+    { type: 'blockquote', content: [p('Simplicity is the ultimate sophistication. Keep the tool quiet so the work can be loud.')] },
+    h(3, 'A checklist to get going'),
+    { type: 'taskList', content: [
+      task(true, 'Open Monolith'),
+      task(false, 'Give this space an icon and a banner (hover the top of the page)'),
+      task(false, 'Create a page with ', t('Ctrl N', 'code')),
+      task(false, 'Capture a thought from Home with Quick Capture'),
+      task(false, 'Customize Home: hit ', t('Edit home', 'bold'), ' and drag the widgets around'),
+    ] },
+    h(2, 'Databases'),
+    p('Databases hold structured things: tasks, bugs, reading lists, journals. Each one can be viewed as a ', t('table', 'bold'), ', ', t('board', 'bold'), ' or ', t('calendar', 'bold'), '. Your ', t('Tasks', 'italic'), ' database in this space feeds the Today widget on Home.'),
+    { type: 'codeBlock', attrs: { language: 'ts' }, content: [t('// Code blocks are syntax highlighted\nconst focus = (task: string) => `Doing ${task}, nothing else.`;')] },
+    h(2, 'Local or cloud'),
+    p('A ', t('local', 'bold'), ' space never leaves this computer. A ', t('cloud', 'bold'), ' space syncs to your server so you can share it, and still keeps a full copy here. Backups run automatically every 30 minutes; find them under Settings → Backups.'),
+    { type: 'horizontalRule' },
+    p(t('Delete this page whenever you like. It’s yours.', 'italic')),
+  ],
+};
+
+export async function seedIfEmpty() {
+  const s = getState();
+  if (!s.session) return;
+  if (selectSpaces(s).length) return;
+  const key = `seeded:${s.session.user.id}`;
+  if (await bridge.kv.get(key)) return;
+  await bridge.kv.set(key, true);
+
+  const space = await createSpace({
+    name: 'Personal', storage: 'local', icon: { type: 'lucide', name: 'House' }, banner: { type: 'preset', name: 'dune' },
+    description: 'Notes, plans and everything in between.',
+  });
+  const uid = s.session.user.id;
+  const k1 = keyBetween(null, null);
+  const welcome = newPage({
+    spaceId: space.id, userId: uid, title: 'Getting started', icon: { type: 'emoji', value: '👋' }, content: GETTING_STARTED,
+    banner: { type: 'preset', name: 'monolith' }, sortKey: k1,
+  });
+  await mutateMany([{ type: 'page', id: welcome.id, spaceId: space.id, patch: welcome }]);
+  const tasks = await createDatabase('todo', { spaceId: space.id, open: false }).catch(() => null);
+  const settings = selectSettings(getState());
+  if (settings) {
+    await updateSettings({
+      pinned: [welcome.id, ...(tasks ? [tasks.id] : [])],
+      inboxDatabaseId: tasks?.id ?? null,
+      recent: [{ id: welcome.id, at: Date.now() }],
+      home: defaultHomeWithAi(),
+    });
+  }
+  const { setExpanded } = await import('./treeState');
+  setExpanded(`space:${space.id}`, true);
+}

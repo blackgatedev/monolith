@@ -1,0 +1,64 @@
+[package]
+name = "monolith"
+version = "0.1.0"
+description = "Monolith: local-first notes and workspace"
+authors = ["Monolith"]
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "monolith_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+zstd = "0.13"
+tar = "0.4"
+sha2 = "0.10"
+hex = "0.4"
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+axum = "0.8"
+nanoid = "0.4"
+uuid = { version = "1", features = ["v4"] }
+parking_lot = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+mime_guess = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rand = "0.8"
+percent-encoding = "2"
+toml_edit = "0.23"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Registry"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Fast optimized build for perf tests: cargo test --profile perf search
+[profile.perf]
+inherits = "release"
+lto = false
+codegen-units = 16
+panic = "unwind"
+strip = false

@@ -1,0 +1,66 @@
+/* ── Intro ─────────────────────────────────────────────────────────────── */
+.mn-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  overflow: hidden;
+  cursor: default;
+  user-select: none;
+  transition: opacity 220ms var(--ease-out);
+}
+.mn-intro[data-leaving='true'] { opacity: 0; }
+.mn-intro__gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+.mn-intro__stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.mn-intro__lockup {
+  display: block;
+  /* the logo's proportions: the lockup spans about half the window */
+  width: min(50vw, 118vh, 1100px);
+  min-width: 360px;
+  height: auto;
+  overflow: visible;
+  will-change: transform, opacity, filter;
+  transform-origin: 50% 50%;
+}
+.mn-intro__mark { opacity: 0; filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.5)); }
+.mn-intro__slash {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+  transform: scaleY(0);
+}
+.mn-intro__word { filter: drop-shadow(0 0 22px rgba(255, 255, 255, 0.2)); }
+.mn-intro__ch { opacity: 0; will-change: transform, opacity, filter; }
+
+.mn-intro__skip {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  font: 500 11px/1 var(--font-sans);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-4);
+  opacity: 0;
+  animation: mn-intro-hint 600ms var(--ease-out) 1.1s forwards;
+  pointer-events: none;
+}
+.mn-intro[data-short] .mn-intro__skip,
+.mn-intro[data-leaving='true'] .mn-intro__skip,
+.mn-intro[data-revealing='true'] .mn-intro__skip { display: none; }
+@keyframes mn-intro-hint { to { opacity: 1; } }
+
+/* reduced motion / no WebGL: a still lockup that crossfades away */
+.mn-intro[data-mode='reduced'] { background: #000; }
+.mn-intro[data-mode='reduced'] .mn-intro__gl { display: none; }
+.mn-intro[data-mode='reduced'] .mn-intro__mark,
+.mn-intro[data-mode='reduced'] .mn-intro__slash,
+.mn-intro[data-mode='reduced'] .mn-intro__ch { opacity: 1; transform: none; }
+.mn-intro[data-mode='reduced'] .mn-intro__skip { display: none; }
+.mn-intro[data-mode='reduced'][data-leaving='true'] { transition-duration: 360ms; }
