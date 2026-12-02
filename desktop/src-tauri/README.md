@@ -47,7 +47,9 @@ Data lives in `app_data_dir` (`%APPDATA%\app.monolith.desktop` on Windows):
 
 Tables: `records(rid, id UNIQUE, type, space_id, data JSON, updated_at, deleted, rev)`,
 `outbox(mid, rec_id, data, attempts, queued_at)`, `kv`, `meta` (rev counter, last backup rev),
-`asset_map(id, sha256)` and FTS5 `fts(id, space_id, title, body)` keyed by `rid`. `body` is the
+`asset_map(id, sha256)`, `ydocs(id, page_id, data, dirty)` (Yjs page bodies: an append log of opaque base64
+updates per page that the UI compacts; `dirty` = local change the server hasn't acked; included in backups as
+`ydocs`/`ydocs.json` and replaced 1:1 on restore) and FTS5 `fts(id, space_id, title, body)` keyed by `rid`. `body` is the
 plain text from walking the ProseMirror JSON `text` nodes. Only non-deleted pages are indexed.
 
 * `mutate`: `next = {...existing, ...patch, id, type, spaceId, updatedAt: ts}`, and on create it
@@ -73,6 +75,10 @@ plain text from walking the ProseMirror JSON `text` nodes. Only non-deleted page
 | `db_search` | `text, limit?` | `{id,title,snippet,spaceId}[]` |
 | `outbox_peek/ack/fail/count` | `limit` / `mids` | entries / – / number |
 | `kv_get` / `kv_set` | `key` / `key, value` | JSON / – |
+| `docs_load` | `pageId` | `{updates: base64[], upto, dirty}` or `null` |
+| `docs_append` | `pageId, update (base64), dirty` | row id |
+| `docs_compact` | `pageId, update, upto` | – (rows ≤ upto → one row; keeps dirty) |
+| `docs_mark_clean` / `docs_dirty` / `docs_remove` | `pageId, upto` / – / `pageId` | – / page ids / – |
 | `secrets_get/set/delete` | `key[, value]` | string or null |
 | `assets_put` | **raw body** bytes; header `x-monolith-meta` = URI-encoded `{spaceId,name,mime,id?}` | `AssetRecord` |
 | `assets_put_bytes` | raw body; header `x-monolith-meta` = `{id}` (hash verified against the record) | – |

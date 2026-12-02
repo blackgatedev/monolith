@@ -19,6 +19,7 @@ import { workspaceService } from './workspaces.ts';
 import { config } from './config.ts';
 import { all } from './db.ts';
 import { applyMutations, getRecord, rowToRecord } from './records.ts';
+import { flushDerived } from './ydocs.ts';
 
 /** Live scopes readable by ?1 (effective space access + own user scope + workspace scopes). Must appear first in a query. */
 const SCOPES = `(${ACCESSIBLE_SPACES_SQL}
@@ -91,6 +92,10 @@ function snippet(text: string, needle: string, radius = 80): string {
 export function recordSourceFor(userId: string, opts: { clientId?: string; client?: ClientInfo | null; sid?: string | null } = {}): RecordSource {
   const clientId = opts.clientId ?? `mcp:${userId}`;
   const scopeArgs = [userId] as const;
+  // Page bodies as this source last returned them: the base of a later content write, so the write is
+  // merged (3-way) with whatever people typed in between instead of overwriting it.
+  const seen = new Map<string, unknown>();
+  const remember = <T extends AnyRecord>(r: T): T => { if (r.type === 'page') seen.set(r.id, r.content); return r; };
   return {
     userId,
     async listSpaces() {
@@ -107,19 +112,24 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
       if (q.spaceId) (where.push('space_id = ?'), params.push(q.spaceId));
       if (q.parentId === null) where.push(`json_extract(data, '$.parentId') IS NULL`);
       else if (q.parentId !== undefined) (where.push(`json_extract(data, '$.parentId') = ?`), params.push(q.parentId));
+      if (!q.type || q.type === 'page') flushDerived();
       return all<{ data: string; seq: number }>(`SELECT data, seq FROM records WHERE ${where.join(' AND ')} ORDER BY seq`, ...params)
-        .map(rowToRecord);
+        .map(rowToRecord).map(remember);
     },
     async get(id: string) {
+      flushDerived(id);
       const rec = getRecord(id);
-      return rec && canReadScope(userId, rec.spaceId) ? rec : null;
+      return rec && canReadScope(userId, rec.spaceId) ? remember(rec) : null;
     },
     async write(items) {
       const now = Date.now();
       const mutations: Mutation[] = items.map((it) => ({
         mid: newId(), type: it.type, id: it.id, spaceId: it.spaceId, patch: it.patch as Record<string, unknown>, ts: now, clientId,
       }));
-      const { results, changes } = applyMutations(userId, mutations);
+      const bases = new Map<string, unknown>();
+      for (const it of items) if (it.type === 'page' && 'content' in it.patch && seen.has(it.id)) bases.set(it.id, seen.get(it.id));
+      const { results, changes } = applyMutations(userId, mutations, { bases });
+      for (const c of changes) remember(c.record);
       const failed = results.find((r) => !r.ok);
       if (failed) throw new Error(failed.error ?? 'forbidden');
       const byId = new Map(changes.map((c) => [c.record.id, c.record]));

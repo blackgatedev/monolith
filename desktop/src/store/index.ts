@@ -128,7 +128,32 @@ let demoMode = false;
 export const isDemoMode = () => demoMode;
 export function setDemoMode(on: boolean) { demoMode = on; }
 
-export async function mutateMany(items: PatchInput[], source: 'local' | 'mcp' = 'local') {
+export async function mutateMany(items: PatchInput[], source: 'local' | 'mcp' = 'local'): Promise<AnyRecord[]> {
+  // Page bodies are Yjs documents: a new body for an existing page (not a full-record write) is applied to the
+  // page's Y.Doc as a merge against the content the caller started from, never written over live typing.
+  // The doc then refreshes `content` itself (with `yjs: true`, which passes straight through here).
+  const bodies: Promise<void>[] = [];
+  const rest: PatchInput[] = [];
+  for (const i of items) {
+    const p = i.patch as Record<string, unknown>;
+    const cur = i.type === 'page' ? get().records.get(i.id) : undefined;
+    if (cur?.type === 'page' && 'content' in p && p.yjs !== true && !('createdAt' in p)) {
+      const { content, ...others } = p;
+      const base = cur.content;
+      bodies.push(import('@/lib/collab').then((c) => c.applyPageContent(i.id, content, base)));
+      if (Object.keys(others).length) rest.push({ ...i, patch: others });
+    } else rest.push(i);
+  }
+  if (bodies.length) {
+    const [, out] = await Promise.all([Promise.all(bodies), rest.length ? writeMany(rest, source) : Promise.resolve([] as AnyRecord[])]);
+    const byId = new Map(out.map((r) => [r.id, r]));
+    for (const i of items) if (!byId.has(i.id)) { const r = get().records.get(i.id); if (r) byId.set(i.id, r); }
+    return [...byId.values()];
+  }
+  return writeMany(rest, source);
+}
+
+function writeMany(items: PatchInput[], source: 'local' | 'mcp'): Promise<AnyRecord[]> {
   const { clientId, session } = get();
   const ts = Date.now();
   const by = session?.user.id ?? 'local';
@@ -150,7 +175,8 @@ export function mutate(type: AnyRecord['type'], id: ID, spaceId: string, patch: 
   return mutateMany([{ type, id, spaceId, patch }]);
 }
 
-export function updatePage(page: PageRecord, patch: Partial<PageRecord>) {
+/** Page patch. A `content` patch is merged into the page's Y.Doc (see mutateMany). */
+export function updatePage(page: PageRecord, patch: Partial<PageRecord>): Promise<AnyRecord[]> {
   return mutate('page', page.id, page.spaceId, patch as Record<string, unknown>);
 }
 

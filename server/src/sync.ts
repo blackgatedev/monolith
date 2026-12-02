@@ -10,6 +10,7 @@ import { deviceService, touchDevice } from './devices.ts';
 import { forbidden, parse } from './http.ts';
 import { addConn, removeConn, sendTo, setPresence } from './hub.ts';
 import { applyMutations, correctSkew, pull, RECORD_TYPES, snapshot } from './records.ts';
+import * as ydocs from './ydocs.ts';
 
 const gzipAsync = promisify(gzip);
 
@@ -143,6 +144,19 @@ export async function syncRoutes(app: FastifyInstance) {
           case 'activity':
             deviceService.report(c.userId, c.sid, msg.activity);
             break;
+          // ── Yjs page bodies (ydocs.ts) ──
+          case 'ysub':
+            if (typeof msg.pageId === 'string') ydocs.subscribe(c, msg.pageId, typeof msg.sv === 'string' ? msg.sv : '');
+            break;
+          case 'yunsub':
+            if (typeof msg.pageId === 'string') ydocs.unsubscribe(c, msg.pageId);
+            break;
+          case 'yupdate':
+            if (typeof msg.pageId === 'string' && typeof msg.update === 'string') ydocs.update(c, msg.pageId, msg.update, Number(msg.ref) || 0);
+            break;
+          case 'yaware':
+            if (typeof msg.pageId === 'string' && typeof msg.update === 'string') ydocs.awareness(c, msg.pageId, msg.update);
+            break;
         }
       } catch (e) {
         req.log.error({ err: e }, 'ws message failed');
@@ -159,6 +173,7 @@ export async function syncRoutes(app: FastifyInstance) {
       if (socket.readyState !== 1) return;
       conn = addConn(socket, p.userId, p.sid);
       touchDevice(p.sid);
+      sendTo(conn, { t: 'welcome', features: ['yjs'] });
       sendTo(conn, aiPresence.snapshotMsg(p.userId));
       sendTo(conn, deviceService.snapshotMsg(p.userId));
       socket.on('pong', () => {
@@ -166,6 +181,7 @@ export async function syncRoutes(app: FastifyInstance) {
       });
       socket.on('close', () => {
         if (conn) {
+          ydocs.dropConn(conn);
           removeConn(conn);
           touchDevice(conn.sid);
         }

@@ -148,8 +148,13 @@ export interface PageRecord extends RecordBase {
   title: string;
   icon: Icon;
   banner: Banner;
-  /** TipTap/ProseMirror JSON document. Rows and pages both have a body. */
+  /** TipTap/ProseMirror JSON document. Rows and pages both have a body.
+   *  When `yjs` is set this is a derived snapshot: the body's source of truth is the page's Y.Doc (see collab.ts). */
   content: unknown | null;
+  /** The body lives in a Yjs document (set by Yjs-aware clients and by the server once it holds Y state).
+   *  A page patch carrying `yjs: true` marks its `content` as a derived snapshot: a server that holds the Y state
+   *  ignores that content; content patches without it are applied to the Y.Doc as a merge. */
+  yjs?: boolean;
   /** Only for kind==='database'. */
   database: DatabaseSchema | null;
   /** Only for rows (parent is a database): values keyed by PropertyDef.id.
@@ -192,9 +197,36 @@ export interface SettingsRecord extends RecordBase {
   inboxDatabaseId: ID | null;
   google: { calendarDatabaseId: ID | null; calendarIds: string[] } ;
   notifications?: NotificationPrefs;
+  /** ICS/iCal/webcal subscriptions. Synced with the settings record so every device shares them. */
+  calendarFeeds?: CalendarFeed[];
 }
 
-export type AnyRecord = WorkspaceRecord | SpaceRecord | PageRecord | AssetRecord | SettingsRecord;
+/** A calendar URL subscription (ICS). `url` is a secret (often carries a private token): never log or show it in full. */
+export interface CalendarFeed {
+  id: ID;
+  url: string;
+  name: string;
+  color: Color;
+  /** Database rows are written to; null = auto-create one on first sync. */
+  targetDatabaseId: ID | null;
+  /** events = calendar rows; tasks = todo rows (due role, status never overwritten after first import). */
+  mode: 'events' | 'tasks';
+  refreshMinutes: number; // default 30
+  enabled: boolean;
+  lastSyncAt: Millis | null;
+  lastError: string | null;
+  etag: string | null;
+  lastModified: string | null;
+  /** What happens to rows whose event left the feed: archive (soft delete, default) or mark "Removed from feed". */
+  onRemove?: 'archive' | 'mark';
+  /** Space used when the target database is auto-created. */
+  spaceId?: string | null;
+  /** Last time the body was actually parsed (a 304 doesn't count); forces a full fetch daily so recurrences roll forward. */
+  lastParsedAt?: Millis | null;
+  lastCount?: number;
+}
+
+export type AnyRecord =WorkspaceRecord | SpaceRecord | PageRecord | AssetRecord | SettingsRecord;
 
 // ── Home customization ──────────────────────────────────────────────────────
 export type WidgetType = 'pinned' | 'recent' | 'today' | 'quickCapture' | 'upcoming' | 'spaces' | 'clock' | 'stats' | 'aiActivity';

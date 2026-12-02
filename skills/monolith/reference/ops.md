@@ -1,6 +1,6 @@
 # Monolith ops
 
-99 ops behind two tools: `monolith_read` and `monolith_write` (marked *), each called as `{op, args}`. The same text comes from `monolith_read {op:"help", args:{op}}`.
+103 ops behind two tools: `monolith_read` and `monolith_write` (marked *), each called as `{op, args}`. The same text comes from `monolith_read {op:"help", args:{op}}`.
 Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates are natural, and ids are short (`#a1b2c3`). Any op also takes `limit` (default 10), `fields` and `full`.
 
 ## Tasks
@@ -448,5 +448,22 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
 - `google_calendar_sync_now()`*  
   Run Google Calendar sync now (desktop only).  
   e.g. {"op":"google_calendar_sync_now"}  
+
+- `list_calendar_feeds()`  
+  ICS/webcal calendar subscriptions (URLs redacted) with sync status.  
+  e.g. {"op":"list_calendar_feeds"}  
+
+- `subscribe_calendar_url(url, name?, mode?: events|tasks, database_id?, refresh_minutes?: num, once?: bool)`*  
+  Subscribe to an ICS/iCal/webcal URL (e.g. a Canvas feed) and import it now. mode tasks = todo rows (Canvas suggested), events = calendar rows.  
+  mode: Import as (default: auto)  
+  e.g. {"op":"subscribe_calendar_url","args":{"url":"<url>"}}  
+
+- `sync_calendar_feed(feed?)`*  
+  Refresh a calendar subscription now (all when feed omitted).  
+  e.g. {"op":"sync_calendar_feed"}  
+
+- `remove_calendar_feed(feed, remove_items?: bool)`*  
+  Unsubscribe from a calendar feed.  
+  e.g. {"op":"remove_calendar_feed","args":{"feed":"<feed>"}}  
 
 Missing capabilities return `{"error":"unavailable"}`. Destructive ops refuse without `confirm: true`.

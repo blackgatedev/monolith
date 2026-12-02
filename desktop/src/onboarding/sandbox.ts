@@ -203,6 +203,12 @@ export async function enterSandbox(): Promise<void> {
   patch(b.outbox, 'ack', async () => { hit('outbox.ack'); });
   patch(b.outbox, 'fail', async () => { hit('outbox.fail'); });
   patch(b.outbox, 'count', async () => 0);
+  // Yjs bodies of demo pages are memory-only (lib/collab.ts never persists them); belt and braces here.
+  const demoPage = (id: string) => id.startsWith('demo-') || (getState().records.get(id)?.spaceId ?? '').startsWith('demo-');
+  for (const k of ['append', 'compact', 'markClean', 'remove']) {
+    const orig = (b.docs![k] as (...a: unknown[]) => Promise<unknown>).bind(b.docs);
+    patch(b.docs, k, async (pageId: string, ...rest: unknown[]) => (demoPage(pageId) ? (hit(`docs.${k}`), k === 'append' ? 0 : undefined) : orig(pageId, ...rest)));
+  }
   const kvGet = (b.kv!.get as (k: string) => Promise<unknown>).bind(b.kv);
   patch(b.kv, 'get', async (k: string) => (kvOverlay.has(k) ? kvOverlay.get(k) : kvGet(k)));
   patch(b.kv, 'set', async (k: string, v: unknown) => { hit('kv.set'); kvOverlay.set(k, v); });

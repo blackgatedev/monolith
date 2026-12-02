@@ -145,8 +145,24 @@ export interface AiEndpointConfig {
   token: string;
 }
 
+/** Conditional GET of an ICS feed (Rust `ics_fetch`; the webview can't fetch arbitrary origins). */
+export interface IcsFetchRequest { url: string; etag?: string | null; lastModified?: string | null }
+export interface IcsFetchResult {
+  /** HTTP status after redirects. 304 = unchanged (body empty). */
+  status: number;
+  body: string;
+  etag: string | null;
+  lastModified: string | null;
+}
+
 export interface MonolithBridge {
   readonly kind: 'tauri' | 'mock';
+
+  calendar: {
+    /** http(s)/webcal only; 20 s timeout, 10 MB cap, redirects followed; private/loopback hosts blocked in release builds.
+     *  Rejects with a message that never contains the URL. */
+    fetchIcs(req: IcsFetchRequest): Promise<IcsFetchResult>;
+  };
 
   db: {
     query(q: DbQuery): Promise<AnyRecord[]>;
@@ -198,6 +214,26 @@ export interface MonolithBridge {
     /** Store bytes downloaded from server for an existing record. */
     putBytes(assetId: ID, bytes: Uint8Array): Promise<void>;
     missing(): Promise<ID[]>; // asset records whose bytes aren't on disk yet
+  };
+
+  /**
+   * Local Yjs state of page bodies (see collab.ts). An append-only log of base64 Yjs updates per page,
+   * compacted by the UI into one merged update. `dirty` marks local changes the server hasn't acked
+   * (pushed on reconnect even if the page isn't open). Included in backups/exports, restored 1:1.
+   */
+  docs: {
+    /** All stored updates of a page (oldest first) + the highest row id; null when the page has no Y state. */
+    load(pageId: ID): Promise<{ updates: string[]; upto: number; dirty: boolean } | null>;
+    /** Append one update; returns its row id. `dirty` = local change not yet acked by the server. */
+    append(pageId: ID, update: string, dirty: boolean): Promise<number>;
+    /** Replace rows ≤ upto with one merged update (keeps the dirty flag). */
+    compact(pageId: ID, update: string, upto: number): Promise<void>;
+    /** Clear the dirty flag if no dirty row newer than `upto` was appended. */
+    markClean(pageId: ID, upto: number): Promise<void>;
+    /** Pages with unacked local changes. */
+    dirty(): Promise<ID[]>;
+    /** Drop a page's Y state (the body becomes its JSON `content` again). */
+    remove(pageId: ID): Promise<void>;
   };
 
   backup: {

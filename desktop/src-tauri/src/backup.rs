@@ -3,7 +3,7 @@
 //! (tar + zstd with `records.json`, `manifest.json`, `assets/<sha256>`).
 
 use crate::assets::AssetStore;
-use crate::store::{DbQuery, Store};
+use crate::store::{DbQuery, DocRow, Store};
 use crate::util::{now_ms, AppResult, S};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,6 +42,9 @@ struct Snapshot {
     records: Vec<Value>,
     #[serde(default)]
     manifest: Vec<ManifestEntry>,
+    /// Yjs page state rows (page id, base64 update, dirty). Absent in backups made before Yjs.
+    #[serde(default)]
+    ydocs: Vec<DocRow>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -110,8 +113,9 @@ impl Backups {
             n += 1;
         }
         let body = format!(
-            "{{\"version\":1,\"createdAt\":{created_at},\"kind\":\"{kind}\",\"records\":{records_json},\"manifest\":{}}}",
-            serde_json::to_string(&manifest).s()?
+            "{{\"version\":1,\"createdAt\":{created_at},\"kind\":\"{kind}\",\"records\":{records_json},\"manifest\":{},\"ydocs\":{}}}",
+            serde_json::to_string(&manifest).s()?,
+            serde_json::to_string(&store.docs_all()?).s()?
         );
         let compressed = zstd::encode_all(body.as_bytes(), ZSTD_LEVEL).s()?;
         let tmp = self.dir.join(format!(".{id}.tmp"));
@@ -195,7 +199,7 @@ impl Backups {
     pub fn restore(&self, store: &Store, assets: &AssetStore, id: &str) -> AppResult<RestoreResult> {
         let snap = self.load(id)?;
         self.create(store, "pre-restore")?;
-        apply_snapshot(store, assets, snap.records, &snap.manifest)
+        apply_snapshot(store, assets, snap.records, &snap.manifest, &snap.ydocs)
     }
 
     // ── Portable .monolith files ───────────────────────────────────────────
@@ -223,6 +227,7 @@ impl Backups {
                 };
                 add("manifest.json", &serde_json::to_vec_pretty(&manifest_doc).s()?)?;
                 add("records.json", records_json.as_bytes())?;
+                add("ydocs.json", &serde_json::to_vec(&store.docs_all()?).s()?)?;
                 let mut seen = std::collections::HashSet::new();
                 for m in &manifest {
                     if !seen.insert(m.sha256.clone()) {
@@ -247,6 +252,7 @@ impl Backups {
         let mut archive = tar::Archive::new(dec);
         let mut records: Option<Vec<Value>> = None;
         let mut manifest: Vec<ManifestEntry> = Vec::new();
+        let mut ydocs: Vec<DocRow> = Vec::new();
         for entry in archive.entries().s()? {
             let mut entry = entry.s()?;
             let name = entry.path().s()?.to_string_lossy().replace('\\', "/");
@@ -254,6 +260,8 @@ impl Backups {
             entry.read_to_end(&mut buf).s()?;
             if name == "records.json" {
                 records = Some(serde_json::from_slice(&buf).s()?);
+            } else if name == "ydocs.json" {
+                ydocs = serde_json::from_slice(&buf).s()?;
             } else if name == "manifest.json" {
                 let doc: Value = serde_json::from_slice(&buf).s()?;
                 if let Some(a) = doc.get("assets") {
@@ -265,13 +273,13 @@ impl Backups {
         }
         let records = records.ok_or("not a Monolith backup (records.json missing)")?;
         self.create(store, "pre-restore")?;
-        apply_snapshot(store, assets, records, &manifest)
+        apply_snapshot(store, assets, records, &manifest, &ydocs)
     }
 }
 
-fn apply_snapshot(store: &Store, assets: &AssetStore, records: Vec<Value>, manifest: &[ManifestEntry]) -> AppResult<RestoreResult> {
+fn apply_snapshot(store: &Store, assets: &AssetStore, records: Vec<Value>, manifest: &[ManifestEntry], ydocs: &[DocRow]) -> AppResult<RestoreResult> {
     let map: Vec<(String, String)> = manifest.iter().map(|m| (m.id.clone(), m.sha256.clone())).collect();
-    let n = store.replace_all(records, &map, "restore")?;
+    let n = store.replace_all_with_docs(records, &map, ydocs, "restore")?;
     let unique: BTreeMap<&str, ()> = manifest.iter().filter(|m| assets.exists(&m.sha256)).map(|m| (m.id.as_str(), ())).collect();
     Ok(RestoreResult { records: n, assets: unique.len() })
 }
@@ -400,6 +408,8 @@ mod tests {
         ], "local").unwrap();
         let bytes: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
         put_asset(store, assets, PutMeta { space_id: "sp".into(), name: "img.png".into(), mime: "image/png".into(), id: Some("a1".into()) }, &bytes).unwrap();
+        store.docs_append("p1", "AQLm2Q==", false).unwrap();
+        store.docs_append("p1", "AgPn2Q==", true).unwrap();
         bytes
     }
 
@@ -424,6 +434,7 @@ mod tests {
         let res = backups2.import_file(&store2, &assets2, &file).unwrap();
         assert_eq!(res, RestoreResult { records: 4, assets: 1 });
         assert_eq!(sorted(&store2), before, "records must round-trip exactly");
+        assert_eq!(store2.docs_all().unwrap(), store.docs_all().unwrap(), "Yjs state must round-trip exactly");
         let (sha, mime) = store2.asset_lookup("a1").unwrap().unwrap();
         assert_eq!(mime.as_deref(), Some("image/png"));
         assert_eq!(assets2.read(&sha).unwrap().unwrap(), bytes);
@@ -450,9 +461,13 @@ mod tests {
         // Change things after the backup, then restore.
         store.mutate(vec![json!({"mid":"y","type":"page","id":"p1","spaceId":"sp","patch":{"title":"changed"},"ts":200,"clientId":"c"})], "local").unwrap();
         store.mutate(vec![json!({"mid":"z","type":"page","id":"p9","spaceId":"sp","patch":{"title":"new"},"ts":200,"clientId":"c"})], "local").unwrap();
+        let ydocs_before = store.docs_all().unwrap();
+        store.docs_append("p1", "AAAA", true).unwrap();
+        store.docs_append("p9", "BBBB", false).unwrap();
         let r = backups.restore(&store, &assets, &info.id).unwrap();
         assert_eq!(r.records, 4);
         assert_eq!(sorted(&store), before);
+        assert_eq!(store.docs_all().unwrap(), ydocs_before, "restore replaces Yjs state 1:1");
         for _ in 0..(KEEP_AUTO + 3) {
             store.mutate(vec![json!({"mid":"q","type":"page","id":"p1","spaceId":"sp","patch":{"n":1},"ts":300,"clientId":"c"})], "local").unwrap();
             backups.auto_if_changed(&store).unwrap().unwrap();

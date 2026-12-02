@@ -14,6 +14,7 @@ import { useFreeDrag } from '../dnd';
 import { EASE, Empty, Lucide, RowIcon, useDb } from '../primitives';
 import { useHasAiOnPage } from '@/store/ai';
 import { Spark } from '@/ui/Spark';
+import { useSettings } from '@/store';
 
 function EvSpark({ id }: { id: string }) { return useHasAiOnPage(id) ? <Spark size={9} spin className="db-ev-spark" /> : null; }
 
@@ -22,7 +23,12 @@ const LANE_H = 22;
 const MAX_LANES = 3;
 const HOUR_H = 44;
 
-interface Ev { row: PageRecord; date: DateValue; start: Date; end: Date; color: Color }
+interface Ev { row: PageRecord; date: DateValue; start: Date; end: Date; color: Color; feed?: string; removed?: boolean }
+
+/** Calendar-subscription rows (integrations/ics) carry hidden `sys.ics.*` props. */
+const ICS_FEED = 'sys.ics.feed', ICS_REMOVED = 'sys.ics.removed';
+const evClass = (e: Ev) => (e.feed !== undefined ? ` ics${e.removed ? ' ics-removed' : ''}` : '');
+function FeedIcon({ ev }: { ev: Ev }) { return ev.feed !== undefined ? <span className="db-ev-feed" title={ev.feed ? `From ${ev.feed}` : 'From a calendar subscription'}><Lucide name="Link" size={10} strokeWidth={2} /></span> : null; }
 
 export function CalendarView({ rows }: { rows: PageRecord[] }) {
   const { db, schema, view, readOnly, openRow } = useDb();
@@ -32,6 +38,8 @@ export function CalendarView({ rows }: { rows: PageRecord[] }) {
   const setMode = (m: 'month' | 'week') => { setModeState(m); try { localStorage.setItem(modeKey, m); } catch { /* */ } };
   const [cursor, setCursor] = useState(() => new Date());
   const [dir, setDir] = useState(0);
+  const feeds = useSettings()?.calendarFeeds;
+  const feedById = useMemo(() => new Map((feeds ?? []).map((f) => [f.id, f])), [feeds]);
   const colorProp = useMemo(() => (view.cardProperties ?? []).map((id) => schema.properties.find((p) => p.id === id)).find((p): p is PropertyDef => !!p && (p.type === 'select' || p.type === 'status')), [view.cardProperties, schema.properties]);
 
   const events: Ev[] = useMemo(() => {
@@ -42,10 +50,13 @@ export function CalendarView({ rows }: { rows: PageRecord[] }) {
       if (!isDateValue(v)) continue;
       const start = new Date(v.start);
       const end = new Date(v.end && v.end > v.start ? v.end : v.start);
-      out.push({ row, date: v, start, end, color: colorProp ? getOption(colorProp, getValue(row, colorProp))?.color ?? 'default' : 'default' });
+      const feedId = row.props[ICS_FEED];
+      const feed = typeof feedId === 'string' ? feedById.get(feedId) : undefined;
+      const color: Color = feed?.color ?? (colorProp ? getOption(colorProp, getValue(row, colorProp))?.color ?? 'default' : 'default');
+      out.push({ row, date: v, start, end, color, ...(typeof feedId === 'string' ? { feed: feed?.name ?? '', removed: !!row.props[ICS_REMOVED] } : {}) });
     }
     return out.sort((a, b) => a.start.getTime() - b.start.getTime() || (b.end.getTime() - b.start.getTime()) - (a.end.getTime() - a.start.getTime()));
-  }, [rows, dateProp, colorProp]);
+  }, [rows, dateProp, colorProp, feedById]);
 
   if (!dateProp) return <Empty icon="CalendarDays" title="This calendar needs a date property" hint="Add a date property, then choose it in the view's layout settings." />;
 
@@ -153,14 +164,14 @@ const MonthGrid = memo(function MonthGrid({ month, events, onCreate, onMove, onO
             })}
             <div className="db-week-events">
               {segs.filter((sg) => sg.lane < MAX_LANES).map((sg) => (
-                <button key={sg.ev.row.id} className={`db-ev ${sg.cl ? 'cl' : ''} ${sg.cr ? 'cr' : ''} ${dragged === sg.ev.row.id ? 'dragging' : ''} ${sg.ev.date.allDay || sg.e > sg.s ? 'span' : 'timed'}`}
+                <button key={sg.ev.row.id} className={`db-ev ${sg.cl ? 'cl' : ''} ${sg.cr ? 'cr' : ''} ${dragged === sg.ev.row.id ? 'dragging' : ''} ${sg.ev.date.allDay || sg.e > sg.s ? 'span' : 'timed'}${evClass(sg.ev)}`}
                   style={{ left: `calc(${(sg.s / 7) * 100}% + 4px)`, width: `calc(${((sg.e - sg.s + 1) / 7) * 100}% - 8px)`, top: 30 + sg.lane * LANE_H, ['--ev-bg' as string]: `var(--tag-${sg.ev.color}-bg)`, ['--ev-fg' as string]: `var(--tag-${sg.ev.color}-fg)` }}
                   onPointerDown={readOnly ? undefined : (e) => { const g = dayAt(e.clientX, e.clientY); if (g) drag.start(e, { ev: sg.ev, grab: g }, e.currentTarget); }}
                   onClick={() => onOpen(sg.ev.row.id)}>
                   {!sg.ev.date.allDay && sg.e === sg.s && <span className="db-ev-dot" />}
                   {!sg.ev.date.allDay && <span className="db-ev-time">{format(sg.ev.start, 'HH:mm')}</span>}
                   {sg.ev.row.icon && <RowIcon row={sg.ev.row} size={12} />}
-                  <EvSpark id={sg.ev.row.id} /><span className="db-ev-title">{sg.ev.row.title || 'Untitled'}</span>
+                  <EvSpark id={sg.ev.row.id} /><span className="db-ev-title">{sg.ev.row.title || 'Untitled'}</span><FeedIcon ev={sg.ev} />
                 </button>
               ))}
             </div>
@@ -220,9 +231,9 @@ const WeekGrid = memo(function WeekGrid({ week, events, onCreate, onMove, onOpen
         <span className="db-wk-gutter">all-day</span>
         <div className="db-wk-allday-lanes">
           {top.map((sg) => (
-            <button key={sg.ev.row.id} className={`db-ev span ${sg.cl ? 'cl' : ''} ${sg.cr ? 'cr' : ''}`} onClick={() => onOpen(sg.ev.row.id)}
+            <button key={sg.ev.row.id} className={`db-ev span ${sg.cl ? 'cl' : ''} ${sg.cr ? 'cr' : ''}${evClass(sg.ev)}`} onClick={() => onOpen(sg.ev.row.id)}
               style={{ left: `calc(${(sg.s / 7) * 100}% + 3px)`, width: `calc(${((sg.e - sg.s + 1) / 7) * 100}% - 6px)`, top: 4 + sg.lane * LANE_H, ['--ev-bg' as string]: `var(--tag-${sg.ev.color}-bg)`, ['--ev-fg' as string]: `var(--tag-${sg.ev.color}-fg)` }}>
-              <EvSpark id={sg.ev.row.id} /><span className="db-ev-title">{sg.ev.row.title || 'Untitled'}</span>
+              <EvSpark id={sg.ev.row.id} /><span className="db-ev-title">{sg.ev.row.title || 'Untitled'}</span><FeedIcon ev={sg.ev} />
             </button>
           ))}
         </div>
@@ -238,10 +249,10 @@ const WeekGrid = memo(function WeekGrid({ week, events, onCreate, onMove, onOpen
                 const sMin = pv ? pv.min : e.start.getHours() * 60 + e.start.getMinutes();
                 const dur = Math.max(20, (evEnd(e).getTime() - e.start.getTime()) / 60_000);
                 return (
-                  <button key={e.row.id} className={`db-wk-ev ${pv ? 'dragging' : ''}`} onClick={() => onOpen(e.row.id)}
+                  <button key={e.row.id} className={`db-wk-ev ${pv ? 'dragging' : ''}${evClass(e)}`} onClick={() => onOpen(e.row.id)}
                     onPointerDown={readOnly ? undefined : (ev) => { const p = pointToSlot(ev.clientX, ev.clientY); if (p) drag.start(ev, { ev: e, grabMin: p.min - (e.start.getHours() * 60 + e.start.getMinutes()), grabDay: d.getTime() }, ev.currentTarget); }}
                     style={{ top: (sMin / 60) * HOUR_H, height: (dur / 60) * HOUR_H - 2, left: `calc(${(c / n) * 100}% + 2px)`, width: `calc(${100 / n}% - 4px)`, ['--ev-bg' as string]: `var(--tag-${e.color}-bg)`, ['--ev-fg' as string]: `var(--tag-${e.color}-fg)`, transform: pv ? `translateX(${differenceInCalendarDays(new Date(pv.day), d) * 100}%)` : undefined }}>
-                    <EvSpark id={e.row.id} /><span className="db-ev-title">{e.row.title || 'Untitled'}</span>
+                    <EvSpark id={e.row.id} /><span className="db-ev-title">{e.row.title || 'Untitled'}</span><FeedIcon ev={e} />
                     <span className="db-ev-time">{format(new Date(d.getTime() + sMin * 60_000), 'HH:mm')}</span>
                   </button>
                 );

@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { icons, LayoutTemplate, Search, User, Building2, X, CornerDownLeft, FileText, Table2, Sparkles } from 'lucide-react';
+import { icons, LayoutTemplate, Search, User, Building2, X, CornerDownLeft, FileText, Table2, Sparkles, CalendarPlus } from 'lucide-react';
 import type { PageRecord, TemplateEntry, TemplateOutput } from '@monolith/shared';
 import { TEMPLATE_CATEGORIES, instantiate, listTemplates, searchTemplates, templateDef } from '@monolith/shared';
 import { selectActiveWorkspaceId, useStore } from '@/store';
@@ -12,6 +12,7 @@ import { Switch } from '@/ui/Switch';
 import { toast } from '@/ui/Toast';
 import { TemplatePreview, Thumb, structureOf } from './Preview';
 import { SaveAsTemplateDialog } from './SaveAsTemplate';
+import { IcsImportHost, openIcsImport } from '@/integrations/ics/ImportDialog';
 import { closeTemplateGallery, createFromEntry, useTemplatesUi, type GalleryOpts } from './store';
 import './templates.css';
 
@@ -42,6 +43,7 @@ export function TemplateGallery() {
     <>
       {createPortal(<AnimatePresence>{opts && <Gallery key={opts.at} opts={opts} />}</AnimatePresence>, document.body)}
       <SaveAsTemplateDialog />
+      <IcsImportHost />
     </>
   );
 }
@@ -145,6 +147,12 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
           <nav className="tg-rail-group">
             {railItem('your', 'Your templates', User)}
             {(counts.workspace ?? 0) > 0 || wsId ? railItem('workspace', 'Workspace templates', Building2) : null}
+          </nav>
+          <div className="tg-rail-sep" />
+          <nav className="tg-rail-group">
+            <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openIcsImport({ spaceId: opts.spaceId ?? null }); }} title="Subscribe to or import an iCal / ICS / webcal link">
+              <CalendarPlus size={15} strokeWidth={1.6} /><span>Import calendar URL…</span>
+            </button>
           </nav>
           <div className="tg-rail-foot"><span><kbd>↑</kbd><kbd>↓</kbd> Browse</span><span><kbd>↵</kbd> Use</span><span><kbd>esc</kbd> Close</span></div>
         </aside>

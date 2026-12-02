@@ -11,6 +11,7 @@ import { setActivities, startActivityReporter } from '@/store/devices';
 import { bridge } from '@/lib/bridge';
 import { apiJson, authedFetch, getAccessToken } from '@/lib/api';
 import { getState as getStore, selectActiveWorkspaceId, useStore } from '@/store';
+import { attachCollabTransport, collabOnline, flushAllDocs, onCollabMessage, onCollabWelcome, resetAllDocs } from '@/lib/collab';
 
 export type SyncState = 'synced' | 'syncing' | 'offline' | 'error' | 'local';
 
@@ -308,10 +309,13 @@ async function flush() {
   for (let guard = 0; guard < 50; guard++) {
     const batch = await bridge.outbox.peek(BATCH);
     if (!batch.length) return;
+    // Page bodies stream as Yjs updates while the socket is up: a Yjs snapshot of an existing page (yjs: true,
+    // not a create) is derived data the server ignores anyway, so don't upload the whole document again.
+    const live = collabOnline();
     const res = await authedFetch('/sync/push', {
       method: 'POST',
       // clientNow lets the server translate our wall-clock `ts` into its own time (clock-skew-safe LWW).
-      body: JSON.stringify({ mutations: batch.map(({ attempts: _a, queuedAt: _q, ...m }) => m), clientNow: Date.now() }),
+      body: JSON.stringify({ mutations: batch.map(({ attempts: _a, queuedAt: _q, ...m }) => (live ? slimSnapshot(m) : m)), clientNow: Date.now() }),
     });
     if (!res.ok) throw Object.assign(new Error(`push failed (${res.status})`), { status: res.status });
     const { results, cursor } = (await res.json()) as { results: MutationResult[]; cursor: number };
@@ -337,6 +341,12 @@ async function flush() {
     if (cursor) await pullAll();
     if (failed.length && !ok.length) throw new Error('Some changes were rejected by the server');
   }
+}
+
+function slimSnapshot<M extends { type: string; patch: Record<string, unknown> }>(m: M): M {
+  if (m.type !== 'page' || m.patch.yjs !== true || !('content' in m.patch) || 'createdAt' in m.patch) return m;
+  const { content: _c, ...patch } = m.patch;
+  return { ...m, patch };
 }
 
 const PENDING_UPLOADS = 'sync.pendingUploads';
@@ -409,6 +419,7 @@ async function downloadMissingAssets() {
 
 // ── WebSocket ───────────────────────────────────────────────────────────────
 function closeWs() {
+  attachCollabTransport(null);
   if (pingTimer) clearInterval(pingTimer);
   pingTimer = null;
   if (ws) { ws.onclose = null; ws.onerror = null; ws.onmessage = null; try { ws.close(); } catch { /* ignore */ } }
@@ -426,6 +437,8 @@ async function connectWs() {
   try { sock = new WebSocket(url); } catch { scheduleRetry(); return; }
   ws = sock;
   sock.onopen = async () => {
+    // before any await: the server's 'welcome' can arrive while we read the cursor
+    attachCollabTransport({ send: (m) => (ws === sock ? sendWs(m) : false) });
     const cursor = (await bridge.kv.get<number>('sync.cursor')) ?? 0;
     sock.send(JSON.stringify({ t: 'hello', cursor, clientId: getStore().clientId }));
     sendPresence(currentPageId());
@@ -493,6 +506,8 @@ async function onWsMessage(msg: ServerWsMsg) {
       }
       break;
     }
+    case 'welcome': onCollabWelcome(Array.isArray(msg.features) ? msg.features : []); break;
+    case 'ysync': case 'yupdate': case 'yack': case 'yerror': case 'yaware': onCollabMessage(msg); break;
     case 'pong': break;
   }
 }
@@ -529,6 +544,11 @@ export async function convertToCloud(space: SpaceRecord) {
   const saved = await createCloudSpace({ ...space, storage: 'cloud' });
   const recs = [...getStore().records.values()].filter((r) => r.spaceId === space.id && r.id !== space.id);
   const { mutateMany } = await import('@/store');
+  // Local Yjs history can't be shared (another member would seed the same bodies independently): write the
+  // final snapshots, then drop the local Y state so every device seeds the same deterministic doc from `content`.
+  await flushAllDocs();
+  for (const r of recs) if (r.type === 'page') await bridge.docs.remove(r.id).catch(() => {});
+  resetAllDocs();
   // re-write every record so it lands in the outbox now that the space is cloud
   for (let i = 0; i < recs.length; i += BATCH) {
     await mutateMany(recs.slice(i, i + BATCH).map((r) => ({ type: r.type, id: r.id, spaceId: r.spaceId, patch: r })));

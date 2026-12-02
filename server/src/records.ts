@@ -1,5 +1,5 @@
 // Generic record store with field-level last-writer-wins merge.
-import type { AnyRecord, Change, Mutation, MutationResult, RecordType, SpaceRecord } from '@monolith/shared';
+import type { AnyRecord, Change, Mutation, MutationResult, PageRecord, RecordType, SpaceRecord } from '@monolith/shared';
 import { inviteCode, PROTECTED_FIELDS } from '@monolith/shared';
 import { atLeast, PULL_SCOPES_SQL, roleOf, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
 import { afterCommit, all, currentSeq, get, nextSeq, run, tx } from './db.ts';
@@ -58,6 +58,12 @@ function emit(changes: Change[]) {
     for (const l of listeners) l(changes);
   });
 }
+
+// ── Page bodies held as Yjs documents (ydocs.ts registers the interceptor) ──
+type ContentInterceptor = (pageId: string, patch: Record<string, unknown>, prev: PageRecord, actorId: string, base?: unknown) =>
+  null | 'drop' | { content: unknown };
+let interceptContent: ContentInterceptor | null = null;
+export const setContentInterceptor = (fn: ContentInterceptor) => { interceptContent = fn; };
 
 // ── Row helpers ─────────────────────────────────────────────────────────────
 const loadRow = (id: string) => get<Row>(`SELECT * FROM records WHERE id = ?`, id);
@@ -194,7 +200,7 @@ function authorize(userId: string, m: Mutation, exists: boolean): Outcome | 'cre
   return atLeast(roleOf(userId, m.spaceId), 'editor') ? null : { ok: false, error: 'forbidden' };
 }
 
-function applyOne(userId: string, m: Mutation): Outcome {
+function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Outcome {
   if (!RECORD_TYPES.includes(m.type) || typeof m.patch !== 'object' || m.patch === null || Array.isArray(m.patch)) {
     return { ok: false, error: 'invalid' };
   }
@@ -210,7 +216,17 @@ function applyOne(userId: string, m: Mutation): Outcome {
 
   const now = Date.now();
   const ts = Math.min(Number(m.ts) || now, now + MAX_FUTURE_MS);
-  const fields = patchableFields(m.type, m.patch);
+  let fields = patchableFields(m.type, m.patch);
+  // Page body with Y state: a Yjs client's snapshot is dropped; any other content write is merged into
+  // the Y.Doc (so it can't overwrite what people are typing) and the merged result stored.
+  // A new page has no Y state anywhere yet, even when its fields were copied from a Yjs page (duplicate,
+  // template, local→cloud upload): `yjs` would make the first subscriber wait for state nobody holds.
+  if (!row && m.type === 'page') fields = fields.filter(([k]) => k !== 'yjs');
+  if (row && m.type === 'page' && interceptContent && fields.some(([k]) => k === 'content')) {
+    const r = interceptContent(m.id, m.patch, rowToRecord(row) as PageRecord, userId, bases?.get(m.id));
+    if (r === 'drop') fields = fields.filter(([k]) => k !== 'content');
+    else if (r) fields = [...fields.filter(([k]) => k !== 'content' && k !== 'yjs'), ['content', r.content], ['yjs', true]];
+  }
 
   if (!row) {
     const rec: Record<string, unknown> = { deleted: false };
@@ -264,7 +280,7 @@ export interface ApplyResult {
 }
 
 /** Applies a batch atomically-per-mutation inside one transaction, then fans out changes. */
-export function applyMutations(userId: string, mutations: Mutation[]): ApplyResult {
+export function applyMutations(userId: string, mutations: Mutation[], opts: { bases?: Map<string, unknown> } = {}): ApplyResult {
   return tx(() => {
     const results: MutationResult[] = [];
     const changed = new Map<string, Change>();
@@ -283,7 +299,7 @@ export function applyMutations(userId: string, mutations: Mutation[]): ApplyResu
       }
       let out: Outcome;
       try {
-        out = applyOne(userId, m);
+        out = applyOne(userId, m, opts.bases);
       } catch (e) {
         if (e instanceof HttpError && e.status === 403) out = { ok: false, error: 'forbidden' };
         else if (e instanceof HttpError && e.status === 404) out = { ok: false, error: 'not_found' };
@@ -311,7 +327,7 @@ export function applyMutations(userId: string, mutations: Mutation[]): ApplyResu
 }
 
 /** Server-authoritative write: force-sets fields (bypasses LWW), bumps seq, broadcasts. */
-export function serverWrite(id: string, fields: Record<string, unknown>): AnyRecord {
+export function serverWrite(id: string, fields: Record<string, unknown>, opts: { touch?: boolean } = {}): AnyRecord {
   return tx(() => {
     const row = loadRow(id);
     if (!row) throw new Error(`serverWrite: ${id} not found`);
@@ -322,12 +338,25 @@ export function serverWrite(id: string, fields: Record<string, unknown>): AnyRec
       rec[k] = v;
       fts[k] = [Math.max(now, fts[k]?.[0] ?? 0), SERVER_CLIENT];
     }
-    rec.updatedAt = Math.max(Number(rec.updatedAt) || 0, now);
+    if (opts.touch !== false) rec.updatedAt = Math.max(Number(rec.updatedAt) || 0, now);
     const seq = nextSeq();
     writeRow(rec, fts, seq, true);
     const out = { ...rec, seq } as unknown as AnyRecord;
     emit([{ record: out, seq }]);
     return out;
+  });
+}
+
+/**
+ * serverWrite on behalf of a user (derived page content from the Y.Doc): records them as the editor and runs
+ * the client-write hooks (mention notifications etc.), since Yjs edits never pass through applyOne.
+ */
+export function serverWriteAs(id: string, fields: Record<string, unknown>, actorId: string | null, opts: { touch?: boolean } = {}): AnyRecord {
+  return tx(() => {
+    const prev = getRecord(id);
+    const next = serverWrite(id, actorId ? { ...fields, updatedBy: actorId } : fields, opts);
+    if (actorId && prev) runWriteHooks(prev, next, actorId);
+    return next;
   });
 }
 

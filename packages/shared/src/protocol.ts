@@ -124,7 +124,43 @@ export type ClientWsMsg =
   | { t: 'aiPresence'; op: 'upsert'; session: AiSession } // desktop relays local-MCP presence for cloud spaces
   | { t: 'aiPresence'; op: 'end'; sessionId: ID; outcome: AiSession['outcome']; summary: string | null }
   | { t: 'activity'; activity: DeviceActivity } // throttled: on route change, focus change, every 15 s while focused, scroll idle 1 s
+  | YClientMsg
   | { t: 'ping' };
+
+// ── Real-time page bodies (Yjs) over the same socket ────────────────────────
+// Every page body is a Y.Doc (XmlFragment "default", y-prosemirror encoding; see collab.ts).
+// Payloads are base64 Yjs v1 updates / state vectors / y-protocols awareness updates.
+//
+//  client → { t:'ysub', pageId, sv }            subscribe (page opened). sv = my state vector ('' = I have no state).
+//  server → { t:'ysync', pageId, update, sv, role, pending? }
+//           update = everything I lack (sync step 2), sv = server state vector (sync step 1),
+//           role = my effective role ('viewer' = read-only: updates will be rejected).
+//           If the server held no state it seeds the body from `content` (deterministic seed, see
+//           collab.ts) before answering, unless the record says another client already owns Y state
+//           (`yjs: true`, recently written): then `pending: true` and the state streams in later.
+//  client → { t:'yupdate', pageId, update, ref } my missing parts (diff against server sv) and then every
+//           local change, incrementally. Allowed without a subscription (offline edits pushed on reconnect).
+//  server → { t:'yack', pageId, ref }           persisted (append log + periodic compaction) and fanned out
+//  server → { t:'yerror', pageId, ref?, error }  'forbidden' (viewer / no access) | 'not_found' | 'invalid'
+//  server → { t:'yupdate', pageId, update }      someone else's change (only to subscribers, never echoed)
+//  both   → { t:'yaware', pageId, update }       awareness (cursor, selection, user {id,name,color}). The
+//           server relays to the page's other subscribers, sends current states on subscribe and
+//           removes a socket's states when it unsubscribes or disconnects.
+//  client → { t:'yunsub', pageId }              page closed
+// Clients learn the server speaks this via { t:'welcome', features:['yjs'] } right after connecting.
+// The server derives `PageRecord.content` from the Y state (debounced) and broadcasts it as a normal change.
+export type YClientMsg =
+  | { t: 'ysub'; pageId: ID; sv: string }
+  | { t: 'yunsub'; pageId: ID }
+  | { t: 'yupdate'; pageId: ID; update: string; ref: number }
+  | { t: 'yaware'; pageId: ID; update: string };
+
+export type YServerMsg =
+  | { t: 'ysync'; pageId: ID; update: string; sv: string; role: Role; pending?: boolean }
+  | { t: 'yupdate'; pageId: ID; update: string }
+  | { t: 'yack'; pageId: ID; ref: number }
+  | { t: 'yerror'; pageId: ID; ref?: number; error: 'forbidden' | 'not_found' | 'invalid' }
+  | { t: 'yaware'; pageId: ID; update: string };
 
 export type ServerWsMsg =
   | { t: 'changes'; changes: Change[]; cursor: number }
@@ -135,6 +171,8 @@ export type ServerWsMsg =
   | { t: 'aiPresenceUpdate'; session: AiSession } // endedAt set when finished
   | { t: 'notification'; notification: AppNotification }
   | { t: 'devices'; activities: DeviceActivity[] } // snapshot on connect + whenever another device of mine updates
+  | { t: 'welcome'; features: string[] } // right after connect; 'yjs' = real-time page bodies (see below)
+  | YServerMsg
   | { t: 'pong' };
 
 // ── Assets ──────────────────────────────────────────────────────────────────
@@ -170,6 +208,8 @@ export const MCP_OPS = [
   'get_settings', 'update_home', 'update_theme', 'set_inbox_database', 'get_profile', 'update_profile',
   // ── device-only (desktop local endpoint) ──
   'list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now',
+  // ── calendar URL subscriptions (desktop: fetches happen on the user's device) ──
+  'list_calendar_feeds', 'subscribe_calendar_url', 'sync_calendar_feed', 'remove_calendar_feed',
   // ── workspaces (organizations) ──
   'list_workspaces', 'get_workspace', 'create_workspace', 'update_workspace', 'delete_workspace',
   'join_workspace', 'leave_workspace', 'list_workspace_members', 'set_workspace_role', 'remove_workspace_member',
@@ -279,7 +319,15 @@ export interface RecordSource {
     syncNow(): Promise<void>;
     googleSyncNow(): Promise<void>;
   };
+  /** ICS/webcal subscriptions (desktop only: the server never fetches feed URLs on the user's behalf). */
+  calendar?: {
+    list(): Promise<import('./types').CalendarFeed[]>;
+    subscribe(input: { url: string; name?: string; mode?: 'events' | 'tasks'; databaseId?: ID | null; refreshMinutes?: number; once?: boolean }): Promise<{ feed: import('./types').CalendarFeed | null; result: CalendarSyncResult }>;
+    sync(feedId?: ID): Promise<CalendarSyncResult[]>;
+    remove(feedId: ID, removeItems: boolean): Promise<{ removed: number }>;
+  };
 }
+export interface CalendarSyncResult { feedId: ID; status: 'ok' | 'unchanged' | 'skipped' | 'error'; created: number; updated: number; removed: number; restored: number; total: number; databaseId: ID | null; error?: string }
 export interface McpToolDef { name: McpToolName; description: string; inputSchema: Record<string, unknown> /* JSON Schema */ }
 
 /** GET /me/tokens item. */

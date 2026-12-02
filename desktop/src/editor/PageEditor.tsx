@@ -1,26 +1,29 @@
 // <PageEditor page readOnly? /> — the document surface.
-// Perf: the editor never re-renders React on transactions (shouldRerenderOnTransaction:false);
-// menus subscribe to exactly the state they need. Persistence is debounced (300 ms) and flushed on
-// blur / unmount / page switch / tab hide. External changes (sync, MCP) are merged as a minimal diff
-// so the caret survives.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// The body is the page's Y.Doc (lib/collab.ts): TipTap Collaboration binds the editor to it, so remote and
+// AI edits merge character by character, undo is per user (Yjs UndoManager) and other people's carets show
+// via awareness. Persistence (Y updates → local store, server) and the JSON snapshot in `page.content` are
+// handled by lib/collab.ts, outside React.
+// Perf: the editor never re-renders React on transactions (shouldRerenderOnTransaction:false); menus
+// subscribe to exactly the state they need.
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
-import type { Node as PMNode } from '@tiptap/pm/model';
 import type { PageRecord } from '@monolith/shared';
-import { updatePage, useStore } from '@/store';
+import type { Awareness } from 'y-protocols/awareness';
+import { acquireDoc, collabEpoch, localUser, onCollabEpoch, type CollabHandle } from '@/lib/collab';
+import { useStore } from '@/store';
+import { Avatar } from '@/ui/Avatar';
+import { Tooltip } from '@/ui/Tooltip';
 import { buildExtensions } from './extensions';
 import { BubbleBar } from './menus/BubbleBar';
 import { BlockHandle } from './menus/BlockHandle';
 import { FindBar } from './menus/FindBar';
 import './editor.css';
 
-const SAVE_DELAY = 300;
-const EMPTY_DOC = { type: 'doc', content: [{ type: 'paragraph' }] };
-
 export function PageEditor({ page, readOnly = false }: { page: PageRecord; readOnly?: boolean }) {
+  const epoch = useSyncExternalStore(onCollabEpoch, collabEpoch);
   return (
-    <EditorInner
-      key={page.id}
+    <CollabGate
+      key={`${page.id}:${epoch}`}
       pageId={page.id}
       spaceId={page.spaceId}
       readOnly={readOnly}
@@ -30,143 +33,100 @@ export function PageEditor({ page, readOnly = false }: { page: PageRecord; readO
   );
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return a == null && b == null ? true : false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], b[i])) return false;
-    return true;
+interface Props { pageId: string; spaceId: string; readOnly: boolean; font: string; fullWidth: boolean }
+
+/** Opens the page's Y.Doc and mounts the editor once its local state (or the server's) is loaded. */
+const CollabGate = memo(function CollabGate(props: Props) {
+  const [handle, setHandle] = useState<CollabHandle | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const h = acquireDoc(props.pageId);
+    setHandle(h);
+    setReady(h.isReady());
+    let alive = true;
+    void h.ready.then(() => { if (alive) setReady(true); });
+    return () => { alive = false; h.release(); };
+  }, [props.pageId]);
+  if (!handle || !ready) {
+    return <div className={`mn-editor is-loading ${props.fullWidth ? 'is-full' : ''}`} data-font={props.font} aria-busy="true"><div className="mn-editor-skeleton" /></div>;
   }
-  const ka = Object.keys(a as object).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
-  const kb = Object.keys(b as object).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
-  if (ka.length !== kb.length) return false;
-  for (const k of ka) if (!deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
-  return true;
+  return <EditorInner {...props} handle={handle} />;
+});
+
+/** Remote caret activity: labels show while a collaborator types/moves, then fade. */
+const ACTIVE_MS = 2600;
+function useCaretRenderer(awareness: Awareness, wrap: React.RefObject<HTMLDivElement | null>) {
+  const lastActive = useRef(new Map<number, number>());
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const mark = (cid: number) => {
+      lastActive.current.set(cid, Date.now());
+      wrap.current?.querySelectorAll<HTMLElement>(`.mn-caret[data-cid="${cid}"]`).forEach((el) => el.classList.add('is-active'));
+      const prev = timers.current.get(cid);
+      if (prev) clearTimeout(prev);
+      timers.current.set(cid, setTimeout(() => {
+        timers.current.delete(cid);
+        wrap.current?.querySelectorAll<HTMLElement>(`.mn-caret[data-cid="${cid}"]`).forEach((el) => el.classList.remove('is-active'));
+      }, ACTIVE_MS));
+    };
+    const onChange = ({ added, updated }: { added: number[]; updated: number[]; removed: number[] }) => {
+      for (const id of [...added, ...updated]) if (id !== awareness.clientID) mark(id);
+    };
+    awareness.on('change', onChange);
+    const t = timers.current;
+    return () => { awareness.off('change', onChange); for (const x of t.values()) clearTimeout(x); t.clear(); };
+  }, [awareness, wrap]);
+  return useMemo(() => (user: { name: string; color: string; cid?: number }) => {
+    const caret = document.createElement('span');
+    caret.className = 'mn-caret';
+    caret.style.setProperty('--mn-collab', user.color);
+    if (user.cid !== undefined) {
+      caret.dataset.cid = String(user.cid);
+      if (Date.now() - (lastActive.current.get(user.cid) ?? 0) < ACTIVE_MS) caret.classList.add('is-active');
+    }
+    const label = document.createElement('span');
+    label.className = 'mn-caret-label';
+    label.textContent = user.name;
+    caret.append('⁠', label, '⁠');
+    return caret;
+  }, []);
 }
 
-function validContent(c: unknown) {
-  return c && typeof c === 'object' && (c as { type?: string }).type === 'doc' ? c : EMPTY_DOC;
-}
-
-/** Replace only the changed range so the selection maps through untouched regions. */
-function applyExternal(editor: Editor, json: unknown) {
-  let next: PMNode;
-  try { next = editor.schema.nodeFromJSON(validContent(json) as Record<string, unknown>); }
-  catch (e) { console.warn('[editor] could not apply external content', e); return; }
-  const cur = editor.state.doc;
-  const start = cur.content.findDiffStart(next.content);
-  if (start == null) return;
-  const end = cur.content.findDiffEnd(next.content);
-  if (!end) return;
-  let { a: endA, b: endB } = end;
-  const overlap = start - Math.min(endA, endB);
-  if (overlap > 0) { endA += overlap; endB += overlap; }
-  const tr = editor.state.tr.replace(start, endA, next.slice(start, endB));
-  tr.setMeta('addToHistory', false).setMeta('mn-external', true).setMeta('preventUpdate', false);
-  editor.view.dispatch(tr);
-}
-
-const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font, fullWidth }: {
-  pageId: string; spaceId: string; readOnly: boolean; font: string; fullWidth: boolean;
-}) {
-  const initial = useMemo(() => {
-    const rec = useStore.getState().records.get(pageId);
-    return rec && rec.type === 'page' ? rec.content : null;
-  }, [pageId]);
-
-  const pending = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSaved = useRef<unknown>(initial);
-  const lastSeen = useRef<unknown>(initial);
-  const latestDoc = useRef<PMNode | null>(null);
+const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font, fullWidth, handle }: Props & { handle: CollabHandle }) {
   const wrap = useRef<HTMLDivElement>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const status = useSyncExternalStore(handle.subscribe, () => `${handle.role() ?? ''}|${handle.waiting() ? 1 : 0}`);
+  const locked = readOnly || status.startsWith('viewer|') || status.endsWith('|1');
+  const user = useMemo(() => {
+    const u = localUser();
+    const avatarAssetId = useStore.getState().session?.user.avatarAssetId ?? null;
+    return { ...u, avatarAssetId };
+  }, []);
+  const renderCaret = useCaretRenderer(handle.awareness, wrap);
 
-  /** Our own recent saves: an echo of an older save (arriving after a newer flush) must not revert the doc. */
-  const recentSaves = useRef<{ json: unknown; at: number }[]>([]);
+  // My presence on this page (CollaborationCaret only patches fields of an existing state).
+  useEffect(() => {
+    handle.awareness.setLocalState({ user: { ...user, cid: handle.doc.clientID } });
+    return () => { handle.awareness.setLocalState(null); };
+  }, [handle, user]);
 
-  /** Writes pending edits into the store synchronously; returns the persistence promise (if any). */
-  const flush = useCallback((): Promise<unknown> | undefined => {
-    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    if (!pending.current || !latestDoc.current) return;
-    pending.current = false;
-    const json = latestDoc.current.toJSON();
-    lastSaved.current = json;
-    lastSeen.current = json;
-    const now = Date.now();
-    recentSaves.current = [{ json, at: now }, ...recentSaves.current.filter((x) => now - x.at < 10_000)].slice(0, 4);
-    const rec = useStore.getState().records.get(pageId);
-    if (rec && rec.type === 'page' && !rec.deleted) {
-      const p = updatePage(rec, { content: json });
-      p.catch((e) => console.warn('[editor] save failed', e));
-      return p;
-    }
-  }, [pageId]);
-
-  const extensions = useMemo(() => buildExtensions({ pageId, spaceId }), [pageId, spaceId]);
+  const extensions = useMemo(
+    () => buildExtensions({ pageId, spaceId, collab: { doc: handle.doc, awareness: handle.awareness, user, renderCaret } }),
+    [pageId, spaceId, handle, user, renderCaret],
+  );
 
   const editor = useEditor({
     extensions,
-    content: validContent(initial),
-    editable: !readOnly,
+    editable: !locked,
     shouldRerenderOnTransaction: false,
     immediatelyRender: true,
     editorProps: {
       attributes: { class: 'mn-prose', spellcheck: 'true', 'aria-label': 'Page content', 'data-page-id': pageId },
     },
-    onCreate: ({ editor: e }) => { latestDoc.current = e.state.doc; },
-    onUpdate: ({ editor: e, transaction }) => {
-      latestDoc.current = e.state.doc;
-      if (transaction.getMeta('mn-external') || readOnly) return;
-      pending.current = true;
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(flush, SAVE_DELAY);
-    },
-    onBlur: () => { flush(); },
   }, [extensions]);
 
-  // keep editable in sync with readOnly
-  useEffect(() => { if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly, false); }, [editor, readOnly]);
-
-  // external changes (sync / MCP / other windows)
-  useEffect(() => {
-    if (!editor) return;
-    return useStore.subscribe((s) => {
-      const rec = s.records.get(pageId);
-      if (!rec || rec.type !== 'page') return;
-      const content = rec.content;
-      if (content === lastSeen.current) return;
-      lastSeen.current = content;
-      if (deepEqual(content, lastSaved.current)) return;
-      // stale echo of one of our own earlier saves (the newer save's echo is still in flight)
-      const now = Date.now();
-      if (recentSaves.current.some((x) => now - x.at < 10_000 && deepEqual(content, x.json))) return;
-      if (pending.current && editor.isFocused) return; // local edits win; our flush will follow
-      lastSaved.current = content;
-      if (!editor.isDestroyed) applyExternal(editor, content);
-    });
-  }, [editor, pageId]);
-
-  // flush on unmount / tab hide / window close / app update restart
-  useEffect(() => {
-    const onHide = () => { if (document.visibilityState === 'hidden') flush(); };
-    const onUnload = () => { flush(); };
-    // capture phase: runs before the sync engine's (bubble) listener drains the outbox
-    const onBeforeUpdate = (e: Event) => {
-      const p = flush();
-      if (p) (e as CustomEvent<{ waitUntil?: (p: Promise<unknown>) => void } | null>).detail?.waitUntil?.(p.catch(() => {}));
-    };
-    window.addEventListener('beforeunload', onUnload);
-    window.addEventListener('monolith:before-update', onBeforeUpdate, true);
-    document.addEventListener('visibilitychange', onHide);
-    return () => {
-      window.removeEventListener('beforeunload', onUnload);
-      window.removeEventListener('monolith:before-update', onBeforeUpdate, true);
-      document.removeEventListener('visibilitychange', onHide);
-      flush();
-    };
-  }, [flush]);
+  // keep editable in sync with readOnly / viewer role / waiting for the body
+  useEffect(() => { if (editor && editor.isEditable === locked) editor.setEditable(!locked, false); }, [editor, locked]);
 
   // Ctrl/Cmd+F → find in page; clicks on links open them (Ctrl/Cmd-click while editing)
   const onKeyDownCapture = (e: React.KeyboardEvent) => {
@@ -179,7 +139,7 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest?.('a[href]') as HTMLAnchorElement | null;
     if (!a || !wrap.current?.contains(a)) return;
-    if (readOnly || e.ctrlKey || e.metaKey) {
+    if (locked || e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const href = a.getAttribute('href') ?? '';
       const m = /^monolith:\/\/page\/([^/?#]+)/.exec(href);
@@ -190,7 +150,7 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
 
   // clicking the empty area below the last block focuses the end
   const onPadClick = (e: React.MouseEvent) => {
-    if (!editor || readOnly || e.target !== e.currentTarget) return;
+    if (!editor || locked || e.target !== e.currentTarget) return;
     const last = editor.state.doc.lastChild;
     if (last && !(last.type.name === 'paragraph' && last.content.size === 0)) {
       editor.chain().insertContentAt(editor.state.doc.content.size, { type: 'paragraph' }).focus('end').run();
@@ -201,17 +161,59 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
   return (
     <div
       ref={wrap}
-      className={`mn-editor ${fullWidth ? 'is-full' : ''} ${readOnly ? 'is-readonly' : ''}`}
+      className={`mn-editor ${fullWidth ? 'is-full' : ''} ${locked ? 'is-readonly' : ''}`}
       data-font={font}
       onKeyDownCapture={onKeyDownCapture}
       onClick={onClick}
     >
+      <Peers awareness={handle.awareness} me={user.id} waiting={status.endsWith('|1')} />
       {findOpen && <div className="mn-find-dock"><FindBar editor={editor} onClose={() => setFindOpen(false)} /></div>}
       <EditorContent editor={editor} className="mn-editor-content" />
-      {!readOnly && <BubbleBar editor={editor} />}
-      {!readOnly && <BlockHandle editor={editor} wrap={wrap} />}
+      {!locked && <BubbleBar editor={editor} />}
+      {!locked && <BlockHandle editor={editor} wrap={wrap} />}
       <div className="mn-editor-pad" onClick={onPadClick} />
       <Stats editor={editor} />
+    </div>
+  );
+});
+
+interface Peer { key: string; id: string; name: string; color: string; avatarAssetId: string | null }
+
+/** "Who's here": everyone else with this page open (from awareness), ringed in their caret color. */
+const Peers = memo(function Peers({ awareness, me, waiting }: { awareness: Awareness; me: string; waiting: boolean }) {
+  const [peers, setPeers] = useState<Peer[]>([]);
+  useEffect(() => {
+    const read = () => {
+      const byUser = new Map<string, Peer>();
+      awareness.getStates().forEach((st, cid) => {
+        const u = (st as { user?: { id?: string; name?: string; color?: string; avatarAssetId?: string | null } }).user;
+        if (cid === awareness.clientID || !u?.id || u.id === me || byUser.has(u.id)) return;
+        byUser.set(u.id, { key: u.id, id: u.id, name: u.name || 'Someone', color: u.color || '#8e8c99', avatarAssetId: u.avatarAssetId ?? null });
+      });
+      const next = [...byUser.values()].sort((a, b) => a.name.localeCompare(b.name));
+      setPeers((prev) => (prev.length === next.length && prev.every((p, i) => p.key === next[i]!.key && p.name === next[i]!.name) ? prev : next));
+    };
+    read();
+    awareness.on('change', read);
+    return () => { awareness.off('change', read); };
+  }, [awareness, me]);
+  if (!peers.length && !waiting) return null;
+  const shown = peers.slice(0, 4);
+  return (
+    <div className="mn-peers" aria-label="People on this page">
+      {waiting && <span className="mn-peers-wait">Syncing from another device…</span>}
+      {!!peers.length && (
+        <Tooltip content={`${peers.map((p) => p.name).join(', ')} ${peers.length === 1 ? 'is' : 'are'} here`}>
+          <span className="mn-peers-stack">
+            {shown.map((p) => (
+              <span key={p.key} className="mn-peer" style={{ '--mn-collab': p.color } as React.CSSProperties}>
+                <Avatar name={p.name} assetId={p.avatarAssetId} size={22} />
+              </span>
+            ))}
+            {peers.length > shown.length && <span className="mn-peer mn-peer-more">+{peers.length - shown.length}</span>}
+          </span>
+        </Tooltip>
+      )}
     </div>
   );
 });

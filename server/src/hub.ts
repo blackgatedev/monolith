@@ -1,7 +1,7 @@
 // Realtime fan-out over WebSocket. Recipients are always computed from effective access
 // (explicit + implicit workspace roles) at send time, so there is no per-socket subscription state.
-import { createHash } from 'node:crypto';
 import type { Change, ServerWsMsg } from '@monolith/shared';
+import { userColor } from '@monolith/shared';
 import type { WebSocket } from 'ws';
 import { canReadScope, readersOf } from './access.ts';
 import { getUserRow } from './auth.ts';
@@ -18,19 +18,16 @@ export interface Conn {
   presence: { spaceId: string; pageId: string | null } | null;
   presenceAt: number;
   alive: boolean;
+  /** Pages whose Y.Doc this socket is subscribed to (ydocs.ts). */
+  ysubs?: Set<string>;
 }
 
 const byUser = new Map<string, Set<Conn>>();
 let total = 0;
 
-const PALETTE = [
-  '#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#00a2c7',
-  '#3e63dd', '#6e56cf', '#ab4aba', '#d6409f', '#a18072', '#8e8c99',
-];
-/** Stable per-user color. */
+/** Stable per-user color (shared with the desktop's cursors and avatars). */
 export function colorFor(userId: string): string {
-  const h = createHash('sha1').update(userId).digest();
-  return PALETTE[h[0]! % PALETTE.length]!;
+  return userColor(userId);
 }
 
 function send(c: Conn, msg: ServerWsMsg | string) {

@@ -3,18 +3,17 @@
 import type {
   AnyRecord, AssetRecord, BackupInfo, DbChangeEvent, DbQuery, McpStatus, MonolithBridge, Mutation, OutboxEntry, Session,
 } from '@monolith/shared';
+import { webFetchIcs } from './icsFetch.web';
 
 const DB_NAME = 'monolith-mock';
 function idb(): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 1);
+    const r = indexedDB.open(DB_NAME, 2);
     r.onupgradeneeded = () => {
       const d = r.result;
-      d.createObjectStore('records', { keyPath: 'id' });
-      d.createObjectStore('outbox', { keyPath: 'mid' });
-      d.createObjectStore('kv');
-      d.createObjectStore('assets');
-      d.createObjectStore('backups');
+      for (const [name, opts] of [['records', { keyPath: 'id' }], ['outbox', { keyPath: 'mid' }], ['kv'], ['assets'], ['backups'], ['ydocs']] as [string, IDBObjectStoreParameters?][]) {
+        if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, opts);
+      }
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -65,9 +64,30 @@ async function kvGet<T>(key: string): Promise<T | null> {
 
 const assetUrls = new Map<string, string>();
 
+// Yjs page state: one IndexedDB value per page = its rows (same semantics as the Rust `ydocs` table).
+type DocRowM = { id: number; data: string; dirty: boolean };
+let docSeq = 0;
+const docRows = async (pageId: string) => (await tx<DocRowM[] | undefined>('ydocs', 'readonly', (s) => s.get(pageId))) ?? [];
+const putDocRows = (pageId: string, rows: DocRowM[]) => tx('ydocs', 'readwrite', (s) => { if (rows.length) s.put(rows, pageId); else s.delete(pageId); });
+async function nextDocId() {
+  if (!docSeq) {
+    const all = await tx<DocRowM[][]>('ydocs', 'readonly', (s) => s.getAll());
+    docSeq = Math.max(0, ...all.flat().map((r) => r.id));
+  }
+  return ++docSeq;
+}
+async function allDocRows(): Promise<[string, string, boolean][]> {
+  const keys = await tx<IDBValidKey[]>('ydocs', 'readonly', (s) => s.getAllKeys());
+  const out: [string, string, boolean, number][] = [];
+  for (const k of keys) for (const r of await docRows(String(k))) out.push([String(k), r.data, r.dirty, r.id]);
+  return out.sort((a, b) => a[3] - b[3]).map(([p, d, x]) => [p, d, x]);
+}
+
 export function createMockBridge(): MonolithBridge {
   return {
     kind: 'mock',
+    // Browser fetch: only works for feeds that send CORS headers (most don't); the desktop app fetches via Rust.
+    calendar: { fetchIcs: (r) => webFetchIcs(r) },
     db: {
       async query(q: DbQuery) {
         const m = await all();
@@ -231,12 +251,40 @@ export function createMockBridge(): MonolithBridge {
       async putBytes(id, bytes) { await tx('assets', 'readwrite', (s) => { s.put(new Blob([bytes as BlobPart]), id); }); },
       async missing() { return []; },
     },
+    docs: {
+      async load(pageId) {
+        const rows = await docRows(pageId);
+        if (!rows.length) return null;
+        return { updates: rows.map((r) => r.data), upto: Math.max(...rows.map((r) => r.id)), dirty: rows.some((r) => r.dirty) };
+      },
+      async append(pageId, update, dirty) {
+        const id = await nextDocId();
+        await putDocRows(pageId, [...(await docRows(pageId)), { id, data: update, dirty }]);
+        return id;
+      },
+      async compact(pageId, update, upto) {
+        const rows = await docRows(pageId);
+        const old = rows.filter((r) => r.id <= upto);
+        await putDocRows(pageId, [...rows.filter((r) => r.id > upto), { id: await nextDocId(), data: update, dirty: old.some((r) => r.dirty) }]);
+      },
+      async markClean(pageId, upto) {
+        await putDocRows(pageId, (await docRows(pageId)).map((r) => (r.id <= upto ? { ...r, dirty: false } : r)));
+      },
+      async dirty() {
+        const keys = await tx<IDBValidKey[]>('ydocs', 'readonly', (s) => s.getAllKeys());
+        const out: string[] = [];
+        for (const k of keys) if ((await docRows(String(k))).some((r) => r.dirty)) out.push(String(k));
+        return out;
+      },
+      async remove(pageId) { await putDocRows(pageId, []); },
+    },
     backup: {
       async list() { return (await tx<BackupInfo[]>('backups', 'readonly', (s) => s.getAll())).map((b) => ({ ...b, ...(b as any).info })).map(({ info, data, ...b }: any) => b); },
       async create(kind = 'manual') {
         const records = [...(await all()).values()];
+        const ydocs = await allDocRows();
         const info: BackupInfo = { id: `backup-${Date.now()}`, createdAt: Date.now(), bytes: JSON.stringify(records).length, spaceIds: [...new Set(records.map((r) => r.spaceId))], records: records.length, assets: 0, kind };
-        await tx('backups', 'readwrite', (s) => { s.put({ ...info, data: records }, info.id); });
+        await tx('backups', 'readwrite', (s) => { s.put({ ...info, data: records, ydocs }, info.id); });
         return info;
       },
       async restore(id) {
@@ -244,6 +292,13 @@ export function createMockBridge(): MonolithBridge {
         if (!b) throw new Error('not found');
         mem = new Map((b.data as AnyRecord[]).map((r) => [r.id, r]));
         await tx('records', 'readwrite', (s) => { s.clear(); (b.data as AnyRecord[]).forEach((r) => s.put(r)); });
+        // Yjs page state is restored 1:1 too (a backup without it clears it: bodies fall back to `content`).
+        const byPage = new Map<string, DocRowM[]>();
+        for (const [pageId, data, dirty] of (b.ydocs ?? []) as [string, string, boolean][]) {
+          const id = await nextDocId();
+          byPage.set(pageId, [...(byPage.get(pageId) ?? []), { id, data, dirty }]);
+        }
+        await tx('ydocs', 'readwrite', (s) => { s.clear(); for (const [k, v] of byPage) s.put(v, k); });
         emit(b.data, 'restore');
         return { records: b.data.length, assets: 0 };
       },

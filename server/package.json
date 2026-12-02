@@ -26,7 +26,10 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fastify": "^5.12.8",
     "jose": "^6.2.19",
+    "lib0": "^0.2.120",
     "nanoid": "^6.0.2",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33",
     "zod": "^4.6.7"
   },
   "engines": {

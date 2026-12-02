@@ -44,6 +44,7 @@ export function Shell({ entering }: { entering?: boolean }) {
   useEffect(() => {
     if (!session) return;
     void loadGoogle().then((m) => { try { void m?.startGoogleSync?.(); } catch (e) { console.error(e); } });
+    void import('@/integrations/ics').then((m) => m.startIcsSync()).catch((e) => console.error('[ics]', e));
   }, [session?.user.id]);
 
   useShortcuts();

@@ -50,6 +50,12 @@ Add your exports to `packages/shared/src/index.ts` (only uncomment or add your o
 - Loop: on boot and on reconnect, `pull since cursor`, `applyRemote`, then flush the outbox (`push`), `ack`/`fail`. The WebSocket streams changes. Exponential backoff when offline. Status goes to the UI (synced / syncing / offline / error) with the pending count.
 - Asset bytes upload after their record push, and download lazily via `assets.missing()`.
 
+## Real-time page bodies (Yjs) — `packages/shared/src/collab.ts`, `desktop/src/lib/collab.ts`, `server/src/ydocs.ts`
+- Every page body is a per-page Y.Doc (XmlFragment `default`, y-prosemirror encoding) in all spaces; TipTap Collaboration binds the editor to it (per-user undo, awareness carets). Rows and all other fields keep field-level LWW.
+- `PageRecord.content` is a derived snapshot (written ~1.2 s after local edits by the editing client with `yjs: true`, and by the server ~1 s after any Y change). Never write it directly for an existing page: `mutateMany`/`updatePage` and both MCP hosts route a new body through `applyPmToDoc` (3-way merge against the content the writer read). The server merges content patches without `yjs: true` (older clients, REST) the same way.
+- Transport: `ysub/ysync/yupdate/yack/yerror/yaware/yunsub` on `/sync/ws` (see protocol.ts). Server: SQLite append log + compaction, viewer updates rejected. Desktop: `bridge.docs` (Rust `ydocs` table / mock IndexedDB), offline edits pushed on reconnect.
+- Migration: a page without Y state is seeded from `content` with a deterministic seed (same bytes everywhere), so independent seeds never duplicate the body. Demo (tour) pages are memory-only.
+
 ## Backups (Rust core)
 - Auto backup every 30 min (when something changed) and on quit: a **zstd-compressed** snapshot of every cloud and local space (records JSON), plus a **dedup asset manifest**. Asset bytes are stored once in the content-addressed store, and backups reference hashes.
 - `exportFile` produces a **self-contained `.monolith`** (tar.zst with records plus the referenced asset bytes). Keep 20 auto backups (rotate) and unlimited manual ones.
@@ -64,7 +70,7 @@ Add your exports to `packages/shared/src/index.ts` (only uncomment or add your o
 - The intro agent exports `@/art/BannerArt` (`<BannerArt preset={...} />`), `@/art/MonolithMark` (the spark) and `@/art/Wordmark`.
 
 ## Component contracts between UI agents
-- `@/editor` exports `<PageEditor page={PageRecord} readOnly? />` (it reads and writes `page.content` via store `updatePage`, debounced). It also exports `editorToMarkdown(json)` and `markdownToEditor(md)` (re-exported from shared markdown.ts).
+- `@/editor` exports `<PageEditor page={PageRecord} readOnly? />` (it binds to the page's Y.Doc via `@/lib/collab`; `page.content` is refreshed from it). It also exports `editorToMarkdown(json)` and `markdownToEditor(md)` (re-exported from shared markdown.ts).
 - `@/database` exports `<DatabaseView page={PageRecord /* kind=database */} inline? />`, `<RowProperties page={PageRecord /* row */} />` (the property panel shown above a row's body), and `createDatabaseFromTemplate(spaceId, template: 'blank'|'todo'|'bugs'|'board'|'calendar'|'journal', parentId?) → Promise<PageRecord>`. It also exports `getTodayTasks(records)` and `getUpcoming(records, days)` for home widgets.
 - `@/integrations/google` exports `<GoogleCalendarPanel />` (for Settings) and `startGoogleSync()` (called by the shell after login).
 - `@/intro` exports `<Intro onDone={() => void} />` (full window, plays in the default window size) and `<AuthScreen onDone={() => void} />` (create account / sign in / continue offline, using `@/lib/api`).

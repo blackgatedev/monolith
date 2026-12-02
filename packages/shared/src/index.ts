@@ -9,3 +9,5 @@ export * from './query';        // database filter/sort/group engine (database a
 export * from './templates';    // todo / bugs / journal / calendar templates (database agent)
 export * from './search';       // universal search: query parser, fuzzy, ranking, memory index (search agent)
 export * from './page-templates'; // built-in + saved templates, gallery/MCP (templates agent)
+export * from './collab';        // Yjs page bodies: PM JSON ⇄ Y, deterministic seeding, 3-way apply (collab)
+export * from './ics';            // ICS/iCal parser + feed URL redaction (calendar subscriptions)

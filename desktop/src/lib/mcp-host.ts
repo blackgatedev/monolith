@@ -6,6 +6,7 @@ import { endAiSession, isActive, loadLocalAiHistory, recordLocalAiSession, upser
 import { agentLabelOf, localNotification, markRead, useNotifications } from '@/store/notifications';
 import { bridge } from '@/lib/bridge';
 import { getState, mutateMany, selectSpaces, softDelete } from '@/store';
+import { applyPageContent } from '@/lib/collab';
 
 type RunFn = (name: string, args: unknown, source: RecordSource) => Promise<unknown>;
 
@@ -57,8 +58,13 @@ function noteActivity(records: AnyRecord[]) {
 // ── RecordSource over the store ─────────────────────────────────────────────
 async function api() { return import('@/lib/api'); }
 async function sync() { return import('@/lib/sync'); }
+async function ics() { return import('@/integrations/ics/sync'); }
 
 export function storeSource(client: { name: string; version: string } | null = null): RecordSource {
+  // Page bodies as this source returned them: the base of a later content write, merged 3-way into the
+  // page's Y.Doc so an AI edit never overwrites what someone typed in between.
+  const seen = new Map<ID, unknown>();
+  const remember = <T extends AnyRecord | null>(r: T): T => { if (r && r.type === 'page') seen.set(r.id, r.content); return r; };
   const src: RecordSource = {
     get userId() { return getState().session?.user.id ?? 'local'; },
     async listSpaces(): Promise<SpaceRecord[]> { return selectSpaces(getState()); },
@@ -77,9 +83,10 @@ export function storeSource(client: { name: string; version: string } | null = n
         const seen = new Set(out.map((r) => r.id));
         for (const r of extra) if (!seen.has(r.id) && r.deleted && (q.parentId === undefined || (r.type === 'page' && r.parentId === q.parentId))) out.push(r);
       }
+      out.forEach(remember);
       return out;
     },
-    async get(id) { return getState().records.get(id) ?? (await bridge.db.get(id)); },
+    async get(id) { return remember(getState().records.get(id) ?? (await bridge.db.get(id))); },
     async write(items) {
       const s = getState();
       const roles = (await sync()).useSyncStore.getState().roles;
@@ -95,7 +102,19 @@ export function storeSource(client: { name: string; version: string } | null = n
         if (sp?.deleted) throw new Error('forbidden');
       }
       const before = new Map(items.map((i) => [i.id, s.records.get(i.id)]));
-      const res = await mutateMany(items.map((i) => ({ type: i.type, id: i.id, spaceId: i.spaceId, patch: i.patch })), 'mcp');
+      // Bodies of existing pages go through Yjs (merge with live typing); everything else is a field patch.
+      const plain: typeof items = [];
+      for (const it of items) {
+        const cur = s.records.get(it.id);
+        if (it.type === 'page' && 'content' in it.patch && cur?.type === 'page' && !it.patch.yjs) {
+          const { content, ...rest } = it.patch as Record<string, unknown>;
+          await applyPageContent(it.id, content, seen.has(it.id) ? seen.get(it.id) : cur.content);
+          if (Object.keys(rest).length) plain.push({ ...it, patch: rest });
+        } else plain.push(it);
+      }
+      const res = plain.length ? await mutateMany(plain.map((i) => ({ type: i.type, id: i.id, spaceId: i.spaceId, patch: i.patch })), 'mcp') : [];
+      for (const it of items) if (!res.some((r) => r.id === it.id)) { const r = getState().records.get(it.id); if (r) res.push(r); }
+      res.forEach(remember);
       noteActivity(res);
       notifyLocalAssignments(res, before, client);
       return res;
@@ -132,6 +151,32 @@ export function storeSource(client: { name: string; version: string } | null = n
         if (m.syncGoogleNow) await m.syncGoogleNow();
         else await m.startGoogleSync?.();
       },
+    },
+
+    // Calendar URL subscriptions: fetched on this device (Rust ics_fetch), same engine as Settings.
+    calendar: {
+      async list() { return (await ics()).feedsOf(); },
+      async subscribe(i) {
+        const m = await ics();
+        let mode = i.mode;
+        let name = i.name;
+        if (!mode || !name) {
+          const pv = await m.preview(i.url);
+          mode ??= pv.suggestedMode;
+          name ??= pv.name;
+        }
+        const input = { url: i.url, name, mode, targetDatabaseId: i.databaseId ?? null, refreshMinutes: i.refreshMinutes };
+        if (i.once) return { feed: null, result: await m.importOnce(input) };
+        const r = await m.subscribe(input);
+        pendingNames.add(name ?? 'a calendar');
+        noteActivity([]);
+        return { feed: r.feed, result: r.result ?? { feedId: r.feed.id, status: 'skipped', created: 0, updated: 0, removed: 0, restored: 0, total: 0, databaseId: r.feed.targetDatabaseId } };
+      },
+      async sync(feedId) {
+        const m = await ics();
+        return feedId ? [await m.syncNow(feedId)] : m.syncAllNow(true);
+      },
+      async remove(feedId, removeItems) { return (await ics()).unsubscribe(feedId, removeItems); },
     },
   };
 

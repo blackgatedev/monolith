@@ -8,6 +8,11 @@ import Typography from '@tiptap/extension-typography';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import { createLowlight, common } from 'lowlight';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import type * as Y from 'yjs';
+import type { Awareness } from 'y-protocols/awareness';
+import { Y_FIELD } from '@monolith/shared';
 import {
   BlockAtomCommands, BlockColor, BlockMath, Callout, CodeBlockX, Column, Columns, DatabaseEmbed, DateMention, FileAttachment,
   HighlightX, ImageX, InlineMath, MarkdownLinkRule, PageMention, TableOfContents, TextColor, Toggle, ToggleBody, ToggleSummary,
@@ -18,10 +23,32 @@ import { MonolithContext } from '../lib/context';
 
 export const lowlight = createLowlight(common);
 
-export function buildExtensions(opts: { pageId: string; spaceId: string }): AnyExtension[] {
+export interface CollabOptions {
+  doc: Y.Doc;
+  awareness: Awareness;
+  user: { id: string; name: string; color: string };
+  /** Builds a remote caret (name label + color); see PageEditor. */
+  renderCaret: (user: { name: string; color: string; cid?: number }) => HTMLElement;
+}
+
+export function buildExtensions(opts: { pageId: string; spaceId: string; collab?: CollabOptions }): AnyExtension[] {
+  const { collab, ...ctx } = opts;
   return [
-    MonolithContext.configure(opts),
+    MonolithContext.configure(ctx),
+    ...(collab ? [
+      // The Y.Doc is the body's source of truth; Yjs UndoManager = per-user undo (only my own changes).
+      Collaboration.configure({ document: collab.doc, field: Y_FIELD }),
+      CollaborationCaret.configure({
+        provider: { awareness: collab.awareness },
+        user: { ...collab.user, cid: collab.doc.clientID },
+        render: (u: Record<string, unknown>) => collab.renderCaret(u as { name: string; color: string; cid?: number }),
+        selectionRender: (u: Record<string, unknown>) => ({ class: 'mn-collab-selection', style: `--mn-collab: ${String(u.color)}` }),
+      }),
+    ] : []),
     StarterKit.configure({
+      // collaboration brings its own (per-user) history; a trailing-node plugin would make every client
+      // append its own empty paragraph to the shared doc on open
+      ...(collab ? { undoRedo: false, trailingNode: false } : {}),
       codeBlock: false,
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: { openOnClick: false, autolink: true, linkOnPaste: true, defaultProtocol: 'https', HTMLAttributes: { rel: 'noopener noreferrer', target: null } },

@@ -10,7 +10,7 @@ import { MCP_TOOL_DEFS } from '@monolith/shared';
 import type {
   AiAgentKind, AiEndpointConfig, AiToolStatus, AnyRecord, AppNotification, AssetRecord, BackupInfo, DbChangeEvent,
   DbQuery, DesktopNotice, FocusState, McpCallEvent, McpStatus, McpToolDef, MonolithBridge, Mutation, OutboxEntry,
-  SearchHit as UniversalHit, SearchRequest,
+  SearchHit as UniversalHit, SearchRequest, IcsFetchResult,
 } from '@monolith/shared';
 
 type PowerEvent = 'suspend' | 'resume' | 'lock' | 'unlock';
@@ -151,6 +151,10 @@ export function createTauriBridge(): MonolithBridge {
   const bridge: MonolithBridge = {
     kind: 'tauri',
 
+    calendar: {
+      fetchIcs: (r) => invoke<IcsFetchResult>('ics_fetch', { url: r.url, etag: r.etag ?? null, lastModified: r.lastModified ?? null }),
+    },
+
     db: {
       query: (q: DbQuery) => invoke<AnyRecord[]>('db_query', { q }),
       get: (id) => invoke<AnyRecord | null>('db_get', { id }),
@@ -193,6 +197,15 @@ export function createTauriBridge(): MonolithBridge {
       has: (assetId) => invoke<boolean>('assets_has', { assetId }),
       putBytes: (assetId, bytes) => invoke<void>('assets_put_bytes', bytes, { headers: metaHeader({ id: assetId }) }),
       missing: () => invoke<string[]>('assets_missing'),
+    },
+
+    docs: {
+      load: (pageId) => invoke<{ updates: string[]; upto: number; dirty: boolean } | null>('docs_load', { pageId }),
+      append: (pageId, update, dirty) => invoke<number>('docs_append', { pageId, update, dirty }),
+      compact: (pageId, update, upto) => invoke<void>('docs_compact', { pageId, update, upto }),
+      markClean: (pageId, upto) => invoke<void>('docs_mark_clean', { pageId, upto }),
+      dirty: () => invoke<string[]>('docs_dirty'),
+      remove: (pageId) => invoke<void>('docs_remove', { pageId }),
     },
 
     backup: {

@@ -4,6 +4,7 @@ pub mod aitools;
 pub mod assets;
 pub mod backup;
 pub mod db;
+pub mod ics;
 pub mod mcp;
 pub mod notify;
 pub mod oauth;
@@ -158,6 +159,12 @@ pub fn run() {
             db::outbox_count,
             db::kv_get,
             db::kv_set,
+            db::docs_load,
+            db::docs_append,
+            db::docs_compact,
+            db::docs_mark_clean,
+            db::docs_dirty,
+            db::docs_remove,
             secrets::secrets_get,
             secrets::secrets_set,
             secrets::secrets_delete,
@@ -194,6 +201,7 @@ pub fn run() {
             aitools::ai_tools_detect,
             aitools::ai_tools_install,
             aitools::ai_tools_uninstall,
+            ics::ics_fetch,
         ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 trace::ipc(invoke.message.command());

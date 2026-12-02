@@ -88,3 +88,35 @@ pub async fn search_reindex(store: St<'_>) -> AppResult<Value> {
     let (n, ms) = blocking(&store, |s| s.reindex()).await?;
     Ok(serde_json::json!({ "records": n, "ms": ms as u64 }))
 }
+
+// ── Yjs page state (`docs.*`) ───────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn docs_load(page_id: String, store: St<'_>) -> AppResult<Option<crate::store::DocState>> {
+    blocking(&store, move |s| s.docs_load(&page_id)).await
+}
+
+#[tauri::command]
+pub async fn docs_append(page_id: String, update: String, dirty: bool, store: St<'_>) -> AppResult<i64> {
+    blocking(&store, move |s| s.docs_append(&page_id, &update, dirty)).await
+}
+
+#[tauri::command]
+pub async fn docs_compact(page_id: String, update: String, upto: i64, store: St<'_>) -> AppResult<()> {
+    blocking(&store, move |s| s.docs_compact(&page_id, &update, upto)).await
+}
+
+#[tauri::command]
+pub async fn docs_mark_clean(page_id: String, upto: i64, store: St<'_>) -> AppResult<()> {
+    blocking(&store, move |s| s.docs_mark_clean(&page_id, upto)).await
+}
+
+#[tauri::command]
+pub async fn docs_dirty(store: St<'_>) -> AppResult<Vec<String>> {
+    blocking(&store, |s| s.docs_dirty()).await
+}
+
+#[tauri::command]
+pub async fn docs_remove(page_id: String, store: St<'_>) -> AppResult<()> {
+    blocking(&store, move |s| s.docs_remove(&page_id)).await
+}

@@ -50,6 +50,7 @@ export const Toolbar = memo(function Toolbar({ search, onSearch, onNew }: Toolba
       {newMenu.render([
         { id: 'blank', label: 'Empty row', icon: () => <Lucide name="File" size={15} />, onSelect: () => onNew() },
         ...templates.map((t, i): MenuItem => ({ id: t.id, label: t.name, icon: t.icon ?? (() => <Lucide name="FileText" size={15} />), section: i === 0 ? 'Templates' : undefined, separatorBefore: i === 0, onSelect: () => onNew(t.id) })),
+        { id: 'ics-import', label: 'Import calendar URL…', icon: () => <Lucide name="CalendarPlus" size={15} />, separatorBefore: true, onSelect: () => { void import('@/integrations/ics').then((m) => m.openIcsImport({ databaseId: db.id, spaceId: db.spaceId })); } },
       ], 'bottom-end')}
 
       <Popover open={open?.kind === 'filter'} anchor={open?.el ?? null} onClose={() => setOpen(null)} placement="bottom-end" width={460}>

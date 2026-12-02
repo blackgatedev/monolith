@@ -81,7 +81,25 @@ CREATE INDEX IF NOT EXISTS outbox_q ON outbox(queued_at);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS asset_map(id TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ydocs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  page_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  dirty INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ydocs_page ON ydocs(page_id, id);
 "#;
+
+/// Stored Yjs state of one page body (`docs.load`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DocState {
+    pub updates: Vec<String>,
+    pub upto: i64,
+    pub dirty: bool,
+}
+
+/// One `ydocs` row as carried in backups: (page id, base64 update, dirty).
+pub type DocRow = (String, String, bool);
 
 fn is_nullish(v: Option<&Value>) -> bool {
     matches!(v, None | Some(Value::Null))
@@ -469,6 +487,11 @@ impl Store {
 
     /// Replace every record 1:1 (backup restore). Outbox entries survive only for records that still exist.
     pub fn replace_all(&self, records: Vec<Value>, asset_map: &[(String, String)], source: &str) -> AppResult<usize> {
+        self.replace_all_with_docs(records, asset_map, &[], source)
+    }
+
+    /// `replace_all` that also replaces the Yjs page state 1:1 (`docs` empty = no Y state in the backup).
+    pub fn replace_all_with_docs(&self, records: Vec<Value>, asset_map: &[(String, String)], docs: &[DocRow], source: &str) -> AppResult<usize> {
         let n = records.len();
         let mut out = Vec::with_capacity(n);
         let rev;
@@ -487,6 +510,10 @@ impl Store {
             tx.execute("DELETE FROM outbox WHERE rec_id NOT IN (SELECT id FROM records)", []).s()?;
             for (id, sha) in asset_map {
                 tx.execute("INSERT OR REPLACE INTO asset_map(id,sha256) VALUES(?1,?2)", params![id, sha]).s()?;
+            }
+            tx.execute("DELETE FROM ydocs", []).s()?;
+            for (page, data, dirty) in docs {
+                tx.prepare_cached("INSERT INTO ydocs(page_id,data,dirty) VALUES(?1,?2,?3)").s()?.execute(params![page, data, *dirty as i64]).s()?;
             }
             tx.commit().s()?;
             self.rev.store(rev, Ordering::SeqCst);
@@ -576,6 +603,71 @@ impl Store {
 
     pub fn outbox_count(&self) -> AppResult<i64> {
         self.conn.lock().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0)).s()
+    }
+
+    // ── Yjs page state (docs.*) ────────────────────────────────────────────
+    // Opaque base64 Yjs updates; merging/compaction happens in JS (collab.ts), Rust only stores rows.
+
+    pub fn docs_load(&self, page_id: &str) -> AppResult<Option<DocState>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("SELECT id, data, dirty FROM ydocs WHERE page_id=?1 ORDER BY id").s()?;
+        let rows = stmt.query_map(params![page_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).s()?;
+        let mut st = DocState { updates: Vec::new(), upto: 0, dirty: false };
+        for row in rows {
+            let (id, data, dirty) = row.s()?;
+            st.updates.push(data);
+            st.upto = st.upto.max(id);
+            st.dirty |= dirty != 0;
+        }
+        Ok(if st.updates.is_empty() { None } else { Some(st) })
+    }
+
+    pub fn docs_append(&self, page_id: &str, update: &str, dirty: bool) -> AppResult<i64> {
+        let conn = self.conn.lock();
+        conn.prepare_cached("INSERT INTO ydocs(page_id,data,dirty) VALUES(?1,?2,?3)")
+            .s()?
+            .execute(params![page_id, update, dirty as i64])
+            .s()?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Replace rows <= `upto` with one merged update. The merged row stays dirty if any replaced row was.
+    pub fn docs_compact(&self, page_id: &str, update: &str, upto: i64) -> AppResult<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().s()?;
+        let dirty: i64 = tx
+            .query_row("SELECT COALESCE(MAX(dirty),0) FROM ydocs WHERE page_id=?1 AND id<=?2", params![page_id, upto], |r| r.get(0))
+            .s()?;
+        tx.execute("DELETE FROM ydocs WHERE page_id=?1 AND id<=?2", params![page_id, upto]).s()?;
+        tx.execute("INSERT INTO ydocs(page_id,data,dirty) VALUES(?1,?2,?3)", params![page_id, update, dirty]).s()?;
+        tx.commit().s()
+    }
+
+    pub fn docs_mark_clean(&self, page_id: &str, upto: i64) -> AppResult<()> {
+        self.conn
+            .lock()
+            .execute("UPDATE ydocs SET dirty=0 WHERE page_id=?1 AND id<=?2 AND dirty=1", params![page_id, upto])
+            .map(|_| ())
+            .s()
+    }
+
+    pub fn docs_dirty(&self) -> AppResult<Vec<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("SELECT DISTINCT page_id FROM ydocs WHERE dirty=1").s()?;
+        let rows = stmt.query_map([], |r| r.get(0)).s()?;
+        rows.collect::<Result<Vec<_>, _>>().s()
+    }
+
+    pub fn docs_remove(&self, page_id: &str) -> AppResult<()> {
+        self.conn.lock().execute("DELETE FROM ydocs WHERE page_id=?1", params![page_id]).map(|_| ()).s()
+    }
+
+    /// Every Yjs row (for backups), oldest first.
+    pub fn docs_all(&self) -> AppResult<Vec<DocRow>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("SELECT page_id, data, dirty FROM ydocs ORDER BY id").s()?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))).s()?;
+        rows.collect::<Result<Vec<_>, _>>().s()
     }
 
     // ── KV / meta ──────────────────────────────────────────────────────────
@@ -758,6 +850,35 @@ mod tests {
         // A skipped stale copy doesn't emit or bump anything visible.
         s.apply_remote(vec![json!({"id":"r","type":"page","spaceId":"sp","title":"old","seq":0,"deleted":false})]).unwrap();
         assert_eq!(s.get("r").unwrap().unwrap()["title"], "pending");
+    }
+
+    #[test]
+    fn ydocs_log_compact_dirty() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.docs_load("p").unwrap(), None);
+        let a = s.docs_append("p", "AAA=", false).unwrap();
+        let b = s.docs_append("p", "BBB=", true).unwrap();
+        s.docs_append("q", "QQQ=", false).unwrap();
+        let st = s.docs_load("p").unwrap().unwrap();
+        assert_eq!((st.updates.clone(), st.upto, st.dirty), (vec!["AAA=".to_string(), "BBB=".to_string()], b, true));
+        assert_eq!(s.docs_dirty().unwrap(), vec!["p".to_string()]);
+        // A dirty row appended after the compaction point survives compaction; the merged row inherits dirty.
+        let c = s.docs_append("p", "CCC=", true).unwrap();
+        s.docs_compact("p", "MERGED=", b).unwrap();
+        let st = s.docs_load("p").unwrap().unwrap();
+        assert_eq!(st.updates.len(), 2);
+        assert!(st.updates.contains(&"MERGED=".to_string()) && st.updates.contains(&"CCC=".to_string()));
+        assert!(st.dirty);
+        // markClean only up to what the server acked.
+        s.docs_mark_clean("p", c - 1).unwrap();
+        assert!(s.docs_load("p").unwrap().unwrap().dirty, "row c is newer than the ack");
+        s.docs_mark_clean("p", st.upto).unwrap();
+        assert!(!s.docs_load("p").unwrap().unwrap().dirty);
+        assert!(s.docs_dirty().unwrap().is_empty());
+        assert!(a < b && b < c);
+        s.docs_remove("p").unwrap();
+        assert_eq!(s.docs_load("p").unwrap(), None);
+        assert_eq!(s.docs_all().unwrap(), vec![("q".to_string(), "QQQ=".to_string(), false)]);
     }
 
     #[test]

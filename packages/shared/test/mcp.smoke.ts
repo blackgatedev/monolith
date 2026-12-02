@@ -6,6 +6,7 @@ import type { AnyRecord, AssetRecord, Member, JoinRequest, PageRecord, RecordSou
 import type { BackupInfo } from '../src/bridge.ts';
 import type { AiLastActive, AiSession, AppNotification, WorkspaceRecord, WorkspaceMember, WorkspaceInvite, DeviceActivity, DeviceInfo } from '../src/index.ts';
 import { newSpace } from '../src/util.ts';
+import type { CalendarFeed } from '../src/types.ts';
 
 const UID = 'u-me';
 const recs = new Map<string, AnyRecord>();
@@ -60,6 +61,19 @@ const src: RecordSource = {
     async restoreBackup() { return { records: 10, assets: 1 }; },
     async syncNow() {}, async googleSyncNow() {},
   },
+  calendar: (() => {
+    let feeds: CalendarFeed[] = [];
+    const res = (feedId: string) => ({ feedId, status: 'ok' as const, created: 3, updated: 0, removed: 0, restored: 0, total: 3, databaseId: 'db-cal' });
+    return {
+      async list() { return feeds; },
+      async subscribe(i: { url: string; name?: string; mode?: 'events' | 'tasks' }) {
+        const f: CalendarFeed = { id: `cf-${feeds.length}`, url: i.url, name: i.name ?? 'Canvas', color: 'blue', targetDatabaseId: 'db-cal', mode: i.mode ?? 'tasks', refreshMinutes: 30, enabled: true, lastSyncAt: now(), lastError: null, etag: null, lastModified: null, lastCount: 3 };
+        feeds.push(f); return { feed: f, result: res(f.id) };
+      },
+      async sync(id?: string) { return (id ? feeds.filter((f) => f.id === id) : feeds).map((f) => res(f.id)); },
+      async remove(id: string, items: boolean) { feeds = feeds.filter((f) => f.id !== id); return { removed: items ? 3 : 0 }; },
+    };
+  })(),
 };
 
 const called = new Set<string>();
@@ -192,6 +206,21 @@ check(refused.refused === true, 'restore refuses without confirm');
 await run('restore_backup', { backup_id: 'b1', confirm: true });
 await run('sync_now');
 await run('google_calendar_sync_now');
+// ── calendar URL subscriptions (feed URLs are secrets → always redacted) ──
+const FEED_URL = 'webcal://canvas.example.edu/feeds/calendars/user_SMOKETOKEN1234567890abcdef.ics';
+const sub = await run('subscribe_calendar_url', { url: FEED_URL, mode: 'tasks' });
+check(sub?.sync?.created === 3 && !JSON.stringify(sub).includes('SMOKETOKEN'), 'subscribe returns redacted feed + sync counts');
+await run('subscribe_calendar_url', { url: 'file:///etc/passwd' }, { expectError: true });
+const lf = await run('list_calendar_feeds');
+check(lf?.feeds?.[0]?.url === 'canvas.example.edu/feeds/…/user_****.ics' && !(texts.get('list_calendar_feeds') ?? '').includes('SMOKETOKEN'), 'list_calendar_feeds redacts URLs');
+await run('sync_calendar_feed', { feed: 'canvas' });
+await run('remove_calendar_feed', { feed: 'Canvas', remove_items: true });
+await run('remove_calendar_feed', { feed: 'nope' }, { expectError: true });
+{
+  const { calendar: _c, ...noCal } = src;
+  const out = await mcpDispatch('monolith_read', { op: 'list_calendar_feeds' }, noCal as RecordSource);
+  check(/unavailable/.test(out), 'server (no calendar capability) → unavailable');
+}
 await run('delete_space', { space_id: TEAM, confirm: true });
 
 

@@ -754,3 +754,61 @@
 @media (prefers-reduced-motion: reduce) {
   .mn-bb, .mn-bb-panel, .mn-math-editor, .mn-db-loading { animation: none; }
 }
+
+/* ── real-time collaboration (lib/collab.ts) ─────────────────────────── */
+/* Remote caret: a hairline in the collaborator's color + a small glass label that shows while they
+   type or move, then fades (hover the caret to bring it back). */
+.mn-caret {
+  position: relative; margin: 0 -1px; border-left: 1.5px solid var(--mn-collab, #8e8c99);
+  pointer-events: none; word-break: normal;
+}
+.mn-caret-label {
+  position: absolute; left: -1.5px; bottom: calc(100% - 2px);
+  padding: 1px 6px 2px; border-radius: 6px 6px 6px 2px;
+  font: 500 10.5px/1.45 var(--font-sans); letter-spacing: 0.01em; white-space: nowrap; user-select: none;
+  color: var(--text);
+  background: color-mix(in srgb, var(--mn-collab, #8e8c99) 30%, rgba(14, 14, 14, 0.72));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mn-collab, #8e8c99) 60%, transparent), 0 6px 16px -6px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(8px) saturate(1.2); -webkit-backdrop-filter: blur(8px) saturate(1.2);
+  opacity: 0; transform: translateY(2px) scale(0.96); transform-origin: 0 100%;
+  transition: opacity 320ms var(--ease-out), transform 320ms var(--ease-out);
+  pointer-events: auto;
+}
+.mn-caret.is-active .mn-caret-label, .mn-caret:hover .mn-caret-label { opacity: 1; transform: none; transition-duration: var(--dur-1); }
+/* content-visibility:auto paints inside each block's box: let the block holding a caret overflow so the label shows */
+.mn-prose > :has(.mn-caret) { content-visibility: visible; }
+.mn-caret-label { z-index: 2; }
+.mn-collab-selection { background: color-mix(in srgb, var(--mn-collab, #8e8c99) 22%, transparent); border-radius: 2px; }
+
+/* Who's here */
+.mn-peers {
+  position: absolute; top: -34px; right: var(--mn-gutter); z-index: 3;
+  display: flex; align-items: center; gap: 10px; pointer-events: auto;
+}
+.mn-editor.is-full .mn-peers { right: var(--mn-gutter); }
+.mn-peers-stack { display: inline-flex; align-items: center; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.02); }
+.mn-peer {
+  display: inline-flex; border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--mn-collab, #8e8c99);
+  transition: transform var(--dur-1) var(--ease-out);
+  animation: mn-peer-in 320ms var(--ease-out) both;
+}
+.mn-peer + .mn-peer { margin-left: -4px; }
+.mn-peers-stack:hover .mn-peer { transform: translateX(0) scale(1.04); }
+.mn-peer-more {
+  width: 22px; height: 22px; align-items: center; justify-content: center;
+  font-size: 10px; color: var(--text-3); background: var(--surface-2); --mn-collab: var(--line-strong);
+}
+.mn-peers-wait { font-size: var(--fs-xs); color: var(--text-3); }
+@keyframes mn-peer-in { from { opacity: 0; transform: scale(0.8); } to { opacity: 1; transform: none; } }
+
+/* Doc loading (first open of a page: local store or server) */
+.mn-editor.is-loading { min-height: 120px; }
+.mn-editor-skeleton {
+  height: 14px; width: 52%; margin: 12px var(--mn-gutter); border-radius: 7px;
+  background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%;
+  opacity: 0; animation: mn-skel-in 200ms 180ms var(--ease-out) forwards, mn-skel 1.4s ease-in-out infinite;
+}
+@keyframes mn-skel-in { to { opacity: 0.6; } }
+@keyframes mn-skel { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+[data-reduce-motion='true'] .mn-caret-label, [data-reduce-motion='true'] .mn-peer, [data-reduce-motion='true'] .mn-editor-skeleton { transition: none; animation: none; }

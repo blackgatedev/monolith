@@ -33,6 +33,8 @@
     "@tauri-apps/plugin-shell": "^2.6.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "@tiptap/extension-code-block-lowlight": "^3.35.1",
+    "@tiptap/extension-collaboration": "^3.35.1",
+    "@tiptap/extension-collaboration-caret": "^3.35.1",
     "@tiptap/extension-color": "^3.35.1",
     "@tiptap/extension-highlight": "^3.35.1",
     "@tiptap/extension-image": "^3.35.1",
@@ -51,6 +53,7 @@
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "@tiptap/suggestion": "^3.35.1",
+    "@tiptap/y-tiptap": "^3.3.1",
     "cmdk": "^1.1.1",
     "date-fns": "^4.4.0",
     "dexie": "^4.4.7",
@@ -64,6 +67,8 @@
     "react-dom": "^19.3.1",
     "tippy.js": "^6.3.7",
     "unicode-emoji-json": "^0.9.0",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33",
     "zustand": "^5.1.0"
   }
 }

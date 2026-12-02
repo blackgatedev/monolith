@@ -4,7 +4,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import type { AuthRes, Mutation, ServerWsMsg, SpaceRecord } from '@monolith/shared';
-import { MCP_TOOL_DEFS, MCP_TOOLS, newId, newPage, newSpace } from '@monolith/shared';
+import { MCP_TOOL_DEFS, MCP_TOOLS, docToPm, fromB64, isEmptyUpdate, newId, newPage, newSpace, pmToPlainText, toB64, Y_FIELD } from '@monolith/shared';
+import * as Y from 'yjs';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
 let failures = 0;
@@ -69,6 +70,49 @@ class WsClient {
     });
   }
 }
+
+/** A minimal Yjs client over the sync socket (what the desktop's collab layer does). */
+class YPeer {
+  doc = new Y.Doc();
+  ref = 0;
+  acks = new Set<number>();
+  errors: { error: string; ref?: number }[] = [];
+  role: string | null = null;
+  synced = false;
+  online = true;
+  c!: WsClient;
+  constructor(c: WsClient, public pageId: string) {
+    this.attach(c);
+    this.doc.on('update', (u: Uint8Array, origin: unknown) => { if (origin !== 'remote' && this.online) this.push(u); });
+  }
+  attach(c: WsClient) {
+    this.c = c;
+    c.ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(String(ev.data));
+      if (m.pageId !== this.pageId || c !== this.c) return;
+      if (m.t === 'ysync') {
+        Y.applyUpdate(this.doc, fromB64(m.update), 'remote');
+        this.role = m.role;
+        const diff = Y.encodeStateAsUpdate(this.doc, fromB64(m.sv));
+        if (!isEmptyUpdate(diff) && this.online) this.push(diff);
+        this.synced = true;
+      } else if (m.t === 'yupdate') Y.applyUpdate(this.doc, fromB64(m.update), 'remote');
+      else if (m.t === 'yack') this.acks.add(m.ref);
+      else if (m.t === 'yerror') this.errors.push(m);
+    });
+  }
+  push(u: Uint8Array) { this.c.send({ t: 'yupdate', pageId: this.pageId, update: toB64(u), ref: ++this.ref }); return this.ref; }
+  async sub() {
+    this.synced = false;
+    const sv = this.doc.store.clients.size ? toB64(Y.encodeStateVector(this.doc)) : '';
+    this.c.send({ t: 'ysub', pageId: this.pageId, sv });
+    for (let i = 0; i < 100 && !this.synced && !this.errors.length; i++) await new Promise((r) => setTimeout(r, 20));
+  }
+  text() { return pmToPlainText(docToPm(this.doc)); }
+  /** XmlText of the n-th top-level paragraph. */
+  para(n: number) { return (this.doc.getXmlFragment(Y_FIELD).get(n) as Y.XmlElement).get(0) as Y.XmlText; }
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const mut = (p: Omit<Mutation, 'mid' | 'clientId' | 'ts'> & Partial<Mutation>): Mutation => ({
   mid: newId(), clientId: 'client-a', ts: Date.now(), ...p,
@@ -376,6 +420,127 @@ async function main() {
   const browse = await api('GET', `/workspaces/${wsId}/spaces`, undefined, B);
   ok(browse.body.spaces.some((s: any) => s.id === openSp.id) && !browse.body.spaces.some((s: any) => s.id === privSp.id), 'browse spaces hides private');
 
+  // ── Real-time page bodies (Yjs) ────────────────────────────────────────────
+  console.log('  -- yjs collaboration');
+  let collabPageId = '';
+  let collabText = '';
+  {
+    const P = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+    const cp = newPage({ spaceId: openSp.id, userId: aliceId, title: 'Collab', content: { type: 'doc', content: [P('Hello world'), P('Second')] } });
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: cp.id, spaceId: openSp.id, patch: cp })] }, A);
+    collabPageId = cp.id;
+    const ya = new YPeer(wsA, cp.id), yb = new YPeer(wsB, cp.id);
+    await Promise.all([ya.sub(), yb.sub()]);
+    ok(ya.text() === 'Hello world\nSecond' && yb.text() === ya.text(), `existing JSON content seeded once into Y ("${ya.text().replace(/\n/g, ' | ')}")`);
+    ok(ya.role === 'owner' || ya.role === 'admin', `ysync reports roles (${ya.role}, ${yb.role})`);
+
+    // Two people type at the same position at the same moment.
+    ya.para(0).insert(5, ' from Alice');
+    yb.para(0).insert(5, ' from Bob');
+    await sleep(400);
+    ok(ya.text() === yb.text() && ya.text().includes(' from Alice') && ya.text().includes(' from Bob'),
+      `concurrent same-position typing: both survive, same text on both ("${ya.text().split('\n')[0]}")`);
+    ok(ya.acks.size > 0 && yb.acks.size > 0, 'updates acked');
+
+    // Server-derived content follows the Y state.
+    await sleep(1500);
+    const recOf = async (id: string, space: string) => (await api('GET', `/sync/pull?since=0&spaceId=${space}&limit=5000`, undefined, A)).body.changes.find((c: any) => c.record.id === id)?.record;
+    let r = await recOf(cp.id, openSp.id);
+    ok(r?.yjs === true && pmToPlainText(r.content) === ya.text(), 'server derives PageRecord.content from the Y state');
+
+    // Offline client: edits while disconnected, merges on reconnect.
+    let wsC = new WsClient(C);
+    await wsC.open();
+    const yc = new YPeer(wsC, cp.id);
+    await yc.sub();
+    wsC.ws.close();
+    yc.online = false;
+    yc.para(1).insert(0, 'Offline: ');
+    ya.para(1).insert(6, ' (online)');
+    await sleep(200);
+    wsC = new WsClient(C);
+    await wsC.open();
+    yc.attach(wsC);
+    yc.online = true;
+    await yc.sub(); // sends its state vector, gets what it missed, pushes what the server lacks
+    await sleep(400);
+    ok(ya.text() === yc.text() && yb.text() === ya.text() && /Offline: Second \(online\)/.test(ya.text()), `offline edits merge on reconnect ("${ya.text().split('\n')[1]}")`);
+
+    // MCP append while someone keeps typing.
+    const typed = ' typing while the AI writes';
+    const typing = (async () => { for (const ch of typed) { const t = ya.para(1); t.insert(t.length, ch); await sleep(15); } })();
+    await sleep(60);
+    const ap = await tool('update_page', { page_id: cp.id, markdown: 'AI note: reviewed', mode: 'append' });
+    await typing;
+    await sleep(500);
+    ok(!ap.isError && ya.text().includes(typed) && ya.text().includes('AI note: reviewed') && ya.text() === yb.text() && yc.text() === ya.text(),
+      `MCP append during concurrent typing: both preserved ("${ya.text().replace(/\n/g, ' | ')}")`);
+    await sleep(1500);
+    r = await recOf(cp.id, openSp.id);
+    ok(pmToPlainText(r?.content) === ya.text(), 'derived content includes typing + MCP append');
+    const md = await tool('get_page', { page_id: cp.id });
+    ok(JSON.stringify(md.data).includes(typed.trim()), 'MCP reads see what was typed');
+
+    // An older client (no Yjs) writes the whole body: merged into the Y.Doc, not overwriting live typing.
+    const old = JSON.parse(JSON.stringify(r.content));
+    old.content.push(P('Legacy client line'));
+    ya.para(0).insert(0, '>> ');
+    await sleep(100);
+    const lp = await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: cp.id, spaceId: openSp.id, patch: { content: old }, clientId: 'old-client' })] }, B);
+    await sleep(300);
+    ok(lp.body.results[0].ok && ya.text().includes('Legacy client line') && ya.text().startsWith('>> ') && yb.text() === ya.text(), 'legacy content push merges into Y (live typing kept)');
+    // A Yjs client's snapshot (yjs: true) never overwrites the server's Y-derived content.
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: cp.id, spaceId: openSp.id, patch: { content: { type: 'doc', content: [P('stale snapshot')] }, yjs: true }, clientId: 'client-b' })] }, B);
+    await sleep(100);
+    ok(!ya.text().includes('stale snapshot') && !JSON.stringify((await recOf(cp.id, openSp.id))?.content).includes('stale snapshot'), 'snapshot content (yjs:true) ignored once the server holds Y state');
+
+    // Awareness relays between subscribers, with server-enforced identity.
+    const { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } = await import('y-protocols/awareness');
+    const awA = new Awareness(ya.doc), awB = new Awareness(yb.doc);
+    wsB.ws.addEventListener('message', (ev) => { const m = JSON.parse(String(ev.data)); if (m.t === 'yaware' && m.pageId === cp.id) applyAwarenessUpdate(awB, fromB64(m.update), 'remote'); });
+    awA.setLocalState({ user: { id: 'spoofed', name: 'Mallory', color: '#000000' }, cursor: null });
+    wsA.send({ t: 'yaware', pageId: cp.id, update: toB64(encodeAwarenessUpdate(awA, [ya.doc.clientID])) });
+    await sleep(300);
+    const seenA = awB.getStates().get(ya.doc.clientID) as { user?: { id: string; name: string } } | undefined;
+    ok(seenA?.user?.id === aliceId && seenA.user.name === 'Alice', `awareness relayed with server-stamped identity (${seenA?.user?.name})`);
+    collabText = ya.text();
+    wsA.send({ t: 'yunsub', pageId: cp.id });
+    await sleep(300);
+    ok(!awB.getStates().has(ya.doc.clientID), 'awareness state removed on unsubscribe');
+    awA.destroy(); awB.destroy();
+    wsC.ws.close();
+
+    // A viewer may read but every update is rejected (carol joins the private space as viewer, then leaves).
+    const carolId = carol.body.user.id;
+    const privCode = (await api('GET', '/spaces', undefined, A)).body.spaces.find((s: any) => s.id === privSp.id).inviteCode;
+    ok((await api('POST', '/spaces/join', { inviteCode: privCode }, C)).body.status === 'pending', 'carol requests the private space');
+    await api('POST', `/spaces/${privSp.id}/requests/${carolId}/approve`, { role: 'viewer' }, A);
+    const wsV = new WsClient(C);
+    await wsV.open();
+    const yv = new YPeer(wsV, privPage.id), yo = new YPeer(wsA, privPage.id);
+    await Promise.all([yv.sub(), yo.sub()]);
+    ok(yv.role === 'viewer' && yv.synced, 'viewer can subscribe (read)');
+    const before = yo.text();
+    const scratch = new Y.Doc();
+    Y.applyUpdate(scratch, Y.encodeStateAsUpdate(yv.doc));
+    const sv0 = Y.encodeStateVector(scratch);
+    scratch.getXmlFragment(Y_FIELD).insert(0, [new Y.XmlElement('paragraph')]);
+    const vr = yv.push(Y.encodeStateAsUpdate(scratch, sv0));
+    await sleep(300);
+    ok(yv.errors.some((e) => e.error === 'forbidden' && e.ref === vr) && !yv.acks.has(vr), "viewer's update rejected (forbidden)");
+    ok(yo.text() === before && yo.doc.getXmlFragment(Y_FIELD).length === yv.doc.getXmlFragment(Y_FIELD).length, 'rejected update neither applied nor fanned out');
+    const outsiderWs = new WsClient(outsider.body.accessToken);
+    await outsiderWs.open();
+    const yx = new YPeer(outsiderWs, privPage.id);
+    await yx.sub();
+    ok(yx.errors[0]?.error === 'forbidden', 'non-member cannot subscribe');
+    outsiderWs.ws.close();
+    wsA.send({ t: 'yunsub', pageId: privPage.id });
+    wsB.send({ t: 'yunsub', pageId: cp.id });
+    wsV.ws.close();
+    await api('DELETE', `/spaces/${privSp.id}/members/${carolId}`, undefined, A);
+  }
+
   // ── AI presence (via MCP, persisted) ───────────────────────────────────────
   console.log('  -- ai presence');
   const ttl = Number(health.body.aiPresenceTtlMs ?? 120000);
@@ -399,6 +564,10 @@ async function main() {
     wsA = new WsClient(A);
     wsB = new WsClient(B);
     await Promise.all([wsA.open(), wsB.open()]);
+    const yr = new YPeer(wsA, collabPageId);
+    await yr.sub();
+    ok(collabText !== '' && yr.text() === collabText, 'Yjs body survives a server restart (append log in SQLite)');
+    wsA.send({ t: 'yunsub', pageId: collabPageId });
     const snap = await wsB.wait((m) => m.t === 'aiPresence');
     ok(snap?.t === 'aiPresence' && snap.sessions.some((x) => x.id === sessId) && snap.lastActive.some((l) => l.sessionId === sessId && l.active),
       'WS snapshot after restart includes session + lastActive');

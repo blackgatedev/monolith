@@ -13,6 +13,7 @@ import type {
 import type { McpOpName, McpToolDef, RecordSource } from './protocol';
 import { defaultSettings, keyBetween, newId, newPage, newSpace } from './util';
 import { markdownToPm, pmToMarkdown, pmToPlainText, walkPm, type PMDoc, type PMNode } from './markdown';
+import { redactFeedUrl } from './ics';
 import { buildDatabaseTemplate, defaultViewFor, newView, TITLE_PROPERTY, type DatabaseTemplateId } from './templates';
 import { applyView, convertValue } from './query';
 import { createFromTemplate, findTemplate, listTemplates, saveAsTemplate, searchTemplates, type TemplateCategory, type TemplateEntry } from './page-templates';
@@ -161,13 +162,36 @@ const DEFS_CORE: McpToolDef[] = [
   D('restore_backup', 'Restore a backup, replacing local data (a pre-restore backup is made first). Requires confirm: true.', { backup_id: S('Backup id from list_backups'), confirm: B('Must be true') }, ['backup_id', 'confirm']),
   D('sync_now', 'Sync with the cloud now (desktop only).'),
   D('google_calendar_sync_now', 'Run Google Calendar sync now (desktop only).'),
+  // ── calendar URL subscriptions (desktop only) ──
+  D('list_calendar_feeds', 'ICS/webcal calendar subscriptions (URLs redacted) with sync status.'),
+  D('subscribe_calendar_url', 'Subscribe to an ICS/iCal/webcal URL (e.g. a Canvas feed) and import it now. mode tasks = todo rows (Canvas suggested), events = calendar rows.', { url: S('Feed URL (https:// or webcal://)'), name: S("Display name (default: the feed's)"), mode: E(['events', 'tasks'], 'Import as (default: auto)'), database_id: S('Target database (default: new)'), refresh_minutes: I('Refresh interval', 5, 1440, 30), once: B('One-time import, no subscription', false) }, ['url']),
+  D('sync_calendar_feed', 'Refresh a calendar subscription now (all when feed omitted).', { feed: S('Feed id or name') }),
+  D('remove_calendar_feed', 'Unsubscribe from a calendar feed.', { feed: S('Feed id or name'), remove_items: B('Also move its imported rows to the trash', false) }, ['feed']),
 ];
+
+// ── calendar feed helpers (feed URLs are secrets: always redacted) ───────────
+const CAL_UNAVAILABLE = "Calendar subscriptions run in the desktop app, which fetches feeds on the user's device.";
+function feedOut(f: import('./types').CalendarFeed) {
+  return {
+    id: f.id, name: f.name, url: redactFeedUrl(f.url), mode: f.mode, enabled: f.enabled, database_id: f.targetDatabaseId ?? undefined,
+    refresh_minutes: f.refreshMinutes, last_sync: f.lastSyncAt ? iso(f.lastSyncAt) : undefined, items: f.lastCount ?? undefined, error: f.lastError ?? undefined,
+  };
+}
+function syncOut(r: import('./protocol').CalendarSyncResult) {
+  return { feed_id: r.feedId, status: r.status, created: r.created, updated: r.updated, removed: r.removed, restored: r.restored || undefined, total: r.total, database_id: r.databaseId ?? undefined, error: r.error };
+}
+function findFeed(feeds: import('./types').CalendarFeed[], ref: string) {
+  const q = ref.trim().toLowerCase();
+  const f = feeds.find((x) => x.id === ref) ?? feeds.find((x) => x.name.toLowerCase() === q) ?? feeds.find((x) => x.name.toLowerCase().includes(q));
+  if (!f) throw new McpToolError(`No calendar subscription matches "${ref}". Feeds: ${feeds.map((x) => x.name).join(', ') || 'none'}`, 'not_found');
+  return f;
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Runner
 // ═════════════════════════════════════════════════════════════════════════════
 export function mcpCapabilities(s: RecordSource) {
-  return { spaces_and_sharing: !!s.spaces, assets: !!s.assets, profile: !!s.profile, device: !!s.device, workspaces: !!s.workspaces, presence: !!s.presence, notifications: !!s.notifications, devices: !!s.devices };
+  return { spaces_and_sharing: !!s.spaces, assets: !!s.assets, profile: !!s.profile, device: !!s.device, workspaces: !!s.workspaces, presence: !!s.presence, notifications: !!s.notifications, devices: !!s.devices, calendar: !!s.calendar };
 }
 
 /** Text for the MCP `initialize` instructions. */
@@ -1040,6 +1064,34 @@ const TOOLS_CORE = {
   async google_calendar_sync_now(_a, s) {
     await need(s.device, 'Google Calendar sync runs in the desktop app.').googleSyncNow();
     return { ok: true };
+  },
+
+  // ── calendar URL subscriptions ──────────────────────────────────────────────
+  async list_calendar_feeds(_a, s) {
+    const feeds = await need(s.calendar, CAL_UNAVAILABLE).list();
+    return { feeds: feeds.map(feedOut), hint: feeds.length ? undefined : 'subscribe_calendar_url {url} adds one.' };
+  },
+  async subscribe_calendar_url(a, s) {
+    const cal = need(s.calendar, CAL_UNAVAILABLE);
+    const url = reqStr(a.url, 'url').trim();
+    if (!/^(https?|webcals?):\/\//i.test(url)) throw new McpToolError('url must start with https://, http:// or webcal://');
+    const r = await cal.subscribe({
+      url, name: optStr(a.name), mode: a.mode === 'tasks' || a.mode === 'events' ? a.mode : undefined, databaseId: optStr(a.database_id) ?? null,
+      refreshMinutes: typeof a.refresh_minutes === 'number' ? a.refresh_minutes : undefined, once: a.once === true,
+    });
+    return { feed: r.feed ? feedOut(r.feed) : undefined, sync: syncOut(r.result) };
+  },
+  async sync_calendar_feed(a, s) {
+    const cal = need(s.calendar, CAL_UNAVAILABLE);
+    const ref = optStr(a.feed);
+    const feed = ref ? findFeed(await cal.list(), ref) : undefined;
+    return { results: (await cal.sync(feed?.id)).map(syncOut) };
+  },
+  async remove_calendar_feed(a, s) {
+    const cal = need(s.calendar, CAL_UNAVAILABLE);
+    const feed = findFeed(await cal.list(), reqStr(a.feed, 'feed'));
+    const r = await cal.remove(feed.id, a.remove_items === true);
+    return { removed: feed.name, items_trashed: r.removed };
   },
 } satisfies Partial<Record<McpOpName, ToolFn>>;
 
@@ -2746,7 +2798,7 @@ const OP_GROUPS: [string, McpOpName[]][] = [
   ['Spaces', ['list_spaces', 'get_space', 'list_members', 'list_join_requests', 'create_space', 'update_space', 'delete_space', 'join_space', 'leave_space', 'set_member_role', 'remove_member', 'approve_join_request', 'deny_join_request', 'rotate_invite_code']],
   ['Workspaces', ['list_workspaces', 'get_workspace', 'list_workspace_members', 'list_workspace_requests', 'list_invites', 'browse_workspace_spaces', 'create_workspace', 'update_workspace', 'delete_workspace', 'join_workspace', 'leave_workspace', 'set_workspace_role', 'remove_workspace_member', 'approve_workspace_request', 'deny_workspace_request', 'invite_to_workspace', 'accept_invite', 'decline_invite', 'transfer_workspace', 'request_space_access', 'switch_workspace']],
   ['Settings & assets', ['get_settings', 'get_profile', 'update_home', 'update_theme', 'set_inbox_database', 'update_profile', 'upload_asset', 'set_icon', 'set_banner']],
-  ['Desktop only', ['list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now']],
+  ['Desktop only', ['list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now', 'list_calendar_feeds', 'subscribe_calendar_url', 'sync_calendar_feed', 'remove_calendar_feed']],
 ];
 export const MCP_OP_GROUPS: readonly [string, readonly McpOpName[]][] = OP_GROUPS;
 

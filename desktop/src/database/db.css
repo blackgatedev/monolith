@@ -526,3 +526,9 @@ body.db-resizing, body.db-resizing * { cursor: col-resize !important; user-selec
 .db-hidden-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 0 8px; border-radius: var(--r-sm); transition: background var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out); }
 .db-hidden-item:hover { background: var(--surface-hover); }
 .db-hidden-item.drop { background: var(--surface-active); box-shadow: inset 0 0 0 1px var(--line-focus); }
+
+/* calendar subscription rows (integrations/ics): feed color stripe + link icon */
+.db-ev.ics, .db-wk-ev.ics { box-shadow: inset 2px 0 0 var(--ev-fg); }
+.db-ev-feed { display: inline-flex; flex-shrink: 0; margin-left: auto; padding-left: 4px; opacity: 0.65; }
+.db-wk-ev .db-ev-feed { position: absolute; top: 4px; right: 4px; }
+.db-ev.ics-removed .db-ev-title, .db-wk-ev.ics-removed .db-ev-title { text-decoration: line-through; opacity: 0.6; }
