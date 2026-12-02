@@ -40,9 +40,23 @@ async function post<T>(url: string, body: unknown, headers: Record<string, strin
   return json<T>(res);
 }
 
+/**
+ * Access-token expiry on THIS device's clock. `AuthRes.expiresAt` is server time: with a client clock
+ * 15+ min fast every call refreshed (and hit the refresh rate limit); with one slow, expired tokens were
+ * sent, and the WS 4401 that followed signed the user out. The JWT's lifetime (exp - iat) is skew-free.
+ */
+function localExpiry(a: AuthRes): number {
+  try {
+    const b64 = a.accessToken.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/');
+    const p = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as { exp?: unknown; iat?: unknown };
+    if (typeof p.exp === 'number' && typeof p.iat === 'number' && p.exp > p.iat) return Date.now() + (p.exp - p.iat) * 1000;
+  } catch { /* not a JWT we can read */ }
+  return a.expiresAt;
+}
+
 async function adopt(serverUrl: string, a: AuthRes): Promise<Session> {
   await bridge.secrets.set(REFRESH_KEY, a.refreshToken);
-  const session: Session = { mode: 'cloud', user: a.user, serverUrl, accessToken: a.accessToken, expiresAt: a.expiresAt };
+  const session: Session = { mode: 'cloud', user: a.user, serverUrl, accessToken: a.accessToken, expiresAt: localExpiry(a) };
   await setSession(session);
   scheduleRefresh(session);
   return session;
@@ -115,9 +129,13 @@ export function refreshSession(): Promise<Session | null> {
     if (!rt) throw new ApiError('no_refresh_token', 401);
     try {
       const a = await post<AuthRes>(`${s.serverUrl}/auth/refresh`, { refreshToken: rt });
+      // Signed out (or switched account) while the request was in flight: don't resurrect the session.
+      const now = getState().session;
+      if (now?.mode !== 'cloud' || now.user.id !== s.user.id) return null;
       return await adopt(s.serverUrl, a);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'network') { // retry later, keep session
+        if (refreshTimer) clearTimeout(refreshTimer);
         refreshTimer = setTimeout(() => { void refreshSession().catch(() => {}); }, 15_000);
       }
       throw e;
@@ -158,10 +176,16 @@ export async function authedFetch(path: string, init: RequestInit = {}): Promise
       throw new ApiError('network', 0, 'Can’t reach the server');
     }
   };
-  let res = await go(await getAccessToken());
+  const sent = await getAccessToken();
+  let res = await go(sent);
   if (res.status === 401) {
-    const n = await refreshSession().catch(() => null);
-    if (n?.accessToken) res = await go(n.accessToken);
+    // Another request may already have refreshed while this one was in flight: reuse its token instead
+    // of rotating again (refreshes are single-flighted in refreshSession, too).
+    const cur = getState().session;
+    const fresh = cur?.mode === 'cloud' && cur.accessToken && cur.accessToken !== sent
+      ? cur.accessToken
+      : (await refreshSession().catch(() => null))?.accessToken;
+    if (fresh) res = await go(fresh);
   }
   return res;
 }

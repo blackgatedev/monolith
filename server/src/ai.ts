@@ -165,7 +165,9 @@ export const aiPresence = {
     let entry = live.get(id);
     if (!entry) live.set(id, (entry = { session, lastBroadcast: 0, pending: null }));
     entry.session = session;
-    broadcast(entry, reopen);
+    // A page change must hit the DB at once: page-scoped lookups (claim_task's "is another AI on this
+    // task?") query ai_sessions.page_id, which would otherwise lag up to MIN_BROADCAST_MS.
+    broadcast(entry, reopen || prev?.pageId !== session.pageId);
     if (reopen) notifyAi(session, 'started', audienceOf(session));
     return session;
   },

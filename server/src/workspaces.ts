@@ -187,8 +187,10 @@ export const workspaceService = {
       addMember(w.id, me, ws.defaultRole ?? 'member');
       return { status: 'joined', workspaceId: w.id };
     }
+    const repeat = !!get(`SELECT 1 FROM workspace_requests WHERE workspace_id = ? AND user_id = ?`, w.id, me);
     run(`INSERT INTO workspace_requests (workspace_id, user_id, message, created_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (workspace_id, user_id) DO UPDATE SET message = excluded.message`, w.id, me, message.slice(0, 500), Date.now());
+    if (repeat) return { status: 'pending', workspaceId: w.id }; // no duplicate admin notifications
     const admins = workspaceAdminIds(w.id);
     notifyWorkspace(w.id, 'requested', admins);
     const actor = actorOf(me);

@@ -53,6 +53,11 @@ function captureClient(req: FastifyRequest) {
   if (clients.size > 5000) {
     const cutoff = Date.now() - CLIENT_TTL;
     for (const [k, v] of clients) if (v.at < cutoff) clients.delete(k);
+    // Hard cap: many distinct Mcp-Session-Id values within the TTL must not grow the map without bound.
+    for (const k of clients.keys()) {
+      if (clients.size <= 5000) break;
+      clients.delete(k); // insertion order = oldest first
+    }
   }
 }
 function clientFor(req: FastifyRequest): ClientInfo | null {

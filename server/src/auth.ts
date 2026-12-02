@@ -68,6 +68,9 @@ export function publicUser(id: string) {
 }
 
 // ── Tokens ──────────────────────────────────────────────────────────────────
+/** How long a rotated refresh token may be presented again without tripping reuse detection. */
+const REUSE_GRACE_MS = Number(process.env.REFRESH_REUSE_GRACE_MS ?? 30_000);
+
 export async function signAccess(userId: string, sid: string): Promise<{ token: string; expiresAt: number }> {
   const exp = Math.floor(Date.now() / 1000) + config.accessTtlSec;
   const token = await new SignJWT({ sid })
@@ -262,12 +265,17 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.post('/auth/refresh', loose, async (req) => {
     const b = parse(RefreshSchema, req.body);
-    const row = get<{ id: string; user_id: string; family_id: string; expires_at: number; revoked_at: number | null }>(
-      `SELECT id, user_id, family_id, expires_at, revoked_at FROM refresh_tokens WHERE token_hash = ?`,
+    const row = get<{ id: string; user_id: string; family_id: string; expires_at: number; revoked_at: number | null; replaced_by: string | null }>(
+      `SELECT id, user_id, family_id, expires_at, revoked_at, replaced_by FROM refresh_tokens WHERE token_hash = ?`,
       sha256(b.refreshToken),
     );
     if (!row) throw unauthorized('invalid_token');
-    if (row.revoked_at !== null) {
+    // A just-rotated token presented again within the grace window is a benign race (two concurrent
+    // refreshes, or the rotation response was lost / the app quit before storing it), not theft.
+    // Issue another token in the same family; the earlier replacement stays valid too.
+    const benignReuse = row.revoked_at !== null && row.replaced_by !== null
+      && Date.now() - Number(row.revoked_at) < REUSE_GRACE_MS && sessionAlive(row.family_id);
+    if (row.revoked_at !== null && !benignReuse) {
       // Reuse of a rotated token: assume theft, kill the whole session family.
       revokeFamily(row.user_id, row.family_id);
       req.log.warn({ userId: row.user_id, family: row.family_id }, 'refresh token reuse detected');
@@ -278,7 +286,7 @@ export async function authRoutes(app: FastifyInstance) {
     if (!user) throw unauthorized('invalid_token');
     const next = tx(() => {
       const token = issueRefresh(user.id, row.family_id);
-      run(`UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ? WHERE id = ?`, Date.now(), sha256(token), row.id);
+      if (!benignReuse) run(`UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ? WHERE id = ?`, Date.now(), sha256(token), row.id);
       touchDevice(row.family_id);
       return token;
     });

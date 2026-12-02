@@ -140,6 +140,8 @@ export async function assetRoutes(app: FastifyInstance) {
       .header('ETag', etag)
       .header('Cache-Control', 'private, max-age=31536000, immutable')
       .header('X-Content-Type-Options', 'nosniff')
+      // Mime is client-supplied: an uploaded text/html or SVG opened via ?token= must not run script on this origin.
+      .header('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
       .header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(rec.name || 'file')}`);
     if (req.headers['if-none-match'] === etag) return reply.code(304).send();
     return reply.type(rec.mime || 'application/octet-stream').header('Content-Length', st.size).send(createReadStream(file));

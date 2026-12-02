@@ -3,7 +3,7 @@
 // exponential backoff with jitter; asset upload after push, lazy download of missing bytes.
 import { create } from 'zustand';
 import type {
-  AiSession, AnyRecord, Change, ClientWsMsg, DeviceActivity, ID, MutationResult, OutboxEntry, Role, ServerWsMsg, SpaceRecord, WorkspaceInvite, WorkspaceRecord, WorkspaceRole,
+  AiSession, AnyRecord, Change, ClientWsMsg, DeviceActivity, ID, MutationResult, Role, ServerWsMsg, SpaceRecord, WorkspaceInvite, WorkspaceRecord, WorkspaceRole,
 } from '@monolith/shared';
 import { fetchAiLastActive, setAiLastActive, upsertAiSessions, useAiStore } from '@/store/ai';
 import { pushNotification, loadNotifications } from '@/store/notifications';
@@ -93,7 +93,7 @@ export function startSync() {
   // App update about to install (core/updater.ts): flush now and ack via waitUntil.
   const onBeforeUpdate = (e: Event) => {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    (e as CustomEvent<{ waitUntil?: (p: Promise<unknown>) => void }>).detail?.waitUntil?.(kick(true));
+    (e as CustomEvent<{ waitUntil?: (p: Promise<unknown>) => void }>).detail?.waitUntil?.(drain());
   };
   window.addEventListener('monolith:before-update', onBeforeUpdate);
   cleanups.push(() => window.removeEventListener('monolith:before-update', onBeforeUpdate));
@@ -139,6 +139,21 @@ export function forceSync() {
   return kick();
 }
 
+/**
+ * Flush until the outbox is empty (or we're offline / erroring). kick() called while a cycle runs
+ * returns THAT cycle and only queues a follow-up, so awaiting kick(true) alone could resolve before
+ * edits made after the running cycle's peek were pushed (e.g. right before an update installs).
+ */
+async function drain(): Promise<void> {
+  for (let i = 0; i < 6 && running; i++) {
+    if (cycling) await cycling;
+    await kick(true);
+    if (!(await bridge.outbox.count().catch(() => 0))) return;
+    const st = useSyncStore.getState().state;
+    if (st === 'offline' || st === 'error') return;
+  }
+}
+
 function scheduleFlush() {
   if (!running) return;
   if (flushTimer) clearTimeout(flushTimer);
@@ -158,6 +173,7 @@ function kick(flushOnly = false): Promise<void> {
         await pullAll();
       }
       await flush();
+      await uploadPendingAssets();
       void downloadMissingAssets();
       attempt = 0;
       setS({ state: 'synced', lastSyncAt: Date.now() });
@@ -189,14 +205,15 @@ async function refreshWorkspaces() {
   try {
     const res = await apiJson<{ workspaces: WorkspaceRecord[]; roles: Record<ID, WorkspaceRole> }>('/workspaces');
     const known = getStore().records;
-    const fresh = res.workspaces.filter((w) => !known.has(w.id));
+    const fresh = await newlyAccessible('sync.workspaceAccess', res.workspaces.map((w) => w.id), known);
     setS({ wsRoles: res.roles });
-    if (res.workspaces.length) await bridge.db.applyRemote(res.workspaces);
-    for (const w of fresh) await pullSpace(`ws:${w.id}`).catch(() => {});
+    if (res.workspaces.length) await applyRemote(res.workspaces);
+    for (const id of fresh) await pullSpace(`ws:${id}`).catch(() => {});
     // workspaces I lost access to: tombstone locally
     const ids = new Set(res.workspaces.map((w) => w.id));
     const gone = [...known.values()].filter((r) => r.type === 'workspace' && !r.deleted && !ids.has(r.id));
-    if (gone.length) await bridge.db.applyRemote(gone.map((g) => ({ ...g, deleted: true })));
+    if (gone.length) await applyRemote(gone.map((g) => ({ ...g, deleted: true })));
+    await bridge.kv.set('sync.workspaceAccess', [...ids]);
   } catch (e) {
     if ((e as { status?: number }).status === 404) return; // server without workspaces
     throw e;
@@ -209,18 +226,53 @@ async function refreshSpaces() {
   void fetchAiLastActive(selectActiveWorkspaceId(getStore()));
   const res = await apiJson<{ spaces: SpaceRecord[]; roles: Record<ID, Role> }>('/spaces');
   setS({ roles: res.roles });
-  const known = getStore().records;
-  const fresh = res.spaces.filter((sp) => !known.has(sp.id));
-  if (res.spaces.length) await bridge.db.applyRemote(res.spaces);
-  // newly joined spaces: full pull for that space
-  for (const sp of fresh) await pullSpace(sp.id);
+  const ids = res.spaces.map((sp) => sp.id);
+  const fresh = await newlyAccessible('sync.spaceAccess', ids, getStore().records);
+  if (res.spaces.length) await applyRemote(res.spaces);
+  // newly (re)joined spaces: full pull for that space
+  for (const id of fresh) await pullSpace(id);
+  await bridge.kv.set('sync.spaceAccess', ids);
+}
+
+/**
+ * Scopes that need a full pull: ones we had no access to at the last successful refresh. Using "not in
+ * the local store" missed spaces we lost and later regained: the stale local copy hid every change made
+ * while we were out (their seqs are below the global cursor, so the normal pull never returns them).
+ */
+async function newlyAccessible(key: string, ids: ID[], known: Map<ID, AnyRecord>): Promise<ID[]> {
+  const prev = await bridge.kv.get<ID[]>(key).catch(() => null);
+  const had = prev ? new Set(prev) : null;
+  return ids.filter((id) => (had ? !had.has(id) : !known.has(id)));
+}
+
+// ── Remote apply (serialized, stale-filtered) ───────────────────────────────
+let applyChain: Promise<unknown> = Promise.resolve();
+/**
+ * All server state goes through here, one batch at a time, in arrival order. WS messages used to be
+ * applied concurrently with each other and with pulls; the core writes server state verbatim, so an
+ * older version (e.g. a pull page fetched before a WS change) could land last and silently revert the
+ * record, and a later message's cursor could be persisted before an earlier message's records.
+ * Versions older than the local copy's seq are dropped. `after` runs inside the same slot.
+ */
+function applyRemote(records: AnyRecord[], after?: () => Promise<void>): Promise<void> {
+  const run = applyChain.then(async () => {
+    if (records.length) {
+      const local = await bridge.db.query({ ids: [...new Set(records.map((r) => r.id))], includeDeleted: true });
+      const seqOf = new Map(local.map((r) => [r.id, Number(r.seq) || 0]));
+      const fresh = records.filter((r) => (Number(r.seq) || 0) >= (seqOf.get(r.id) ?? 0));
+      if (fresh.length) await bridge.db.applyRemote(fresh);
+    }
+    if (after) await after();
+  });
+  applyChain = run.catch(() => {});
+  return run;
 }
 
 async function pullSpace(spaceId: ID) {
   let since = 0;
   for (;;) {
     const r = await apiJson<{ changes: Change[]; cursor: number; more: boolean }>(`/sync/pull?since=${since}&spaceId=${encodeURIComponent(spaceId)}&limit=1000`);
-    if (r.changes.length) await bridge.db.applyRemote(r.changes.map((c) => c.record));
+    if (r.changes.length) await applyRemote(r.changes.map((c) => c.record));
     since = r.cursor;
     if (!r.more || !r.changes.length) break;
   }
@@ -234,7 +286,7 @@ async function pullAll() {
   try {
     for (;;) {
       const r = await apiJson<{ changes: Change[]; cursor: number; more: boolean }>(`/sync/pull?since=${cursor}&limit=1000`);
-      if (r.changes.length) await bridge.db.applyRemote(r.changes.map((c) => c.record));
+      if (r.changes.length) await applyRemote(r.changes.map((c) => c.record));
       if (first) { received += r.changes.length; setS({ initialPull: { received } }); }
       if (r.cursor > cursor) { cursor = r.cursor; await bridge.kv.set('sync.cursor', cursor); }
       if (!r.more || !r.changes.length) break;
@@ -242,11 +294,13 @@ async function pullAll() {
   } finally { if (first) setS({ initialPull: null }); }
 }
 
-async function applyChanges(changes: Change[], cursor: number) {
-  if (changes.length) await bridge.db.applyRemote(changes.map((c) => c.record));
-  const cur = (await bridge.kv.get<number>('sync.cursor')) ?? 0;
-  if (cursor > cur) await bridge.kv.set('sync.cursor', cursor);
-  setS({ lastSyncAt: Date.now() });
+/** WS changes: records and then the cursor, in the same serialized slot (enqueued synchronously). */
+function applyChanges(changes: Change[], cursor: number) {
+  return applyRemote(changes.map((c) => c.record), async () => {
+    const cur = (await bridge.kv.get<number>('sync.cursor')) ?? 0;
+    if (cursor > cur) await bridge.kv.set('sync.cursor', cursor);
+    setS({ lastSyncAt: Date.now() });
+  });
 }
 
 // ── Push ────────────────────────────────────────────────────────────────────
@@ -256,7 +310,8 @@ async function flush() {
     if (!batch.length) return;
     const res = await authedFetch('/sync/push', {
       method: 'POST',
-      body: JSON.stringify({ mutations: batch.map(({ attempts: _a, queuedAt: _q, ...m }) => m) }),
+      // clientNow lets the server translate our wall-clock `ts` into its own time (clock-skew-safe LWW).
+      body: JSON.stringify({ mutations: batch.map(({ attempts: _a, queuedAt: _q, ...m }) => m), clientNow: Date.now() }),
     });
     if (!res.ok) throw Object.assign(new Error(`push failed (${res.status})`), { status: res.status });
     const { results, cursor } = (await res.json()) as { results: MutationResult[]; cursor: number };
@@ -270,9 +325,13 @@ async function flush() {
       else if (entry && entry.attempts + 1 >= MAX_ATTEMPTS) ok.push(r.mid);
       else failed.push(r.mid);
     }
+    // Queue asset bytes durably BEFORE acking: once acked, the outbox entry is the only trace that the
+    // bytes still have to go up. Previously a failed (or crashed) upload right after the ack was never
+    // retried, and every other device looped on a 404 for that asset forever.
+    await queueUploads(batch.filter((b) => b.type === 'asset' && results.some((r) => r.mid === b.mid && r.ok)).map((b) => b.id));
     if (ok.length) await bridge.outbox.ack(ok);
     if (failed.length) await bridge.outbox.fail(failed);
-    await uploadAssets(batch.filter((b) => b.type === 'asset' && ok.includes(b.mid)));
+    await uploadPendingAssets();
     await refreshPending();
     // pull merged state (server may have merged concurrent edits)
     if (cursor) await pullAll();
@@ -280,36 +339,69 @@ async function flush() {
   }
 }
 
-async function uploadAssets(entries: OutboxEntry[]) {
-  const seen = new Set<ID>();
-  for (const e of entries) {
-    if (seen.has(e.id)) continue;
-    seen.add(e.id);
-    const rec = getStore().records.get(e.id);
-    if (!rec || rec.type !== 'asset') continue;
-    const uploaded = (await bridge.kv.get<ID[]>('sync.uploadedAssets')) ?? [];
-    if (uploaded.includes(rec.id)) continue;
-    const bytes = await bridge.assets.read(rec.id);
-    if (!bytes) continue;
-    const res = await authedFetch(`/assets/${rec.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': rec.mime, 'X-Space-Id': rec.spaceId, 'X-Asset-Name': encodeURIComponent(rec.name) },
-      body: bytes as BodyInit,
-    });
-    if (res.ok) await bridge.kv.set('sync.uploadedAssets', [...uploaded, rec.id].slice(-5000));
-  }
+const PENDING_UPLOADS = 'sync.pendingUploads';
+async function queueUploads(ids: ID[]) {
+  if (!ids.length) return;
+  const cur = (await bridge.kv.get<ID[]>(PENDING_UPLOADS)) ?? [];
+  await bridge.kv.set(PENDING_UPLOADS, [...new Set([...cur, ...ids])]);
+}
+
+let uploading = false;
+/** Upload queued asset bytes; transient failures stay queued and are retried on the next cycle. */
+async function uploadPendingAssets() {
+  if (uploading) return;
+  uploading = true;
+  try {
+    const queue = (await bridge.kv.get<ID[]>(PENDING_UPLOADS)) ?? [];
+    const done = new Set<ID>();
+    for (const id of queue) {
+      const rec = getStore().records.get(id) ?? await bridge.db.get(id);
+      const uploaded = (await bridge.kv.get<ID[]>('sync.uploadedAssets')) ?? [];
+      if (!rec || rec.type !== 'asset' || rec.deleted || uploaded.includes(id)) { done.add(id); continue; }
+      const bytes = await bridge.assets.read(id);
+      if (!bytes) { done.add(id); continue; } // nothing to send from this device
+      let res: Response;
+      try {
+        res = await authedFetch(`/assets/${id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': rec.mime || 'application/octet-stream', 'X-Space-Id': rec.spaceId, 'X-Asset-Name': encodeURIComponent(rec.name) },
+          body: bytes as BodyInit,
+        });
+      } catch { break; } // offline: keep the rest queued
+      if (res.ok) {
+        await bridge.kv.set('sync.uploadedAssets', [...uploaded, id].slice(-5000));
+        done.add(id);
+      } else if (res.status === 400 || res.status === 403 || res.status === 413) {
+        done.add(id); // permanent (no permission / too large): retrying can't help
+      }
+    }
+    if (done.size) {
+      const now = (await bridge.kv.get<ID[]>(PENDING_UPLOADS)) ?? [];
+      await bridge.kv.set(PENDING_UPLOADS, now.filter((x) => !done.has(x)));
+    }
+  } finally { uploading = false; }
 }
 
 let downloading = false;
+/** Per-asset backoff: kick(true) runs ~150 ms after every local edit, so a permanently missing asset
+ *  (bytes never uploaded, or no access) was re-requested on every keystroke burst. */
+const dlBackoff = new Map<ID, { n: number; next: number }>();
 async function downloadMissingAssets() {
   if (downloading) return;
   downloading = true;
   try {
     const ids = await bridge.assets.missing();
     for (const id of ids) {
+      const b = dlBackoff.get(id);
+      if (b && Date.now() < b.next) continue;
       const res = await authedFetch(`/assets/${id}`);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        const n = (b?.n ?? 0) + 1;
+        dlBackoff.set(id, { n, next: Date.now() + Math.min(3_600_000, 5_000 * 2 ** n) });
+        continue;
+      }
       await bridge.assets.putBytes(id, new Uint8Array(await res.arrayBuffer()));
+      dlBackoff.delete(id);
       window.dispatchEvent(new CustomEvent('mock-asset', { detail: id }));
     }
   } catch { /* retried next cycle */ } finally { downloading = false; }
@@ -346,10 +438,22 @@ async function connectWs() {
   };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    if (ev.code === 4401) { // this device was signed out from another device
+    if (ev.code === 4401) {
+      // The server also closes with 4401 when the access token is merely expired/rejected (clock skew,
+      // sleep past expiry). Only a refresh that the server refuses means this device was signed out.
       closeWs();
-      void import('@/lib/api').then((m) => m.logout());
-      void import('@/ui/Toast').then((m) => m.toast('This device was signed out from another device'));
+      void (async () => {
+        const api = await import('@/lib/api');
+        try {
+          if (await api.refreshSession() && running) scheduleRetry();
+          return;
+        } catch (e) {
+          if ((e as { status?: number }).status !== 401) { if (running) scheduleRetry(); return; }
+        }
+        if (!running) return;
+        await api.logout();
+        void import('@/ui/Toast').then((m) => m.toast('This device was signed out from another device'));
+      })();
       return;
     }
     closeWs();

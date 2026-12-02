@@ -118,10 +118,12 @@ export const spaceService = {
 
   /** Create/refresh a join request and notify space admins (explicit + workspace admins). */
   requestAccess(me: string, spaceId: string, message = ''): { status: 'pending' } {
+    const repeat = !!get(`SELECT 1 FROM join_requests WHERE space_id = ? AND user_id = ?`, spaceId, me);
     run(`INSERT INTO join_requests (space_id, user_id, message, created_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (space_id, user_id) DO UPDATE SET message = excluded.message`,
       spaceId, me, message.slice(0, 500), Date.now());
-    notifyJoinRequest(spaceId, me, message);
+    // Re-requesting only refreshes the message; don't spam admins with duplicate notifications.
+    if (!repeat) notifyJoinRequest(spaceId, me, message);
     return { status: 'pending' };
   },
 

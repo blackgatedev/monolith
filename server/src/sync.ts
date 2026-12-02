@@ -2,14 +2,14 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { ClientWsMsg, Mutation } from '@monolith/shared';
+import type { ClientWsMsg, Mutation, MutationResult } from '@monolith/shared';
 import { canPullScope } from './access.ts';
 import { aiPresence } from './ai.ts';
 import { authenticate, getUserRow, sessionAlive, uid, verifyAccess } from './auth.ts';
 import { deviceService, touchDevice } from './devices.ts';
 import { forbidden, parse } from './http.ts';
 import { addConn, removeConn, sendTo, setPresence } from './hub.ts';
-import { applyMutations, pull, RECORD_TYPES, snapshot } from './records.ts';
+import { applyMutations, correctSkew, pull, RECORD_TYPES, snapshot } from './records.ts';
 
 const gzipAsync = promisify(gzip);
 
@@ -22,7 +22,28 @@ const MutationSchema = z.object({
   ts: z.number().finite(),
   clientId: z.string().min(1).max(128),
 });
-const PushSchema = z.object({ mutations: z.array(MutationSchema).max(1000) });
+// Batch shape only; each mutation is validated on its own so one malformed entry is rejected as
+// `invalid` instead of 400-ing the whole batch (which wedged the client's outbox forever).
+const PushSchema = z.object({ mutations: z.array(z.unknown()).max(1000), clientNow: z.number().finite().optional() });
+
+function validateBatch(raw: unknown[]): { valid: Mutation[]; results: Map<number, MutationResult> } {
+  const valid: Mutation[] = [];
+  const results = new Map<number, MutationResult>();
+  raw.forEach((m, i) => {
+    const r = MutationSchema.safeParse(m);
+    if (r.success) valid.push(r.data as Mutation);
+    else results.set(i, { mid: String((m as { mid?: unknown } | null)?.mid ?? '').slice(0, 128), ok: false, error: 'invalid' });
+  });
+  return { valid, results };
+}
+
+function push(userId: string, raw: unknown[], clientNow: number | undefined) {
+  const { valid, results: bad } = validateBatch(raw);
+  const { results, cursor } = applyMutations(userId, correctSkew(valid, clientNow));
+  let j = 0;
+  const merged = raw.map((_m, i) => bad.get(i) ?? results[j++]!);
+  return { results: merged, cursor };
+}
 const PullSchema = z.object({
   since: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(5000).default(1000),
@@ -36,9 +57,8 @@ export async function syncRoutes(app: FastifyInstance) {
     });
 
     r.post('/sync/push', { bodyLimit: 64 * 1024 * 1024 }, async (req) => {
-      const { mutations } = parse(PushSchema, req.body);
-      const { results, cursor } = applyMutations(uid(req), mutations as Mutation[]);
-      return { results, cursor };
+      const { mutations, clientNow } = parse(PushSchema, req.body);
+      return push(uid(req), mutations, clientNow);
     });
 
     r.get('/sync/pull', async (req) => {
@@ -97,7 +117,7 @@ export async function syncRoutes(app: FastifyInstance) {
             break;
           }
           case 'push': {
-            const parsed = PushSchema.safeParse({ mutations: msg.mutations });
+            const parsed = PushSchema.safeParse({ mutations: msg.mutations, clientNow: (msg as { clientNow?: unknown }).clientNow });
             if (!parsed.success) {
               const results = (Array.isArray(msg.mutations) ? msg.mutations : []).map((m) => ({
                 mid: String((m as { mid?: unknown })?.mid ?? ''), ok: false, error: 'invalid' as const,
@@ -105,8 +125,7 @@ export async function syncRoutes(app: FastifyInstance) {
               sendTo(c, { t: 'pushResult', results, cursor: 0 });
               break;
             }
-            const { results, cursor } = applyMutations(c.userId, parsed.data.mutations as Mutation[]);
-            sendTo(c, { t: 'pushResult', results, cursor });
+            sendTo(c, { t: 'pushResult', ...push(c.userId, parsed.data.mutations, parsed.data.clientNow) });
             break;
           }
           case 'presence':

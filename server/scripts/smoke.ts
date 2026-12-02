@@ -83,6 +83,7 @@ const server = (() => {
   const env = {
     ...process.env, PORT: port, HOST: '127.0.0.1', DATA_DIR: process.env.SMOKE_DATA_DIR ?? 'smoke-data',
     AI_PRESENCE_TTL_MS: process.env.AI_PRESENCE_TTL_MS ?? '4000',
+    REFRESH_REUSE_GRACE_MS: process.env.REFRESH_REUSE_GRACE_MS ?? '1500',
   };
   const entry = fileURLToPath(new URL('../dist/index.js', import.meta.url));
   const healthy = async () => {
@@ -131,11 +132,18 @@ async function main() {
   ok(login.status === 200, 'login by email');
   ok((await api('POST', '/auth/login', { login: `alice_${suffix}`, password: 'wrong password' })).status === 401, 'wrong password → 401');
 
-  // Refresh rotation and reuse detection.
-  const r1 = await api<AuthRes>('POST', '/auth/refresh', { refreshToken: login.body.refreshToken });
-  ok(r1.status === 200 && r1.body.refreshToken !== login.body.refreshToken, 'refresh rotates');
+  // Double-401 race: two requests hit 401 at once and both refresh with the SAME token. That must not
+  // trip reuse detection (which would revoke the family and sign the user out).
+  const [ra, rb] = await Promise.all([0, 1].map(() => api<AuthRes>('POST', '/auth/refresh', { refreshToken: login.body.refreshToken })));
+  ok(ra!.status === 200 && rb!.status === 200, `concurrent refresh with one token: both succeed (${ra!.status}, ${rb!.status})`);
+  ok((await api('GET', '/me', undefined, rb!.body.accessToken)).status === 200, 'session still alive after double refresh');
+  const r1 = await api<AuthRes>('POST', '/auth/refresh', { refreshToken: ra!.body.refreshToken });
+  ok(r1.status === 200 && r1.body.refreshToken !== ra!.body.refreshToken, 'refresh rotates');
+  // A rotated token replayed after the grace window is still treated as theft.
+  const grace = Number(process.env.REFRESH_REUSE_GRACE_MS ?? (process.env.SMOKE_SPAWN ? 1500 : 30000));
+  await new Promise((r) => setTimeout(r, grace + 300));
   const reuse = await api('POST', '/auth/refresh', { refreshToken: login.body.refreshToken });
-  ok(reuse.status === 401 && reuse.body.error === 'token_reused', 'reuse detected');
+  ok(reuse.status === 401 && reuse.body.error === 'token_reused', 'reuse after grace window detected');
   ok((await api('POST', '/auth/refresh', { refreshToken: r1.body.refreshToken })).status === 401, 'family revoked after reuse');
 
   const A = a.body.accessToken;
@@ -172,6 +180,53 @@ async function main() {
   ok(rec && rec.title === 'Hello' && rec.fullWidth === true, 'pull returns LWW-merged page');
   ok(pulled.body.more === false && pulled.body.cursor >= push.body.results[0].seq, 'pull cursor');
   ok((await wsA.wait((m) => m.t === 'changes' && m.changes.some((c) => c.record.id === page.id))) !== null, 'owner WS got change');
+
+  // Offline concurrency: two clients edit the same and different fields offline, then reconnect.
+  {
+    const t0 = Date.now() - 2000; // the offline edits happened a moment ago
+    const doc = newPage({ spaceId: space.id, userId: aliceId, title: 'Shared' });
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: doc.id, spaceId: space.id, patch: doc, ts: t0 - 5000 })] }, A);
+    const fromA = [ // older title edit + a field only A touched
+      mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { title: 'A title' }, ts: t0 + 100, clientId: 'dev-a' }),
+      mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { fullWidth: true }, ts: t0 + 150, clientId: 'dev-a' }),
+    ];
+    const fromB = [ // newer title edit + a different field
+      mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { title: 'B title' }, ts: t0 + 200, clientId: 'dev-b' }),
+      mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { icon: { type: 'emoji', value: 'X' } }, ts: t0 + 250, clientId: 'dev-b' }),
+    ];
+    // B reconnects first, A second (A's title is older and must lose; its fullWidth must survive).
+    const pb = await api('POST', '/sync/push', { mutations: fromB, clientNow: Date.now() }, A);
+    const pa = await api('POST', '/sync/push', { mutations: fromA, clientNow: Date.now() }, A);
+    ok(pb.body.results.every((r: any) => r.ok) && pa.body.results.every((r: any) => r.ok), 'offline batches accepted');
+    const recOf = async () => (await api('GET', `/sync/pull?since=0&spaceId=${space.id}&limit=5000`, undefined, A)).body.changes.find((c: any) => c.record.id === doc.id)?.record;
+    const merged = await recOf();
+    ok(merged?.title === 'B title' && merged.fullWidth === true && merged.icon?.value === 'X', 'offline merge: newest title wins, no field lost');
+
+    // A client whose clock is 10 min slow edits the title now: it must win (skew corrected via clientNow).
+    const slow = Date.now() - 600_000;
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { title: 'Slow clock' }, ts: slow, clientId: 'dev-slow' })], clientNow: slow }, A);
+    // A client 10 min fast edits a field, then a correct client edits the same field right after.
+    const fast = Date.now() + 600_000;
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { fullWidth: false }, ts: fast, clientId: 'dev-fast' })], clientNow: fast }, A);
+    await new Promise((r) => setTimeout(r, 5));
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { fullWidth: true }, ts: Date.now(), clientId: 'dev-ok' })], clientNow: Date.now() }, A);
+    const skewed = await recOf();
+    ok(skewed?.title === 'Slow clock', 'slow-clock client edit is not discarded');
+    ok(skewed?.fullWidth === true, 'fast-clock client does not lock a field against later edits');
+
+    // Same writer, same millisecond (e.g. two MCP writes): the later one wins.
+    const ts = Date.now() + 1000;
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { title: 'first' }, ts, clientId: 'mcp:x' })] }, A);
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { title: 'second' }, ts, clientId: 'mcp:x' })] }, A);
+    ok((await recOf())?.title === 'second', 'same-client same-ms write is not dropped');
+
+    // One malformed mutation must not 400 the whole batch (it would wedge the outbox forever).
+    const mixed = await api('POST', '/sync/push', { mutations: [
+      mut({ type: 'page', id: doc.id, spaceId: space.id, patch: { fullWidth: false }, ts: Date.now() + 2000 }),
+      { mid: 'bad-' + newId(), type: 'page', id: doc.id, spaceId: space.id, patch: {}, ts: null, clientId: 'x' },
+    ] }, A);
+    ok(mixed.status === 200 && mixed.body.results[0].ok && mixed.body.results[1].error === 'invalid', 'malformed mutation rejected individually');
+  }
 
   // Join flow with approval.
   let wsB = new WsClient(B);
@@ -216,6 +271,7 @@ async function main() {
   ok(up.status === 200 && up.body.sha256?.length === 64 && up.body.size === bytes.length, 'upload asset');
   const dl = await fetch(`${BASE}/assets/${assetId}`, { headers: { authorization: `Bearer ${B}` } });
   ok(dl.status === 200 && (await dl.text()) === 'hello asset ' + suffix && dl.headers.get('cache-control')?.includes('immutable'), 'member downloads asset');
+  ok(dl.headers.get('content-security-policy')?.includes('sandbox'), 'asset served with CSP sandbox');
   const etag = dl.headers.get('etag')!;
   ok((await fetch(`${BASE}/assets/${assetId}`, { headers: { authorization: `Bearer ${B}`, 'if-none-match': etag } })).status === 304, 'ETag 304');
 
@@ -290,6 +346,9 @@ async function main() {
   const carol = await api<AuthRes>('POST', '/auth/register', { username: `carol_${suffix}`, email: `carol_${suffix}@example.com`, name: 'Carol', password: 'correct horse battery' });
   const C = carol.body.accessToken;
   ok((await api('POST', '/workspaces/join', { inviteCode: wsRes.body.inviteCode }, C)).body.status === 'pending', 'carol joins by code → pending');
+  ok((await api('POST', '/workspaces/join', { inviteCode: wsRes.body.inviteCode, message: 'again' }, C)).body.status === 'pending', 'carol asks again');
+  const carolReqs = (await api('GET', '/notifications', undefined, A)).body.items.filter((n: any) => n.kind === 'workspace.joinRequest' && n.actor?.userId === carol.body.user.id);
+  ok(carolReqs.length === 1, `repeat join request does not duplicate admin notifications (${carolReqs.length})`);
   ok((await api('POST', `/workspaces/${wsId}/requests/${carol.body.user.id}/approve`, {}, A)).body.role === 'member', 'approve carol');
   ok((await api('GET', '/me/joinable-workspaces', undefined, C)).status === 404, 'domain auto-join endpoints are gone');
   const outsider = await api<AuthRes>('POST', '/auth/register', { username: `dave_${suffix}`, email: `dave_${suffix}@example.com`, name: 'Dave', password: 'correct horse battery' });
@@ -328,6 +387,10 @@ async function main() {
   ok((await api('GET', `/ai/sessions?spaceId=${openSp.id}`, undefined, B)).body.some((s: any) => s.id === sessId), 'GET /ai/sessions lists it');
   ok((await api('GET', '/ai/sessions', undefined, C)).body.some((s: any) => s.id === sessId), 'carol (member) also sees open-space session');
   ok(!(await api('GET', '/ai/sessions', undefined, outsider.body.accessToken)).body.some((s: any) => s.id === sessId), 'outsider does not see it');
+  // Page changes must be visible to page-scoped lookups immediately (claim_task relies on it).
+  await tool('presence_update', { session_id: sessId, status: 'Peeking', page_id: page.id });
+  ok((await api('GET', `/ai/sessions?pageId=${page.id}`, undefined, A)).body.some((s: any) => s.id === sessId), 'AI page switch persisted immediately');
+  await tool('presence_update', { session_id: sessId, status: 'Back', page_id: openPage.id });
 
   if (server.canRestart) {
     await server.restart();

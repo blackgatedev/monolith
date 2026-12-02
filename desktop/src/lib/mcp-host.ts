@@ -89,6 +89,10 @@ export function storeSource(client: { name: string; version: string } | null = n
         const creatingSpace = it.type === 'space' && it.id === it.spaceId && !sp;
         if (!sp && !creatingSpace) throw new Error('forbidden');
         if (sp?.storage === 'cloud' && roles[sp.id] === 'viewer') throw new Error('forbidden');
+        // The server only lets space admins edit the space record; an editor's local write would be
+        // shown as done, then rejected and finally dropped from the outbox (silent divergence).
+        if (sp?.storage === 'cloud' && it.type === 'space' && roles[sp.id] === 'editor') throw new Error('forbidden');
+        if (sp?.deleted) throw new Error('forbidden');
       }
       const before = new Map(items.map((i) => [i.id, s.records.get(i.id)]));
       const res = await mutateMany(items.map((i) => ({ type: i.type, id: i.id, spaceId: i.spaceId, patch: i.patch })), 'mcp');

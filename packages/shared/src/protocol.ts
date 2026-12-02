@@ -109,7 +109,7 @@ export interface Change {
   seq: number;
 }
 
-// POST /sync/push { mutations: Mutation[] } → { results: MutationResult[]; cursor: number }
+// POST /sync/push { mutations: Mutation[]; clientNow?: Millis /* client wall clock at send, for skew correction */ } → { results: MutationResult[]; cursor: number }
 // GET  /sync/pull?since=<seq>&limit=1000 → { changes: Change[]; cursor: number; more: boolean }
 //   Returns changes in every space the user is a member of + their `user:<id>` scope.
 //   On newly-joined spaces client should pull with since=0 for that space:
@@ -146,8 +146,10 @@ export type ServerWsMsg =
 // POST /mcp  Streamable HTTP transport. Auth: Bearer <personal access token>.
 // POST /me/tokens { name } → { id, token }  ;  GET /me/tokens ; DELETE /me/tokens/:id
 // The desktop app ALSO exposes a local MCP endpoint (127.0.0.1) for local spaces.
-// Tool names (both servers implement the same set):
-export const MCP_TOOLS = [
+// Both servers expose exactly TWO tools (MCP_TOOL_NAMES): `monolith_read` and `monolith_write`,
+// each taking `{ op, args? }`. MCP_OPS are the operations (legacy tool names, still accepted
+// directly by runMcpTool for back-compat). `monolith_read {op:"help"}` documents them.
+export const MCP_OPS = [
   // ── spaces & sharing ──
   'list_spaces', 'get_space', 'create_space', 'update_space', 'delete_space', 'join_space', 'leave_space',
   'list_members', 'set_member_role', 'remove_member', 'list_join_requests', 'approve_join_request',
@@ -184,7 +186,11 @@ export const MCP_TOOLS = [
   // ── templates ──
   'list_templates', 'create_from_template', 'save_as_template',
 ] as const;
-export type McpToolName = (typeof MCP_TOOLS)[number];
+export type McpOpName = (typeof MCP_OPS)[number];
+/** @deprecated use MCP_OPS (kept as an alias). */
+export const MCP_TOOLS = MCP_OPS;
+export const MCP_TOOL_NAMES = ['monolith_read', 'monolith_write'] as const;
+export type McpToolName = McpOpName | (typeof MCP_TOOL_NAMES)[number];
 
 export const DEFAULT_SERVER_PORT = 8787;
 

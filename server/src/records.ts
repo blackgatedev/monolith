@@ -105,8 +105,24 @@ function patchableFields(type: RecordType, patch: Record<string, unknown>): [str
   return out;
 }
 
+// Equal ts from the SAME writer: the later arrival is the later edit (MCP writes stamped in the same ms,
+// or two patches of one batch), so it must win instead of being silently dropped.
 const wins = (ts: number, clientId: string, cur: [number, string] | undefined) =>
-  !cur || ts > cur[0] || (ts === cur[0] && clientId > cur[1]);
+  !cur || ts > cur[0] || (ts === cur[0] && clientId >= cur[1]);
+
+/** Skews below this are treated as network jitter and ignored. */
+const SKEW_IGNORE_MS = 2_000;
+/**
+ * Translate client wall-clock `ts` values into server time using the client's clock at send time
+ * (`clientNow`). Without this, a slow client loses every field another device touched within its lag,
+ * and a fast one locks fields for up to MAX_FUTURE_MS. Offline edits keep their relative order.
+ */
+export function correctSkew<T extends { ts: number }>(mutations: T[], clientNow: unknown): T[] {
+  if (typeof clientNow !== 'number' || !Number.isFinite(clientNow)) return mutations;
+  const skew = Date.now() - clientNow;
+  if (Math.abs(skew) < SKEW_IGNORE_MS) return mutations;
+  return mutations.map((m) => (typeof m.ts === 'number' && Number.isFinite(m.ts) ? { ...m, ts: m.ts + skew } : m));
+}
 
 // ── Space creation (POST /spaces and push of a new cloud space record) ──────
 function uniqueInviteCode(): string {
