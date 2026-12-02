@@ -99,6 +99,9 @@ function accentFor(kind: NotificationKind): 'default' | 'ai' | 'success' | 'warn
   return 'default';
 }
 
+const POPUP_BURST = 3, POPUP_WINDOW_MS = 10_000;
+const popupTimes: number[] = [];
+
 async function deliver(n: AppNotification) {
   const p = notificationPrefs();
   if (p.kinds[n.kind] === false) return;
@@ -115,6 +118,12 @@ async function deliver(n: AppNotification) {
     return;
   }
   if (!p.desktop || inQuietHours(p.quietHours)) return;
+  // Burst guard: each popup is a native window op on the UI thread. A burst (WS replay after reconnect,
+  // an agent finishing many tasks) shows at most POPUP_BURST popups per window; the rest wait in the Inbox.
+  const t = Date.now();
+  while (popupTimes.length && t - popupTimes[0]! > POPUP_WINDOW_MS) popupTimes.shift();
+  if (popupTimes.length >= POPUP_BURST) return;
+  popupTimes.push(t);
   const avatarUrl = n.actor?.avatarAssetId ? bridge.assets.url(n.actor.avatarAssetId) : null;
   await bridge.notify.show({
     id: n.id, title: n.title, body: n.body, avatarUrl, agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null,

@@ -1,16 +1,22 @@
 // Demo sandbox for the onboarding tour.
 //
-// enterSandbox() snapshots every client store, flips the store's demo flag (mutateMany then applies in
-// memory only) and installs a firewall in front of the bridge, the network and the background services:
-//   - bridge.db.mutate / applyRemote  → applied to the in-memory store only
+// enterSandbox() snapshots every client store, flips the store's demo flag and installs a firewall in
+// front of the bridge, the network and the background services:
+//   - bridge.db.mutate                → demo writes (demo-* ids/spaces, settings) apply in memory only;
+//                                       REAL writes (seeding, user data) still persist and are kept on exit
+//   - bridge.db.applyRemote           → applied to the in-memory store only
+//   - bridge.db.query / get           → answered from memory (no full-table reads over IPC)
+//   - bridge.notify.show / focusState → suppressed / answered locally
 //   - bridge.outbox.*                 → empty / no-op (nothing is ever flushed)
 //   - bridge.kv.set / secrets         → in-memory overlay / no-op
 //   - bridge.notify.show              → suppressed (the tour shows in-app toasts only)
 //   - bridge.search.query, db.search  → answered from memory (so demo records are searchable)
 //   - sync engine + local MCP host    → stopped, restarted on exit
 //   - window.fetch                    → non-GET requests rejected; demo member lookups answered locally
-// exitSandbox() restores the snapshot exactly (records Map, route, history, ui, session, AI sessions,
-// notifications, devices, sync status, tree state) and removes every patch.
+// exitSandbox() restores the snapshot (records Map, route, history, ui, session, AI sessions,
+// notifications, devices, sync status, tree state, localStorage) and removes every patch. Records that
+// changed in the real DB during the tour (db://changes from native) are merged over the snapshot, so a
+// restore never discards a real write.
 import type { AnyRecord, ID, Mutation, PageRecord, SearchHit } from '@monolith/shared';
 import { fold, matchText, words } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
@@ -34,6 +40,11 @@ interface Snapshot {
 }
 
 let snap: Snapshot | null = null;
+/** Real (native) record changes seen while sandboxed; merged over the snapshot on exit. */
+const realChanges = new Map<ID, AnyRecord>();
+let realRestore = false;
+let unsubReal: (() => void) | null = null;
+let lsSnap: Map<string, string> | null = null;
 const patches: { obj: Obj; key: string; orig: unknown }[] = [];
 const kvOverlay = new Map<string, unknown>();
 let origFetch: typeof fetch | null = null;
@@ -106,12 +117,27 @@ function memorySearch(text: string, limit = 50): SearchHit[] {
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+/** Writes the tour itself causes: demo records, demo spaces/workspace, and the settings record
+ * (recent pages, active workspace, pins) that navigating the demo touches. Everything else is real. */
+function isDemoWrite(m: Mutation): boolean {
+  if (m.type === 'settings' || m.id.startsWith('demo-') || m.spaceId.startsWith('demo-')) return true;
+  const ws = (m.patch as { workspaceId?: unknown }).workspaceId ?? (getState().records.get(m.id) as { workspaceId?: unknown } | undefined)?.workspaceId;
+  return typeof ws === 'string' && ws.startsWith('demo-');
+}
+
 // ── Enter / exit ────────────────────────────────────────────────────────────
 export async function enterSandbox(): Promise<void> {
   if (snap) return;
   [syncMod, mcpMod, treeMod] = await Promise.all([
     import('@/lib/sync').catch(() => null), import('@/lib/mcp-host').catch(() => null), import('@/app/treeState').catch(() => null),
   ]);
+  // capture real DB changes (native events only: sandboxed writes never reach the bridge)
+  realChanges.clear(); realRestore = false;
+  unsubReal = bridge.db.onChange((e) => {
+    if (e.source === 'restore') { realRestore = true; return; }
+    for (const r of e.records) realChanges.set(r.id, r);
+  });
+  try { lsSnap = new Map(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k) ?? ''])); } catch { lsSnap = null; }
   const s = getState();
   const syncState = syncMod?.useSyncStore.getState() as Obj | undefined;
   snap = {
@@ -132,15 +158,30 @@ export async function enterSandbox(): Promise<void> {
 
   // bridge firewall
   const b = bridge as unknown as Record<string, Obj>;
-  patch(b.db, 'mutate', async (muts: Mutation[]) => {
-    hit('db.mutate');
+  const realMutate = (b.db!.mutate as (m: Mutation[], src?: string) => Promise<AnyRecord[]>).bind(b.db);
+  patch(b.db, 'mutate', async (muts: Mutation[], source?: string) => {
+    const demo = muts.filter(isDemoWrite);
+    const real = muts.filter((m) => !isDemoWrite(m));
     const out: AnyRecord[] = [];
-    for (const m of muts) out.push({ ...(getState().records.get(m.id) ?? {}), ...m.patch, id: m.id, type: m.type, spaceId: m.spaceId } as AnyRecord);
-    ingestMemory(out);
+    if (demo.length) {
+      hit('db.mutate');
+      for (const m of demo) out.push({ ...(getState().records.get(m.id) ?? {}), ...m.patch, id: m.id, type: m.type, spaceId: m.spaceId } as AnyRecord);
+      ingestMemory(out);
+    }
+    if (real.length) {
+      const saved = await realMutate(real, source);
+      for (const r of saved) realChanges.set(r.id, r);
+      out.push(...saved);
+    }
     return out;
   });
   patch(b.db, 'applyRemote', async (recs: AnyRecord[]) => { hit('db.applyRemote'); ingestMemory(recs); });
   patch(b.db, 'get', async (id: ID) => getState().records.get(id) ?? null);
+  patch(b.db, 'query', async (dq: { type?: string; spaceId?: string; ids?: ID[]; includeDeleted?: boolean }) => {
+    const ids = dq.ids ? new Set(dq.ids) : null;
+    return [...getState().records.values()].filter((r) => (dq.includeDeleted || !r.deleted) && (!dq.type || r.type === dq.type)
+      && (!dq.spaceId || r.spaceId === dq.spaceId) && (!ids || ids.has(r.id)));
+  });
   patch(b.db, 'search', async (text: string, limit?: number) => memorySearch(text, limit ?? 20).map((h) => ({
     id: h.id, title: h.title, snippet: h.matches[0]?.text ?? h.title, spaceId: h.spaceId,
   })));
@@ -157,6 +198,9 @@ export async function enterSandbox(): Promise<void> {
   patch(b.secrets, 'delete', async () => { hit('secrets.delete'); });
   patch(b.notify, 'show', async () => { hit('notify.show'); return { shown: false, reason: 'disabled' }; });
   patch(b.notify, 'dismissAll', async () => {});
+  patch(b.notify, 'focusState', async () => ({ focusAssist: 'unknown', fullscreen: false, presentation: false, appFocused: document.hasFocus() }));
+  patch(b.assets, 'putBytes', async () => { hit('assets.putBytes'); });
+  for (const k of ['install', 'uninstall']) patch(b.aiTools, k, async () => { hit(`aiTools.${k}`); throw new Error('Not available during the tour'); });
   for (const k of ['create', 'restore', 'importFile', 'delete']) patch(b.backup, k, async () => { hit(`backup.${k}`); throw new Error('Not available during the tour'); });
   patch(b.assets, 'put', async () => { hit('assets.put'); throw new Error('Not available during the tour'); });
   patch(b.mcp, 'setEnabled', async () => { hit('mcp.setEnabled'); throw new Error('Not available during the tour'); });
@@ -203,7 +247,10 @@ export async function exitSandbox(): Promise<void> {
   if (since < 700) await new Promise((r) => setTimeout(r, 700 - since));
   unsubNav?.(); unsubNav = null;
 
-  useStore.setState({ ...s.store, version: Math.max(getState().version, s.store.version) + 1 });
+  // merge real DB changes made during the tour over the snapshot, so the restore never discards them
+  let records = s.store.records;
+  if (realChanges.size) { records = new Map(records); for (const r of realChanges.values()) records.set(r.id, r); }
+  useStore.setState({ ...s.store, records, version: Math.max(getState().version, s.store.version) + 1 });
   useAiStore.setState(s.ai, true);
   useNotifications.setState(s.notifications, true);
   useDevices.setState(s.devices, true);
@@ -215,10 +262,21 @@ export async function exitSandbox(): Promise<void> {
   }
   if (origFetch) { window.fetch = origFetch; origFetch = null; }
   kvOverlay.clear();
+  unsubReal?.(); unsubReal = null;
+  realChanges.clear();
+  // localStorage keys the tour touched (tree expansion, recent icons…) back to their pre-tour values
+  if (lsSnap) {
+    try {
+      for (const k of Object.keys(localStorage)) if (!lsSnap.has(k) && k !== 'monolithTraceIpc') localStorage.removeItem(k);
+      for (const [k, v] of lsSnap) if (localStorage.getItem(k) !== v) localStorage.setItem(k, v);
+    } catch { /* storage unavailable */ }
+    lsSnap = null;
+  }
   setDemoMode(false);
   delete document.documentElement.dataset.demo;
   snap = null;
 
+  if (realRestore) { realRestore = false; try { const { reloadAll } = await import('@/store'); await reloadAll(); } catch (e) { console.error(e); } }
   try { mcpMod?.startMcpHost(); } catch (e) { console.error(e); }
   if (s.syncWasRunning && getState().session?.mode === 'cloud') { try { syncMod?.startSync(); } catch (e) { console.error(e); } }
 }

@@ -19,8 +19,8 @@ const devHarness = import.meta.env.DEV
 const harness = q.has('notify') ? 'notify' : devHarness;
 
 if (!harness) {
-  import('./app/App')
-    .then(({ App }) => createRoot(document.getElementById('root')!).render(<App />))
+  Promise.all([import('./app/App'), import('./app/ErrorBoundary')])
+    .then(([{ App }, { ErrorBoundary }]) => createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>))
     .catch((e) => showError('app', e));
 }
 

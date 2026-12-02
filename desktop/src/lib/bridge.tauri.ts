@@ -61,7 +61,40 @@ export function mcpRegisterTools(defs: McpToolDef[]): Promise<void> {
   return invoke('mcp_register_tools', { defs });
 }
 
+/**
+ * Opt-in IPC trace: `localStorage.monolithTraceIpc = '1'` then reload. Every invoke (bridge commands,
+ * plugin calls, event listen/unlisten) is counted and logged once per second by command, because each
+ * one is handled on the native UI thread. `__mn.ipcTrace()` returns the running totals.
+ */
+function installIpcTrace() {
+  let on = false;
+  try { on = !!localStorage.getItem('monolithTraceIpc'); } catch { /* storage unavailable */ }
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: { invoke: (cmd: string, ...rest: unknown[]) => unknown } }).__TAURI_INTERNALS__;
+  if (!on || !internals || (internals.invoke as { __traced?: boolean }).__traced) return;
+  const orig = internals.invoke.bind(internals);
+  const sec: Record<string, number> = {};
+  const total: Record<string, number> = {};
+  const traced = (cmd: string, ...rest: unknown[]) => {
+    sec[cmd] = (sec[cmd] ?? 0) + 1;
+    total[cmd] = (total[cmd] ?? 0) + 1;
+    return orig(cmd, ...rest);
+  };
+  (traced as { __traced?: boolean }).__traced = true;
+  internals.invoke = traced;
+  setInterval(() => {
+    const keys = Object.keys(sec);
+    if (!keys.length) return;
+    const n = keys.reduce((a, k) => a + sec[k]!, 0);
+    console.info(`[ipc] ${n}/s`, Object.fromEntries(keys.sort((a, b) => sec[b]! - sec[a]!).map((k) => [k, sec[k]])));
+    for (const k of keys) delete sec[k];
+  }, 1000);
+  const w = window as unknown as { __mn?: Record<string, unknown> };
+  w.__mn ??= {};
+  w.__mn.ipcTrace = () => ({ ...total });
+}
+
 export function createTauriBridge(): MonolithBridge {
+  installIpcTrace();
   const changes = fanout<DbChangeEvent>('db://changes');
   const mcpCalls = fanout<McpCallEvent>('mcp://call');
   const power = fanout<PowerEvent>('power://event');

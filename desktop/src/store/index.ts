@@ -122,7 +122,8 @@ async function ensureSettings() {
 // ── Mutations ───────────────────────────────────────────────────────────────
 export interface PatchInput { type: AnyRecord["type"]; id: ID; spaceId: string; patch: object }
 
-/** Demo sandbox (onboarding tour, `@/onboarding`): while on, writes apply in memory only. */
+/** Demo sandbox (onboarding tour, `@/onboarding`). While on, `bridge.db.mutate` is the sandbox firewall:
+ * demo writes stay in memory, real writes (user data, seeding, sync) still persist and survive the restore. */
 let demoMode = false;
 export const isDemoMode = () => demoMode;
 export function setDemoMode(on: boolean) { demoMode = on; }
@@ -142,7 +143,6 @@ export async function mutateMany(items: PatchInput[], source: 'local' | 'mcp' = 
     optimistic.push({ ...(prev ?? {}), ...m.patch, id: m.id, type: m.type, spaceId: m.spaceId } as AnyRecord);
   }
   ingest(optimistic);
-  if (demoMode) return optimistic; // onboarding tour sandbox: memory only, never the DB/outbox
   return bridge.db.mutate(muts, source);
 }
 

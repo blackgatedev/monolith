@@ -568,8 +568,19 @@ function installInput() {
     if (!e.isTrusted) return;
     if ((e.target as HTMLElement | null)?.closest?.('.tour-ui')) return;
     e.preventDefault(); e.stopImmediatePropagation();
+    windowChrome(e);
   };
   for (const t of ['pointerdown', 'mousedown', 'click', 'dblclick', 'wheel', 'contextmenu']) window.addEventListener(t, blockHandler, { capture: true, passive: false });
+}
+/** The input shield covers the custom titlebar (decorations: false), so keep the window movable,
+ * minimizable and closable during the tour: the top strip drags, its right end maps to the window buttons. */
+function windowChrome(e: Event) {
+  if (bridge.kind !== 'tauri' || !(e instanceof MouseEvent) || e.button !== 0 || e.clientY > 40) return;
+  const btn = Math.floor((innerWidth - e.clientX) / 46); // 0 close · 1 maximize · 2 minimize (46 px .winbtn)
+  if (btn <= 2) {
+    if (e.type === 'click') void (btn === 0 ? bridge.win.close() : btn === 1 ? bridge.win.toggleMaximize() : bridge.win.minimize());
+  } else if (e.type === 'mousedown' && e.detail === 1) void bridge.win.startDrag();
+  else if (e.type === 'dblclick') void bridge.win.toggleMaximize();
 }
 function removeInput() {
   if (keyHandler) { window.removeEventListener('keydown', keyHandler, true); window.removeEventListener('keyup', keyHandler, true); keyHandler = null; }
