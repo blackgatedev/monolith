@@ -10,7 +10,7 @@ import {
   raise, reduced, setTour, spot, TourAbort, type, until, useTour, wait,
 } from './engine';
 import { DEMO, PEOPLE, allDemoRecords, firstName, me, pageRecords, spaceRecords, workspaceHome, workspaceRecord } from './demoData';
-import { dropMemory, enterSandbox, exitSandbox, ingestMemory, inSandbox, setCreateWorkspaceHook, setDemoMembers } from './sandbox';
+import { dropMemory, enterSandbox, exitSandbox, ingestMemory, inSandbox, setCreateWorkspaceHook, setDemoMembers, showTourDesktopNotice } from './sandbox';
 
 export const TOUR_SEEN_KEY = 'onboarding.tourSeen';
 
@@ -96,6 +96,8 @@ async function notifyFinished(minutes: number) {
   pushNotification(n, { deliver: false });
   const { toast } = await import('@/ui/Toast');
   toastIds.push(toast.notice({ title: n.title, body: n.body, actorName: me().name, avatarAssetId: null, agentLabel: 'Claude Code', accent: 'ai' }));
+  // A real Monolith desktop popup (bottom-right of the screen, over other apps). Desktop app only.
+  return showTourDesktopNotice({ title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: true, durationMs: 12000 });
 }
 
 /** Navigate by clicking the sidebar row when it is there; otherwise navigate directly (beat degrades, never breaks). */
@@ -355,7 +357,7 @@ const scenes: Scene[] = [
       caption('5 · Notifications', 'When an agent finishes, you hear about it, even with Monolith in the background.');
       await wait(1000);
       await beat('toast', async () => {
-        await notifyFinished(14);
+        const desktop = notifyFinished(14);
         const t = await find('.mono-toaster .mono-toast-shell', 2000);
         await wait(900);
         if (!t) return;
@@ -363,6 +365,10 @@ const scenes: Scene[] = [
         await feature(t, `${firstName()}’s Claude Code finished`, { sub: 'Task, outcome and how long it took', side: 'top', hold: 3400, pad: 6 });
         await feature('.mono-toaster .mono-toast-drain', 'Stays 30 s, then waits in your Inbox', { side: 'top', hold: 3000, pad: 4 });
         spot(null);
+        if (await desktop) {
+          caption('5 · Notifications', 'And on your desktop: this popup also appears over other apps, bottom-right of your screen.');
+          await wait(4200);
+        }
       }, 14000);
       caption('5 · Your AI team', 'Who is working, on what, and what they finished.');
       await beat('team', async () => {

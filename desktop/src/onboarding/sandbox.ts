@@ -58,6 +58,18 @@ export const firewallHits: Record<string, number> = {};
 
 export const inSandbox = () => snap !== null;
 
+/** The real desktop-popup function, kept so the tour can show ONE genuine Monolith popup for its own demo
+ *  notice. Everything else stays blocked. The notice carries no target (demo pages vanish after the tour). */
+let realNotifyShow: ((n: import('@monolith/shared').DesktopNotice, o: { respectFocus: boolean }) => Promise<{ shown: boolean; reason?: string }>) | null = null;
+export async function showTourDesktopNotice(n: Omit<import('@monolith/shared').DesktopNotice, 'id' | 'target'>): Promise<boolean> {
+  if (!realNotifyShow || bridge.kind !== 'tauri') return false;
+  try {
+    // respectFocus:false — the user is watching the app, so show the real popup even though Monolith is focused.
+    const r = await realNotifyShow({ ...n, id: `tour-demo-${Date.now()}`, target: null }, { respectFocus: false });
+    return r.shown;
+  } catch { return false; }
+}
+
 /** Demo people, answered for `/spaces/demo-…/members` lookups (cloud sessions). */
 let demoMembers: { userId: ID; name: string; username: string }[] = [];
 /** The tour maps the real Create-workspace modal's record onto its demo workspace. */
@@ -196,6 +208,7 @@ export async function enterSandbox(): Promise<void> {
   patch(b.kv, 'set', async (k: string, v: unknown) => { hit('kv.set'); kvOverlay.set(k, v); });
   patch(b.secrets, 'set', async () => { hit('secrets.set'); });
   patch(b.secrets, 'delete', async () => { hit('secrets.delete'); });
+  realNotifyShow = (b.notify!.show as typeof realNotifyShow)?.bind(b.notify) ?? null;
   patch(b.notify, 'show', async () => { hit('notify.show'); return { shown: false, reason: 'disabled' }; });
   patch(b.notify, 'dismissAll', async () => {});
   patch(b.notify, 'focusState', async () => ({ focusAssist: 'unknown', fullscreen: false, presentation: false, appFocused: document.hasFocus() }));
