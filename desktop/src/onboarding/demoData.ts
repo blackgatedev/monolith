@@ -23,7 +23,12 @@ const p = (...c: (string | N)[]): N => ({ type: 'paragraph', ...(c.length ? { co
 const h = (level: number, text: string): N => ({ type: 'heading', attrs: { level }, content: [t(text)] });
 const ul = (...items: string[]): N => ({ type: 'bulletList', content: items.map((i) => ({ type: 'listItem', content: [p(i)] })) });
 const tasks = (...items: [string, boolean][]): N => ({ type: 'taskList', content: items.map(([x, c]) => ({ type: 'taskItem', attrs: { checked: c }, content: [p(x)] })) });
-const callout = (variant: string, ...c: N[]): N => ({ type: 'callout', attrs: { variant }, content: c });
+const ICONS: Record<string, string> = { default: '💡', note: 'ℹ️', tip: '✅', important: '📌', warning: '⚠️', caution: '🛑' };
+const callout = (variant: 'default' | 'note' | 'tip' | 'important' | 'warning' | 'caution', ...c: N[]): N => ({ type: 'callout', attrs: { variant, icon: ICONS[variant] }, content: c });
+const toggle = (summary: string, ...body: N[]): N => ({ type: 'toggle', attrs: { open: true }, content: [{ type: 'toggleSummary', content: [t(summary)] }, { type: 'toggleBody', content: body }] });
+const math = (latex: string): N => ({ type: 'blockMath', attrs: { latex } });
+const imath = (latex: string): N => ({ type: 'inlineMath', attrs: { latex } });
+const quote = (...c: N[]): N => ({ type: 'blockquote', content: c });
 const code = (language: string, text: string): N => ({ type: 'codeBlock', attrs: { language }, content: [t(text)] });
 const cell = (text: string, header = false): N => ({ type: header ? 'tableHeader' : 'tableCell', content: [p(text)] });
 const table = (rows: string[][]): N => ({ type: 'table', content: rows.map((r, i) => ({ type: 'tableRow', content: r.map((x) => cell(x, i === 0)) })) });
@@ -116,23 +121,26 @@ export function pageRecords(): PageRecord[] {
   out.push(withId(bugs.database, DEMO.bugs, { title: 'Bug tracker' }));
   bugs.rows.forEach((r, i) => out.push({ ...r, id: `demo-bug-${i}`, parentId: DEMO.bugs }));
 
-  // ── Rich spec page ──
+  // ── Rich spec page (only node types the editor registers: callout, toggle, blockMath, table, codeBlock, taskList…) ──
   out.push(newPage({
-    id: DEMO.spec, spaceId: DEMO.eng, userId: uid, title: 'Sync engine spec', sortKey: keys[2], icon: { type: 'lucide', name: 'Waypoints' },
+    id: DEMO.spec, spaceId: DEMO.eng, userId: uid, title: 'Sync engine spec', sortKey: keys[2], icon: { type: 'emoji', value: '🛰️' },
     banner: { type: 'preset', name: 'nebula' }, updatedAt: now - 3 * HOUR, createdAt: now - 20 * DAY,
     content: doc(
-      p('The desktop app writes ', t('locally first', 'bold'), '. A small JS engine pushes the outbox and pulls with a cursor; conflicts resolve per field, last writer wins.'),
-      callout('info', p(t('Owner: ', 'bold'), 'Maya Chen · ', t('Reviewers: ', 'bold'), 'Leo Park, Inès Moreau · Target: 0.4')),
+      callout('note', p(t('Owner ', 'bold'), 'Maya Chen  ·  ', t('Reviewers ', 'bold'), 'Leo Park, Inès Moreau  ·  ', t('Target ', 'bold'), 'v0.4')),
+      p('The desktop app writes ', t('locally first', 'bold'), '. A small engine pushes the outbox and pulls with a cursor; conflicts resolve ', t('per field', 'italic'), ', last writer wins.'),
       h(2, 'Goals'),
       ul('Never lose a keystroke, online or off', 'Sync a 10k-page space in under 3 seconds', 'Explain every conflict in plain words'),
       h(2, 'Protocol'),
-      table([['Step', 'Transport', 'Budget'], ['Pull since cursor', 'REST', '200 ms'], ['Apply + rebase outbox', 'Local', '16 ms'], ['Push batch (≤200)', 'REST', '300 ms'], ['Realtime changes', 'WebSocket', 'live']]),
-      callout('warning', p('Expired refresh tokens must ', t('back off', 'bold'), ', never loop. See “Login loops on expired token” on the sprint board.')),
-      code('ts', 'async function cycle() {\n  const changes = await pull(cursor);\n  await bridge.db.applyRemote(changes);\n  await flush(await outbox.peek(200));\n}'),
+      table([['Step', 'Transport', 'Budget'], ['Pull since cursor', 'REST', '200 ms'], ['Apply + rebase outbox', 'Local', '16 ms'], ['Push batch (≤ 200)', 'REST', '300 ms'], ['Realtime changes', 'WebSocket', 'live']]),
+      callout('warning', p('Expired refresh tokens must ', t('back off', 'bold'), ', never loop. Tracked on the sprint board as “Login loops on expired token”.')),
+      code('ts', 'async function cycle(cursor: number) {\n  const changes = await pull(cursor);\n  await bridge.db.applyRemote(changes);\n  await flush(await outbox.peek(200));\n}'),
+      h(2, 'Backoff'),
+      p('Retries wait ', imath(String.raw`t_n = \min(2^n \cdot 250\,\text{ms},\ 60\,\text{s})`), ' with jitter, so a fleet of clients never stampedes the server:'),
+      math(String.raw`t_n = \min\left(2^{n} \cdot 250\,\mathrm{ms},\; 60\,\mathrm{s}\right) \cdot (1 + \varepsilon),\quad \varepsilon \sim U(0, 0.2)`),
       h(2, 'Rollout'),
-      tasks(['Field-level LWW on the server', true], ['Outbox rebase on applyRemote', true], ['Conflict explanations in the UI', false], ['Load test with 10k pages', false]),
-      h(2, 'Open questions'),
-      p('Should presence ride the sync socket or its own channel? Leo prefers one socket; Inès wants isolation for the AI presence stream.'),
+      tasks(['Field-level LWW on the server', true], ['Outbox rebase on applyRemote', true], ['Presence over the sync socket', true], ['Conflict explanations in the UI', false], ['Load test with 10k pages', false]),
+      toggle('Open questions', p('Should presence ride the sync socket or its own channel? Leo prefers one socket; Inès wants isolation for the AI presence stream.')),
+      quote(p('Local-first means the network is an optimization, not a dependency.')),
     ),
   }));
 

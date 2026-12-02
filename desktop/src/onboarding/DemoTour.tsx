@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, ChevronLeft, ChevronRight, LayoutTemplate, Pause, Play, Building2, Compass } from 'lucide-react';
 import { setUi } from '@/store';
-import { registerCursor, sceneProgress, useTour } from './engine';
+import { registerCursor, sceneProgress, useTour, type Note, type Rect, type Side } from './engine';
 import { endDemoTour, goToScene, togglePause } from './tour';
 import './tour.css';
 
@@ -25,6 +25,7 @@ function Overlay() {
     <div className={`tour-root ${closing ? 'closing' : ''}`} aria-live="polite">
       <div className="tour-catch" />
       <Spotlight />
+      <Notes />
       <Welcome />
       <Cursor />
       <Keycap />
@@ -86,17 +87,67 @@ function Cursor() {
   );
 }
 
-// ── Spotlight (soft vignette around the target) ─────────────────────────────
+// ── Spotlight: a rounded cutout whose huge box-shadow dims everything else. Moves with FLIP
+// (translate + scale), so it animates on the compositor with no per-frame repaint.
 function Spotlight() {
   const spot = useTour((s) => s.spot);
-  const last = useRef(spot);
-  if (spot) last.current = spot;
-  const r = last.current;
-  const style = r ? {
-    transform: `translate3d(${r.x + r.w / 2 - innerWidth}px, ${r.y + r.h / 2 - innerHeight}px, 0)`,
-    '--rx': `${Math.max(60, r.w * 0.78)}px`, '--ry': `${Math.max(44, r.h * 0.95)}px`,
-  } as React.CSSProperties : undefined;
-  return <div className={`tour-spot ${spot ? 'on' : ''}`} style={style} />;
+  const ref = useRef<HTMLDivElement>(null);
+  const prev = useRef<Rect | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (!spot) { el.classList.remove('on'); return; }
+    const p = prev.current;
+    const wasOn = el.classList.contains('on');
+    el.style.transition = 'none';
+    el.style.width = `${spot.w}px`;
+    el.style.height = `${spot.h}px`;
+    if (p && wasOn) el.style.transform = `translate3d(${p.x}px, ${p.y}px, 0) scale(${p.w / spot.w}, ${p.h / spot.h})`;
+    else el.style.transform = `translate3d(${spot.x}px, ${spot.y}px, 0)`;
+    void el.offsetWidth;
+    el.style.transition = '';
+    el.style.transform = `translate3d(${spot.x}px, ${spot.y}px, 0)`;
+    if (!wasOn) el.classList.add('on');
+    prev.current = spot;
+  }, [spot]);
+  return <div ref={ref} className="tour-spot" />;
+}
+
+// ── Callout annotations: glass label + thin leader line to the feature ──────
+function Notes() {
+  const notes = useTour((s) => s.notes);
+  return <AnimatePresence>{notes.map((n) => <NoteView key={n.id} n={n} />)}</AnimatePresence>;
+}
+
+function NoteView({ n }: { n: Note }) {
+  const W = innerWidth, H = innerHeight, GAP = 44, r = n.rect;
+  let side: Side = n.side;
+  if (side === 'top' && r.y < 120) side = 'bottom';
+  else if (side === 'bottom' && r.y + r.h > H - 150) side = 'top';
+  else if (side === 'right' && r.x + r.w > W - 330) side = 'left';
+  else if (side === 'left' && r.x < 330) side = 'right';
+  const vertical = side === 'top' || side === 'bottom';
+  const ax = side === 'left' ? r.x : side === 'right' ? r.x + r.w : r.x + r.w / 2;
+  const ay = side === 'top' ? r.y : side === 'bottom' ? r.y + r.h : r.y + r.h / 2;
+  const line: React.CSSProperties = vertical
+    ? { left: ax - 0.5, top: side === 'top' ? ay - GAP : ay, width: 1, height: GAP, transformOrigin: side === 'top' ? '50% 100%' : '50% 0' }
+    : { left: side === 'left' ? ax - GAP : ax, top: ay - 0.5, width: GAP, height: 1, transformOrigin: side === 'left' ? '100% 50%' : '0 50%' };
+  const chipX = vertical ? Math.min(W - 170, Math.max(170, ax)) : side === 'left' ? ax - GAP : ax + GAP;
+  const chipY = vertical ? (side === 'top' ? ay - GAP : ay + GAP) : Math.min(H - 60, Math.max(60, ay));
+  const base = side === 'top' ? 'translate(-50%, -100%)' : side === 'bottom' ? 'translate(-50%, 0)' : side === 'left' ? 'translate(-100%, -50%)' : 'translate(0, -50%)';
+  const nudge = side === 'top' ? 'translateY(-6px)' : side === 'bottom' ? 'translateY(6px)' : side === 'left' ? 'translateX(-6px)' : 'translateX(6px)';
+  return (
+    <>
+      <motion.span className="tour-note-dot" style={{ left: ax - 3, top: ay - 3 }} initial={{ opacity: 0, transform: 'scale(0.4)' }} animate={{ opacity: 1, transform: 'scale(1)' }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={{ duration: 0.3, ease: EASE }} />
+      <motion.span className="tour-note-line" style={line} initial={{ opacity: 0, transform: vertical ? 'scaleY(0)' : 'scaleX(0)' }} animate={{ opacity: 1, transform: vertical ? 'scaleY(1)' : 'scaleX(1)' }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={{ duration: 0.36, ease: EASE, delay: 0.05 }} />
+      <motion.div className="tour-note" style={{ left: chipX, top: chipY }}
+        initial={{ opacity: 0, filter: 'blur(6px)', transform: `${base} ${nudge}` }} animate={{ opacity: 1, filter: 'blur(0px)', transform: `${base} translate(0px, 0px)` }}
+        exit={{ opacity: 0, filter: 'blur(4px)', transition: { duration: 0.18 } }} transition={{ duration: 0.42, ease: EASE, delay: 0.22 }}>
+        <div className="tour-note-label">{n.label}</div>
+        {n.sub && <div className="tour-note-sub">{n.sub}</div>}
+      </motion.div>
+    </>
+  );
 }
 
 // ── Caption chip ────────────────────────────────────────────────────────────

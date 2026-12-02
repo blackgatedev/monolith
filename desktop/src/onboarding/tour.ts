@@ -6,8 +6,8 @@ import { endAiSession, setAiLastActive, upsertAiSessions, useAiStore } from '@/s
 import { pushNotification } from '@/store/notifications';
 import { setActivities, setCurrentDeviceId, useDevices } from '@/store/devices';
 import {
-  bumpToken, byText, camera, caption, clickOn, currentToken, cursor, escape, find, keycap, markSceneStart, q, raise, reduced, setTour, spot,
-  TourAbort, type, until, useTour, wait,
+  beat, bumpToken, byText, camera, caption, clearNotes, clickOn, currentToken, cursor, escape, exactText, feature, find, hover, keycap, markSceneStart, note, q,
+  raise, reduced, setTour, spot, TourAbort, type, until, useTour, wait,
 } from './engine';
 import { DEMO, PEOPLE, allDemoRecords, firstName, me, pageRecords, spaceRecords, workspaceHome, workspaceRecord } from './demoData';
 import { dropMemory, enterSandbox, exitSandbox, ingestMemory, inSandbox, setCreateWorkspaceHook, setDemoMembers } from './sandbox';
@@ -111,62 +111,76 @@ async function smoothScroll(top: number) {
 }
 
 // ── Scenes ──────────────────────────────────────────────────────────────────
+// Pacing rule: one change at a time, then hold 2.5–4 s on it with a callout.
 interface Scene { id: string; est: number; prepare?: () => Promise<void> | void; run: () => Promise<void> }
+const card = (id: ID) => `[data-card="${id}"]`;
+const HOLD = 3200;
+
+/** Wait until the page editor has rendered real content (the editor loads lazily). */
+async function editorReady(min = 4, timeout = 7000) {
+  return until(() => { const pm = document.querySelector('.route:last-child .ProseMirror'); return pm && pm.childElementCount >= min ? pm : null; }, timeout);
+}
 
 const scenes: Scene[] = [
   {
-    id: 'welcome', est: 4600,
+    id: 'welcome', est: 5200,
     prepare: () => { removeWorkspace(); clearDemoAi(); navigate({ name: 'home' }); },
     async run() {
       cursor.hide();
       setTour({ welcome: `Welcome to Monolith, ${firstName()}.` });
-      await wait(2900);
+      await wait(3300);
       setTour({ welcome: null });
-      await wait(950);
+      await wait(1000);
       cursor.show(innerWidth * 0.5, innerHeight * 0.62);
     },
   },
   {
-    id: 'create', est: 15500,
+    id: 'create', est: 26000,
     prepare: () => { removeWorkspace(); clearDemoAi(); if (getState().route.name !== 'home') navigate({ name: 'home' }); },
     async run() {
-      caption('Create a workspace', 'A shared home for a team, with its own spaces, people and home screen.');
-      await wait(500);
-      const sw = await clickOn(['[data-tour="ws-switch"]', '.ws-switch']);
-      if (sw) {
-        await wait(420);
+      caption('1 · Create a workspace', 'A shared home for a team, with its own spaces, people and home screen.');
+      await wait(1400);
+      await beat('open switcher', async () => {
+        const sw = await clickOn(['[data-tour="ws-switch"]', '.ws-switch']);
+        if (!sw) { setUi({ createWorkspaceOpen: true }); return; }
+        await wait(700);
         const btn = await cursor.moveTo(byText('.ws-action', 'Create workspace'));
-        await wait(120);
+        await wait(300);
         if (btn && !(btn as HTMLButtonElement).disabled) await cursor.click(btn);
         else { await cursor.click(null); escape(); setUi({ createWorkspaceOpen: true }); }
-      } else setUi({ createWorkspaceOpen: true });
-
+      });
       let created = false;
-      if (await find('#ws-name', 2200)) {
-        await wait(350);
-        await clickOn('#ws-name');
-        await type('#ws-name', 'Blackgate', { cps: 9 });
-        await wait(350);
-        caption('Create a workspace', 'Give it a logo and a banner. Change them any time.');
-        if (await clickOn('.cs-icon')) {
-          await wait(420);
+      if (await find('#ws-name', 2500)) {
+        await beat('name', async () => {
+          await wait(700);
+          await clickOn('#ws-name');
+          await type('#ws-name', 'Blackgate', { cps: 7 });
+          await wait(900);
+        });
+        caption('1 · Create a workspace', 'Give it a logo and a banner. You can change both any time.');
+        await beat('logo', async () => {
+          if (!(await clickOn('.cs-icon'))) return;
+          await wait(650);
           const tab = q(byText('.mono-picker-tab', /^\s*Icons?\s*$/));
-          if (tab && !tab.classList.contains('active')) { await clickOn(tab); await wait(250); }
-          if (await type('.mono-popover-picker .mono-picker-search input', 'hexagon', { cps: 14 })) await wait(380);
+          if (tab && !tab.classList.contains('active')) { await clickOn(tab); await wait(350); }
+          if (await type('.mono-popover-picker .mono-picker-search input', 'hexagon', { cps: 10 })) await wait(600);
           await clickOn(['.mono-picker-cell[title="Hexagon"]', '.mono-picker-cell:not(.emoji)', '.mono-picker-cell']);
-          await wait(380);
+          await wait(500);
           if (q('.mono-popover-picker')) escape();
-        }
-        if (await clickOn('.cs-banner-btn')) {
-          await wait(450);
+        });
+        await beat('banner', async () => {
+          if (!(await clickOn('.cs-banner-btn'))) return;
+          await wait(800);
           await clickOn(() => document.querySelectorAll('.mono-banner-tile')[3] ?? document.querySelector('.mono-banner-tile'));
-          await wait(450);
+          await wait(700);
           if (q('.mono-popover-picker')) escape();
-        }
-        await wait(250);
-        setCreateWorkspaceHook((r) => workspaceRecord((r as WorkspaceRecord).icon, (r as WorkspaceRecord).banner, 'Blackgate'));
-        const submit = await clickOn(['.create-space button[type="submit"]', byText('.mono-modal button', 'Create workspace')]);
-        if (submit) created = !!(await until(() => selectActiveWorkspaceId(getState()) === DEMO.ws, 2500));
+          await wait(900);
+        });
+        await beat('submit', async () => {
+          setCreateWorkspaceHook((r) => workspaceRecord((r as WorkspaceRecord).icon, (r as WorkspaceRecord).banner, 'Blackgate'));
+          const submit = await clickOn(['.create-space button[type="submit"]', byText('.mono-modal button', 'Create workspace')]);
+          if (submit) created = !!(await until(() => selectActiveWorkspaceId(getState()) === DEMO.ws, 2500));
+        });
         setCreateWorkspaceHook(null);
       }
       if (!created) {
@@ -174,199 +188,257 @@ const scenes: Scene[] = [
         ingestMemory([workspaceRecord({ type: 'lucide', name: 'Hexagon' }, { type: 'preset', name: 'nebula' })]);
         switchWorkspace(DEMO.ws);
       }
-      // the workspace "fills in": spaces stagger into the sidebar
       const ws = rec<WorkspaceRecord>(DEMO.ws)!;
       if (!ws.defaultHome) patchMemory(DEMO.ws, { defaultHome: workspaceHome(ws.banner) });
-      await wait(650);
+      await wait(900);
       document.documentElement.classList.add('tour-stagger');
       await expandTree([DEMO.eng, DEMO.design]);
       const pages = pageRecords();
-      for (const sp of spaceRecords()) {
-        ingestMemory([sp, ...pages.filter((p) => p.spaceId === sp.id)]);
-        await wait(170);
-      }
+      for (const sp of spaceRecords()) { ingestMemory([sp, ...pages.filter((p) => p.spaceId === sp.id)]); await wait(260); }
       await ensureWorkspace();
-      caption('Blackgate is ready', 'Engineering, Design and Golf, each with its own pages and people.');
-      spot('.sidebar .sb-scroll', 6);
-      await wait(2100);
+      caption('1 · Create a workspace', 'Blackgate is ready: Engineering, Design and Golf, each with its own pages and people.');
+      await beat('spaces', () => feature(() => document.querySelector('.sidebar .space-row')?.closest('.sb-section'), 'Spaces in this workspace', { side: 'right', hold: HOLD, pad: 4 }));
       spot(null);
       document.documentElement.classList.remove('tour-stagger');
     },
   },
   {
-    id: 'lived-in', est: 19000,
+    id: 'workspace', est: 26000,
     prepare: async () => { await ensureWorkspace(); clearDemoAi(); setStatus(DEMO.rowPalette, 's-doing'); setStatus(DEMO.rowBannerArt, 's-planned'); if (getState().route.name !== 'home') navigate({ name: 'home' }); },
     async run() {
-      caption('A lived-in workspace', 'Your banner, your widgets, and everything the team touched today.');
-      await wait(500);
-      await camera.focus('.hero', 1.06, { anchor: { x: 0.3, y: 0.65 } });
-      await cursor.moveTo(['.hero-title', '.hero'], { anchor: { x: 0.2, y: 0.5 } });
-      await wait(400);
-      await camera.focus('.home-body', 1.05, { anchor: { x: 0.5, y: 0.25 } });
-      await cursor.moveTo('.home-body', { anchor: { x: 0.72, y: 0.3 } });
-      await wait(600);
-      await camera.reset();
-
-      caption('Sprint 14', 'Boards, tables and calendars are views of one database.');
-      await openFromSidebar('Sprint 14', DEMO.sprint);
-      if (await find('.db-board', 2600)) {
-        await wait(500);
-        await camera.focus('.db-board', 1.05, { anchor: { x: 0.35, y: 0.25 } });
-        if (await cursor.moveTo(`[data-card="${DEMO.rowPalette}"]`)) { await wait(250); await cursor.click(null); }
-        setStatus(DEMO.rowPalette, 's-review');
-        await wait(800);
-        if (await cursor.moveTo(`[data-card="${DEMO.rowBannerArt}"]`)) { await wait(250); await cursor.click(null); }
-        setStatus(DEMO.rowBannerArt, 's-doing');
-        await wait(900);
+      caption('2 · Your workspace', 'A home with your banner and widgets, and everything the team touched today.');
+      await wait(1200);
+      await beat('hero', async () => {
+        await camera.focus('.hero', 1.06, { anchor: { x: 0.3, y: 0.65 } });
+        await cursor.moveTo(['.hero-title', '.hero'], { anchor: { x: 0.2, y: 0.5 } });
+        await wait(1600);
+      });
+      await beat('widgets', async () => {
+        await camera.focus('.home-body', 1.05, { anchor: { x: 0.5, y: 0.25 } });
+        await cursor.moveTo('.home-body', { anchor: { x: 0.72, y: 0.3 } });
+        await wait(2000);
         await camera.reset();
-      }
-
-      caption('Sync engine spec', 'Callouts, tables, todos and code, written together.');
-      await openFromSidebar('Sync engine spec', DEMO.spec);
-      await wait(900);
-      await cursor.moveTo({ x: innerWidth * 0.62, y: innerHeight * 0.55 });
-      await smoothScroll(460); await wait(1100);
-      await smoothScroll(1000); await wait(1200);
-
-      caption('Launch calendar', 'Crits, launches and the Thursday golf league.');
-      await openFromSidebar('Launch calendar', DEMO.cal);
-      await wait(1500);
+      });
+      caption('2 · Your workspace', 'Sprint 14 is a database. Board, table and calendar are views of it.');
+      await beat('open board', async () => { await openFromSidebar('Sprint 14', DEMO.sprint); await find('.db-board', 3000); await wait(1400); });
+      await beat('move cards', async () => {
+        await camera.focus('.db-board', 1.06, { anchor: { x: 0.35, y: 0.25 } });
+        if (await cursor.moveTo(card(DEMO.rowPalette))) { await wait(400); await cursor.click(null); }
+        setStatus(DEMO.rowPalette, 's-review');
+        await wait(2200);
+        if (await cursor.moveTo(card(DEMO.rowBannerArt))) { await wait(400); await cursor.click(null); }
+        setStatus(DEMO.rowBannerArt, 's-doing');
+        await wait(2200);
+      }, 10000);
+      await beat('status columns', () => feature(exactText('.db-board', 'Implemented – untested'), 'Statuses include “Implemented – untested” and “– bugged”', { side: 'bottom', hold: HOLD }));
+      spot(null);
+      await camera.reset();
     },
   },
   {
-    id: 'ai', est: 19500,
+    id: 'pages', est: 20000,
+    prepare: async () => { await ensureWorkspace(); },
+    async run() {
+      caption('3 · Rich pages', 'Callouts, tables, todos, code, math and toggles, written together.');
+      await beat('open spec', async () => { await openFromSidebar('Sync engine spec', DEMO.spec); await editorReady(); await wait(1600); }, 10000);
+      await beat('scroll', async () => {
+        await cursor.moveTo({ x: innerWidth * 0.66, y: innerHeight * 0.55 });
+        for (const sel of ['.route:last-child .ProseMirror table', '.route:last-child .ProseMirror pre', '.route:last-child .ProseMirror [data-type="block-math"], .route:last-child .ProseMirror .mn-math', '.route:last-child .ProseMirror ul[data-type="taskList"]']) {
+          const el = q(sel);
+          if (!el) continue;
+          const sc = scroller();
+          if (sc) sc.scrollTo({ top: Math.max(0, sc.scrollTop + el.getBoundingClientRect().top - innerHeight * 0.32), behavior: reduced() ? 'auto' : 'smooth' });
+          await wait(2300);
+        }
+      }, 14000);
+      await smoothScroll(0);
+      await wait(600);
+      caption('3 · Rich pages', 'Calendars too: crits, launches and the Thursday golf league.');
+      await beat('calendar', async () => { await openFromSidebar('Launch calendar', DEMO.cal); await wait(3000); });
+    },
+  },
+  {
+    id: 'ai', est: 48000,
     prepare: async () => { await ensureWorkspace(); clearDemoAi(); setStatus(DEMO.rowLogin, 's-todo'); setStatus(DEMO.rowWebhooks, 's-planned'); },
     async run() {
       const first = firstName();
-      caption('AI at work', `${first}’s Claude Code picks up a bug from the board.`);
-      await openFromSidebar('Sprint 14', DEMO.sprint);
-      await find('.db-board', 2600);
-      await wait(600);
+      caption('4 · AI teammates', `${first}’s Claude Code picks up a bug straight from the board.`);
+      await beat('board', async () => { await openFromSidebar('Sprint 14', DEMO.sprint); await find('.db-board', 3000); await wait(1200); });
       const started = Date.now() - 13 * 60_000 - 40_000;
-      aiSession({ id: CLAUDE, startedAt: started, phase: 'starting', status: 'Claiming “Login loops on expired token”' });
-      setStatus(DEMO.rowLogin, 's-doing');
-      await wait(250);
-      await cursor.moveTo(`[data-card="${DEMO.rowLogin}"]`, { anchor: { x: 0.8, y: 0.7 } });
-      await camera.focus(`[data-card="${DEMO.rowLogin}"]`, 1.1);
-      aiStatus(CLAUDE, 'Reproducing the refresh loop', { phase: 'working' });
-      await wait(1200);
-      aiStatus(CLAUDE, 'Writing a failing test for the 401 path');
-      await wait(1000);
-      await camera.reset();
-
-      caption('Two agents, one board', 'Maya’s Codex starts on webhooks. The titlebar keeps count.');
-      aiSession({ id: CODEX, userId: PEOPLE[0].userId, userName: PEOPLE[0].name, userAvatarAssetId: null, agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.5-codex',
-        status: 'Mapping v1 webhook handlers', task: 'Migrate billing webhooks to v2', pageId: DEMO.rowWebhooks, branch: 'feat/webhooks-v2', startedAt: Date.now() - 31 * 60_000 });
-      setStatus(DEMO.rowWebhooks, 's-doing');
-      await wait(300);
-      spot(['[data-tour="ai-pill"]', '.ai-pill'], 8);
-      await cursor.moveTo(['[data-tour="ai-pill"]', '.ai-pill']);
-      await wait(1300);
+      await beat('claim', async () => {
+        await cursor.moveTo(card(DEMO.rowLogin), { anchor: { x: 0.8, y: 0.35 } });
+        await wait(600);
+        aiSession({ id: CLAUDE, startedAt: started, phase: 'starting', status: 'Claiming the task' });
+        setStatus(DEMO.rowLogin, 's-doing');
+        await wait(1200);
+        await camera.focus(card(DEMO.rowLogin), 1.32, { anchor: { x: 0.5, y: 0.7 } });
+      });
+      await beat('working', () => feature(`${card(DEMO.rowLogin)} .ai-mini-status`, 'AI working on this task', { sub: 'Spark + spinning ring on the assignee', hold: HOLD }));
+      await beat('hover card', async () => {
+        const ind = await cursor.moveTo(`${card(DEMO.rowLogin)} .ai-row-ind`);
+        if (!ind) return;
+        hover(ind, true);
+        const pop = await find('.ai-hovercard', 1500);
+        await wait(300);
+        if (pop) await feature('.ai-hovercard', 'Whose AI + model', { sub: 'Who it works for, the agent, the model and elapsed time', side: 'right', hold: 3600 });
+        hover(ind, false);
+        await wait(500);
+      }, 10000);
+      caption('4 · AI teammates', 'The status line streams what the agent is doing right now.');
+      await beat('live status', async () => {
+        spot(`${card(DEMO.rowLogin)} .ai-mini-status`, 6);
+        note(`${card(DEMO.rowLogin)} .ai-mini-status`, 'Live status');
+        for (const st of ['Reading the auth module…', 'Writing tests…', 'Running tests…']) { aiStatus(CLAUDE, st, { phase: st.startsWith('Running') ? 'testing' : 'working' }); await wait(2100); }
+        clearNotes();
+      }, 10000);
       spot(null);
-
-      caption('Live presence', 'Every step streams in while the agent works.');
-      await cursor.moveTo(`[data-card="${DEMO.rowLogin}"]`);
-      await cursor.click(null);
-      navigate({ name: 'page', id: DEMO.rowLogin });
-      await find('.ai-pagebar', 2000);
-      await wait(500);
-      await camera.focus('.ai-pagebar', 1.08, { anchor: { x: 0.45, y: 0.5 } });
-      for (const st of ['Running the auth test suite', 'Fixing a race in token rotation']) { aiStatus(CLAUDE, st, { phase: st.startsWith('Running') ? 'testing' : 'working' }); await wait(1300); }
-
-      endAiSession(CLAUDE, 'implemented_untested', 'Backs off on 401 and shows a sign-in banner');
-      setStatus(DEMO.rowLogin, 's-untested');
-      await wait(400);
-      caption('Finished, and you’re told', 'Status moves to “Implemented – untested” and a notification lands.');
-      await notifyFinished(Math.round((Date.now() - started) / 60_000));
-      await wait(700);
       await camera.reset();
-      spot('.mono-toaster > *', 6);
-      await wait(1900);
-      spot(null);
+      caption('4 · AI teammates', 'Maya’s Codex starts on another card. The titlebar keeps count.');
+      await beat('second agent', async () => {
+        aiSession({ id: CODEX, userId: PEOPLE[0].userId, userName: PEOPLE[0].name, userAvatarAssetId: null, agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.5-codex',
+          status: 'Mapping v1 webhook handlers', task: 'Migrate billing webhooks to v2', pageId: DEMO.rowWebhooks, branch: 'feat/webhooks-v2', startedAt: Date.now() - 31 * 60_000 });
+        setStatus(DEMO.rowWebhooks, 's-doing');
+        await wait(900);
+        await camera.focus(['[data-tour="ai-pill"]', '.ai-pill'], 1.3, { anchor: { x: 0.5, y: 0.5 } });
+        await cursor.moveTo(['[data-tour="ai-pill"]', '.ai-pill']);
+        await feature(['[data-tour="ai-pill"]', '.ai-pill'], 'AI agents in this workspace', { sub: '“2 agents” live right now', side: 'bottom', hold: HOLD });
+        spot(null);
+        await camera.reset();
+      });
+      caption('4 · AI teammates', 'Open the task: the page shows who is working on it, live.');
+      await beat('page bar', async () => {
+        await cursor.moveTo(card(DEMO.rowLogin));
+        await cursor.click(null);
+        navigate({ name: 'page', id: DEMO.rowLogin });
+        await find('.ai-pagebar', 2500);
+        await wait(900);
+        await camera.focus('.ai-pagebar', 1.25, { anchor: { x: 0.5, y: 0.5 } });
+        spot('.ai-pagebar', 6);
+        note('.ai-pagebar', 'Presence bar', { sub: 'Agent, model, elapsed time and live status', side: 'bottom' });
+        aiStatus(CLAUDE, 'Fixing a race in token rotation…');
+        await wait(2400);
+        aiStatus(CLAUDE, 'Updating the changelog…', { phase: 'finishing' });
+        await wait(2000);
+        clearNotes();
+      }, 12000);
+      caption('4 · AI teammates', 'Claude finishes and hands the task back to you.');
+      await beat('finish', async () => {
+        endAiSession(CLAUDE, 'implemented_untested', 'Backs off on 401 and shows a sign-in banner');
+        await wait(700);
+        spot('.ai-pagebar', 6);
+        note('.ai-pagebar', 'Outcome', { sub: 'What the agent reports when it ends', side: 'bottom' });
+        await wait(2800);
+        clearNotes();
+        spot(null);
+        await camera.reset();
+        setStatus(DEMO.rowLogin, 's-untested');
+        await wait(600);
+        const chip = exactText('.row-props', 'Implemented – untested');
+        await camera.focus(chip, 1.3, { anchor: { x: 0.5, y: 0.5 } });
+        await feature(chip, 'Implemented – untested', { sub: 'AI implemented it — waiting for you to verify', side: 'right', hold: 3600 });
+        spot(null);
+        await camera.reset();
+      }, 16000);
     },
   },
   {
-    id: 'team', est: 7500,
+    id: 'notify', est: 22000,
     prepare: async () => {
       await ensureWorkspace();
       const s = useAiStore.getState().sessions;
       if (!s[CODEX]) aiSession({ id: CODEX, userId: PEOPLE[0].userId, userName: PEOPLE[0].name, agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.5-codex', status: 'Running the webhook tests', task: 'Migrate billing webhooks to v2', pageId: DEMO.rowWebhooks, startedAt: Date.now() - 33 * 60_000 });
-      if (!s[CLAUDE]) { aiSession({ id: CLAUDE, startedAt: Date.now() - 14 * 60_000 }); endAiSession(CLAUDE, 'implemented_untested', 'Backs off on 401 and shows a sign-in banner'); }
+      if (!s[CLAUDE]) { aiSession({ id: CLAUDE, startedAt: Date.now() - 14 * 60_000 }); endAiSession(CLAUDE, 'implemented_untested', 'Backs off on 401 and shows a sign-in banner'); setStatus(DEMO.rowLogin, 's-untested'); }
       seedTeamHistory();
+      if (getState().route.name !== 'page') navigate({ name: 'page', id: DEMO.rowLogin });
     },
     async run() {
-      aiStatus(CODEX, 'Running the webhook tests', { phase: 'testing', progress: 0.7 });
-      caption('Your AI team', 'Who is working, on what, and what they finished.');
-      const pill = await clickOn(['[data-tour="ai-pill"]', '.ai-pill']);
-      if (pill) {
+      caption('5 · Notifications', 'When an agent finishes, you hear about it, even with Monolith in the background.');
+      await wait(1000);
+      await beat('toast', async () => {
+        await notifyFinished(14);
+        const t = await find('.mono-toaster .mono-toast-shell', 2000);
+        await wait(900);
+        if (!t) return;
+        await cursor.moveTo(t, { anchor: { x: 0.35, y: 0.5 } });
+        await feature(t, `${firstName()}’s Claude Code finished`, { sub: 'Task, outcome and how long it took', side: 'top', hold: 3400, pad: 6 });
+        await feature('.mono-toaster .mono-toast-drain', 'Stays 30 s, then waits in your Inbox', { side: 'top', hold: 3000, pad: 4 });
+        spot(null);
+      }, 14000);
+      caption('5 · Your AI team', 'Who is working, on what, and what they finished.');
+      await beat('team', async () => {
+        aiStatus(CODEX, 'Running the webhook tests', { phase: 'testing', progress: 0.7 });
+        const pill = await clickOn(['[data-tour="ai-pill"]', '.ai-pill']);
+        if (!pill) return;
         await find('.ai-popover', 1500);
-        await wait(400);
-        spot('.ai-popover', 6);
-        await cursor.moveTo('.ai-popover', { anchor: { x: 0.5, y: 0.75 } });
-        await wait(2600);
+        await wait(600);
+        await feature('.ai-popover .ai-team', 'AI team: live and last active', { side: 'left', hold: 3800, pad: 4 });
         spot(null);
         escape();
-      }
-      await wait(450);
+        await wait(500);
+      }, 12000);
     },
   },
   {
-    id: 'search', est: 13500,
+    id: 'search', est: 26000,
     prepare: async () => { await ensureWorkspace(); setUi({ searchOpen: false }); useDevices.setState({ offer: null }); navigate({ name: 'page', id: DEMO.spec }); },
     async run() {
-      caption('Search that forgives typos', 'Press Ctrl K and type it however it comes out.');
-      await wait(400);
-      keycap('Ctrl K');
-      await wait(700);
-      setUi({ searchOpen: true, paletteMode: 'all' });
-      await wait(250);
-      keycap(null);
-      const input = await type(['.palette-input input', '[cmdk-input]', '.us-input input', '[role="dialog"] input[type="text"]'], 'lgoin lop', { cps: 8 });
-      await wait(900);
-      const item = input ? await find(byText('[cmdk-item], [role="option"]', 'Login loops'), 1800) : null;
-      if (item) {
-        await cursor.moveTo(item);
-        spot(item, 4);
-        await wait(700);
-        await cursor.click(item);
-        spot(null);
-      }
-      await wait(200);
+      caption('6 · Search that forgives typos', 'Press Ctrl K and type it however it comes out.');
+      await wait(1400);
+      await beat('search', async () => {
+        keycap('Ctrl K');
+        await wait(900);
+        setUi({ searchOpen: true, paletteMode: 'all' });
+        await wait(400);
+        keycap(null);
+        const input = await type(['.us-input input', '.palette-input input', '[cmdk-input]', '[role="dialog"] input[type="text"]'], 'lgoin lop', { cps: 6 });
+        await wait(1200);
+        const item = input ? await find(byText('[role="option"], [cmdk-item]', 'Login loops'), 2000) : null;
+        if (item) {
+          await cursor.moveTo(item);
+          await feature(item, 'Found despite two typos', { side: 'right', hold: 2600, pad: 2 });
+          await cursor.click(item);
+          spot(null);
+        }
+      }, 14000);
+      await wait(300);
       const r = getState().route;
       if (r.name !== 'page' || r.id !== DEMO.rowLogin) { setUi({ searchOpen: false }); navigate({ name: 'page', id: DEMO.rowLogin }); }
-      const title = await find('.page-title', 1500);
-      if (title) {
-        await wait(350);
+      await beat('flash', async () => {
+        const title = await find('.page-title', 1500);
+        if (!title) return;
+        await wait(400);
         title.classList.add('tour-flash');
         setTimeout(() => title.classList.remove('tour-flash'), 1400);
-        await wait(1300);
-      }
-
-      caption('Pick up where you left off', `Continue from ${firstName()}’s Laptop, right where you were.`);
-      raise(true);
-      const spec = rec<PageRecord>(DEMO.spec);
-      const act: DeviceActivity = {
-        deviceId: 'demo-dev-laptop', deviceName: `${firstName()}’s Laptop`, platform: 'windows', route: { name: 'page', id: DEMO.spec },
-        pageTitle: spec?.title ?? 'Sync engine spec', pageIcon: spec?.icon ?? null, workspaceId: DEMO.ws, scrollRatio: 0.45, selection: null, viewId: null,
-        editing: true, focused: false, at: Date.now() - 2 * 60_000,
-      };
-      setActivities([act]);
-      useDevices.setState({ offer: act });
-      await wait(900);
-      await cursor.moveTo(['.continue-open', '.continue-card']);
-      await wait(1500);
-      useDevices.setState({ offer: null });
-      await wait(450);
-      raise(false);
-
-      caption('Always in sync', 'Saved on this device first, synced everywhere just now.');
-      await setSynced();
-      await camera.focus(['[data-tour="sync-pill"]', '.sync-pill'], 1.1, { anchor: { x: 0.5, y: 0.5 } });
-      spot(['[data-tour="sync-pill"]', '.sync-pill'], 8);
-      await cursor.moveTo(['[data-tour="sync-pill"]', '.sync-pill']);
-      await wait(1700);
-      spot(null);
-      await camera.reset();
+        await wait(1800);
+      });
+      caption('6 · Pick up where you left off', `Continue from ${firstName()}’s Laptop, right where you were.`);
+      await beat('handoff', async () => {
+        raise(true);
+        const spec = rec<PageRecord>(DEMO.spec);
+        const act: DeviceActivity = {
+          deviceId: 'demo-dev-laptop', deviceName: `${firstName()}’s Laptop`, platform: 'windows', route: { name: 'page', id: DEMO.spec },
+          pageTitle: spec?.title ?? 'Sync engine spec', pageIcon: spec?.icon ?? null, workspaceId: DEMO.ws, scrollRatio: 0.45, selection: null, viewId: null,
+          editing: true, focused: false, at: Date.now() - 2 * 60_000,
+        };
+        setActivities([act]);
+        useDevices.setState({ offer: act });
+        await wait(1200);
+        await cursor.moveTo(['.continue-open', '.continue-card']);
+        await feature('.continue-card', 'Handoff from your other device', { side: 'top', hold: 3000, pad: 4 });
+        spot(null);
+        useDevices.setState({ offer: null });
+        await wait(500);
+        raise(false);
+      }, 10000);
+      caption('6 · Always in sync', 'Saved on this device first, synced everywhere.');
+      await beat('sync', async () => {
+        await setSynced();
+        await camera.focus(['[data-tour="sync-pill"]', '.sync-pill'], 1.3, { anchor: { x: 0.5, y: 0.5 } });
+        await cursor.moveTo(['[data-tour="sync-pill"]', '.sync-pill']);
+        await feature(['[data-tour="sync-pill"]', '.sync-pill'], 'Synced · just now', { side: 'bottom', hold: 2800 });
+        spot(null);
+        await camera.reset();
+      });
     },
   },
   {
@@ -375,7 +447,7 @@ const scenes: Scene[] = [
     async run() {
       setTour({ caption: null });
       cursor.hide();
-      await wait(250);
+      await wait(300);
       setTour({ outro: true });
       for (;;) await wait(60_000);
     },
@@ -396,15 +468,18 @@ async function runFrom(i: number) {
   for (let s = i; s < scenes.length; s++) {
     if (tk !== currentToken()) return;
     const sc = scenes[s]!;
-    setTour({ scene: s, outro: false, keycap: null, spot: null, raised: false });
+    setTour({ scene: s, outro: false, keycap: null, spot: null, notes: [], raised: false });
     markSceneStart(sc.est);
     try {
       await sc.prepare?.();
-      await sc.run();
+      // scene watchdog on top of the per-beat ones (the outro waits for the user, so it has none)
+      if (sc.id === 'outro') await sc.run();
+      else await beat(`scene ${sc.id}`, () => sc.run(), sc.est * 2 + 10_000);
     } catch (e) {
       if (e instanceof TourAbort) return;
       console.error('[tour] scene failed, continuing', sc.id, e);
     }
+    setTour({ notes: [], spot: null });
   }
 }
 
@@ -412,7 +487,7 @@ async function runFrom(i: number) {
 function closeTransient() {
   setUi({ searchOpen: false, createWorkspaceOpen: false, joinWorkspaceOpen: false, createSpaceOpen: false, browseSpacesOpen: false, settingsOpen: false });
   if (document.querySelector('.mono-popover, .ai-popover, .ws-menu-pop, [data-popover]')) escape();
-  setTour({ spot: null, keycap: null, raised: false });
+  setTour({ spot: null, notes: [], keycap: null, raised: false });
   document.documentElement.classList.remove('tour-stagger');
 }
 

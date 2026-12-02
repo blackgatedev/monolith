@@ -1,9 +1,12 @@
-// Tour engine: scene runner (pause / step / skip), fake cursor, typing, camera and spotlight.
-// Everything visual is transform/opacity driven; the overlay (DemoTour.tsx) renders from `useTour`.
+// Tour engine: scene runner (pause / step / skip / watchdog), fake cursor, typing, hover, camera,
+// spotlight and callout annotations. Everything visual is transform/opacity driven; the overlay
+// (DemoTour.tsx) renders from `useTour`.
 import { create } from 'zustand';
 
 export interface Caption { title: string; body: string; key: number }
 export interface Rect { x: number; y: number; w: number; h: number }
+export type Side = 'top' | 'bottom' | 'left' | 'right';
+export interface Note { id: number; rect: Rect; label: string; sub?: string; side: Side }
 
 export interface TourState {
   running: boolean;
@@ -18,15 +21,16 @@ export interface TourState {
   keycap: string | null;
   cursor: { visible: boolean; mode: 'arrow' | 'text' };
   spot: Rect | null;
+  notes: Note[];
   /** caption lifted above bottom-center cards */
   raised: boolean;
-  /** ms of unpaused time spent in the current scene / its estimate (progress hairline) */
+  /** estimated ms of the current scene (progress hairline) */
   sceneEst: number;
 }
 
 export const useTour = create<TourState>(() => ({
   running: false, closing: false, scene: 0, total: 1, paused: false, caption: null, welcome: null, outro: false, keycap: null,
-  cursor: { visible: false, mode: 'arrow' }, spot: null, raised: false, sceneEst: 8000,
+  cursor: { visible: false, mode: 'arrow' }, spot: null, notes: [], raised: false, sceneEst: 8000,
 }));
 const setT = (p: Partial<TourState>) => useTour.setState(p);
 
@@ -34,47 +38,89 @@ export const reduced = () =>
   (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches) || document.documentElement.dataset.reduceMotion === 'true';
 
 // ── Abort / pause-aware time ────────────────────────────────────────────────
+// The clock is wall time minus paused time. (An earlier version advanced a virtual clock by at most
+// 100 ms per timer tick; when WebView2 throttled timers to ~1/s, or rAF stopped because the window was
+// occluded, the tour crawled ~10–600× slower while its input shield swallowed clicks: a "freeze".)
 export class TourAbort extends Error { constructor() { super('tour-abort'); } }
+export class BeatTimeout extends Error { constructor() { super('beat-timeout'); } }
 let token = 0;
 export const currentToken = () => token;
 export const bumpToken = () => ++token;
-function check(tk: number) { if (tk !== token) throw new TourAbort(); }
 
-/** Unpaused clock (ms) — drives waits, cursor paths and the progress hairline. */
-let clock = 0;
-let clockLast = performance.now();
-let sceneStartClock = 0;
-function tickClock() {
+let pausedTotal = 0;
+let pausedAt: number | null = null;
+useTour.subscribe((s, p) => {
+  if (s.paused === p.paused) return;
   const now = performance.now();
-  if (!useTour.getState().paused) clock += Math.min(100, now - clockLast);
-  clockLast = now;
-  return clock;
+  if (s.paused) pausedAt = now;
+  else if (pausedAt !== null) { pausedTotal += now - pausedAt; pausedAt = null; }
+});
+export function now() {
+  const t = performance.now();
+  return t - pausedTotal - (pausedAt !== null ? t - pausedAt : 0);
 }
-export function sceneProgress() { tickClock(); const s = useTour.getState(); return Math.min(0.985, (clock - sceneStartClock) / Math.max(1, s.sceneEst)); }
-export function markSceneStart(est: number) { tickClock(); sceneStartClock = clock; setT({ sceneEst: est }); }
+let sceneStart = 0;
+export function sceneProgress() { return Math.min(0.985, (now() - sceneStart) / Math.max(1, useTour.getState().sceneEst)); }
+export function markSceneStart(est: number) { sceneStart = now(); setT({ sceneEst: est }); }
 
-const raf = () => new Promise<number>((r) => requestAnimationFrame(r));
+// Beat watchdog: helpers throw once the enclosing beat's deadline passes, so no beat can hang.
+let beatDeadline = Infinity;
+function check(tk: number) {
+  if (tk !== token) throw new TourAbort();
+  if (performance.now() > beatDeadline && !useTour.getState().paused) throw new BeatTimeout();
+}
+
+/** Next frame, but never longer than ~1 frame of wall time (rAF stalls in hidden/occluded windows). */
+export const frame = () => new Promise<void>((r) => {
+  let done = false;
+  const fin = () => { if (!done) { done = true; r(); } };
+  requestAnimationFrame(fin);
+  setTimeout(fin, 34);
+});
 
 export async function wait(ms: number) {
   const tk = token;
-  const end = tickClock() + ms;
-  while (tickClock() < end) {
-    await new Promise((r) => setTimeout(r, Math.min(40, Math.max(4, end - clock))));
+  const end = now() + ms;
+  for (;;) {
     check(tk);
+    const left = end - now();
+    if (left <= 0) return;
+    await new Promise((r) => setTimeout(r, Math.min(50, Math.max(4, left))));
   }
-  check(tk);
 }
 
-/** Wait until `fn` returns truthy (or timeout); pause-aware; returns the value or null. */
+/** Wait until `fn` returns truthy (or timeout); returns the value or null. */
 export async function until<T>(fn: () => T | null | undefined | false, timeout = 1500): Promise<T | null> {
   const tk = token;
-  const end = tickClock() + timeout;
+  const end = now() + timeout;
   for (;;) {
     const v = fn();
     if (v) return v;
-    if (tickClock() >= end) return null;
+    if (now() >= end) return null;
     await new Promise((r) => setTimeout(r, 40));
     check(tk);
+  }
+}
+
+/**
+ * Run one beat with a watchdog (default 8 s of unpaused time). A beat that times out or throws is
+ * skipped and the scene carries on; only a real abort (skip/step) propagates.
+ */
+export async function beat(name: string, fn: () => Promise<unknown>, timeout = 8000) {
+  const prev = beatDeadline;
+  let pauseAcc = 0;
+  const startPaused = pausedTotal;
+  beatDeadline = performance.now() + timeout;
+  // extend the deadline by any time spent paused
+  const ext = setInterval(() => { const d = pausedTotal - startPaused - pauseAcc; if (d > 0) { pauseAcc += d; beatDeadline += d; } }, 200);
+  try {
+    await fn();
+  } catch (e) {
+    if (e instanceof TourAbort) throw e;
+    console.warn(`[tour] beat "${name}" ${e instanceof BeatTimeout ? 'timed out' : 'failed'}; skipping`, e instanceof BeatTimeout ? '' : e);
+  } finally {
+    clearInterval(ext);
+    beatDeadline = prev;
   }
 }
 
@@ -94,6 +140,12 @@ export function q(sel: Sel): HTMLElement | null {
 }
 export const byText = (selector: string, text: string | RegExp) => () =>
   [...document.querySelectorAll(selector)].find((e) => visible(e) && (typeof text === 'string' ? (e.textContent ?? '').trim().includes(text) : text.test(e.textContent ?? ''))) as HTMLElement | undefined;
+/** Deepest visible element under `root` whose text equals `text`. */
+export const exactText = (root: string, text: string) => () => {
+  let best: HTMLElement | undefined;
+  for (const r of document.querySelectorAll(root)) for (const e of r.querySelectorAll('*')) if ((e.textContent ?? '').trim() === text && visible(e)) best = e as HTMLElement;
+  return best;
+};
 export const find = (sel: Sel, timeout = 1600) => until(() => q(sel), timeout);
 
 // ── Cursor ──────────────────────────────────────────────────────────────────
@@ -136,16 +188,15 @@ export const cursor = {
     this.show();
     const from = { ...pos };
     const dist = Math.hypot(last.x - from.x, last.y - from.y);
-    if (reduced() || dist < 2) { pos.x = last.x; pos.y = last.y; place(); return el; }
-    const dur = Math.min(1050, Math.max(420, 300 + dist * 0.55)) / (opts.speed ?? 1);
-    // gentle arc: control point offset perpendicular to the path (always bending the same way, like a wrist)
+    if (reduced() || dist < 2 || document.hidden) { pos.x = last.x; pos.y = last.y; place(); return el; }
+    const dur = Math.min(1250, Math.max(520, 380 + dist * 0.6)) / (opts.speed ?? 1);
     const nx = -(last.y - from.y) / (dist || 1), ny = (last.x - from.x) / (dist || 1);
     const bend = Math.min(80, dist * 0.12);
-    const start = tickClock();
+    const start = now();
     for (;;) {
-      await raf();
+      await frame();
       check(tk);
-      const t = Math.min(1, (tickClock() - start) / dur);
+      const t = Math.min(1, (now() - start) / dur);
       last = goal();
       const e = smoother(t);
       const cx = (from.x + last.x) / 2 + nx * bend, cy = (from.y + last.y) / 2 + ny * bend;
@@ -157,17 +208,17 @@ export const cursor = {
     }
     return el;
   },
-  /** Press + ripple, then a real click on the element under the cursor target. */
+  /** Press + ripple, then a real click on the element. */
   async click(el?: HTMLElement | null, opts: { real?: boolean } = {}) {
     cursorEl?.classList.add('press');
     ripple();
-    await wait(110);
+    await wait(120);
     cursorEl?.classList.remove('press');
     if (el && opts.real !== false && el.isConnected) {
       if ((el as HTMLButtonElement).disabled) return false;
       el.click();
     }
-    await wait(120);
+    await wait(140);
     return true;
   },
 };
@@ -185,9 +236,22 @@ function ripple() {
 export async function clickOn(sel: Sel, opts: { anchor?: { x: number; y: number }; real?: boolean } = {}) {
   const el = await cursor.moveTo(sel, { anchor: opts.anchor });
   if (!el) return null;
-  await wait(90);
+  await wait(120);
   await cursor.click(el, { real: opts.real });
   return el;
+}
+
+/** Synthetic hover (React derives onPointerEnter/Leave from pointerover/out). */
+export function hover(el: HTMLElement, on = true) {
+  const rel = { bubbles: true, cancelable: true, relatedTarget: document.body };
+  if (on) {
+    el.dispatchEvent(new PointerEvent('pointerover', rel));
+    el.dispatchEvent(new MouseEvent('mouseover', rel));
+  } else {
+    el.dispatchEvent(new PointerEvent('pointerout', rel));
+    el.dispatchEvent(new MouseEvent('mouseout', rel));
+    document.body.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: el }));
+  }
 }
 
 // ── Typing ──────────────────────────────────────────────────────────────────
@@ -202,51 +266,55 @@ export async function type(sel: Sel, text: string, opts: { cps?: number; clear?:
   cursor.mode('text');
   el.focus({ preventScroll: true });
   if (opts.clear !== false) setNativeValue(el, '');
-  const cps = opts.cps ?? 11;
+  const cps = opts.cps ?? 9;
   let cur = '';
-  for (const ch of text) {
-    cur += ch;
-    setNativeValue(el, cur);
-    // human rhythm: slightly slower after spaces, small jitter
-    await wait((1000 / cps) * (ch === ' ' ? 1.6 : 0.75 + Math.random() * 0.5));
-  }
-  cursor.mode('arrow');
+  try {
+    for (const ch of text) {
+      cur += ch;
+      setNativeValue(el, cur);
+      await wait((1000 / cps) * (ch === ' ' ? 1.6 : 0.75 + Math.random() * 0.5));
+    }
+  } finally { cursor.mode('arrow'); }
   return el;
 }
 
 // ── Camera (gentle zoom/pan on the shell root) ─────────────────────────────
 const CAMERA_EASE = 'cubic-bezier(0.65, 0, 0.35, 1)';
+const MAX_ZOOM = 1.4;
 let cam = { s: 1, x: 0, y: 0 };
+let camTimer: ReturnType<typeof setTimeout> | null = null;
 function shell() { return document.querySelector<HTMLElement>('.shell'); }
 export const camera = {
-  /** Zoom toward an element (max 1.12×). Waits for the move to settle. */
+  /** Zoom toward an element (max 1.4× for small UI; 1.05–1.12 for regions). Waits for the move to settle. */
   async focus(sel: Sel, scale = 1.08, opts: { dur?: number; anchor?: { x: number; y: number } } = {}) {
     const root = shell();
     const el = q(sel);
     if (!root || !el || reduced()) return;
-    const s = Math.min(1.12, Math.max(1, scale));
+    const s = Math.min(MAX_ZOOM, Math.max(1, scale));
     const r = el.getBoundingClientRect();
-    // undo the current transform to get layout coordinates
     const lx = (r.left + r.width * (opts.anchor?.x ?? 0.5) - cam.x) / cam.s;
     const ly = (r.top + r.height * (opts.anchor?.y ?? 0.5) - cam.y) / cam.s;
     const W = innerWidth, H = innerHeight;
     const x = Math.min(0, Math.max(W - W * s, W / 2 - lx * s));
     const y = Math.min(0, Math.max(H - H * s, H / 2 - ly * s));
-    await this.set({ s, x, y }, opts.dur ?? 820);
+    await this.set({ s, x, y }, opts.dur ?? Math.round(820 + (s - 1) * 900));
   },
-  async reset(dur = 760) { await this.set({ s: 1, x: 0, y: 0 }, dur); },
+  async reset(dur = 820) { await this.set({ s: 1, x: 0, y: 0 }, dur); },
   async set(next: typeof cam, dur: number) {
     const root = shell();
     if (!root) return;
     if (next.s === cam.s && next.x === cam.x && next.y === cam.y) return;
     cam = next;
     root.style.transformOrigin = '0 0';
+    // will-change only while moving: once settled the browser re-rasterizes, so zoomed text stays crisp
     root.style.willChange = 'transform';
     root.style.transition = reduced() ? 'none' : `transform ${dur}ms ${CAMERA_EASE}`;
     root.style.transform = next.s === 1 && !next.x && !next.y ? '' : `translate3d(${next.x}px, ${next.y}px, 0) scale(${next.s})`;
-    if (!reduced()) await wait(dur * 0.9);
+    if (camTimer) clearTimeout(camTimer);
+    camTimer = setTimeout(() => { root.style.willChange = ''; }, dur + 60);
+    if (!reduced()) await wait(dur + 40);
   },
-  /** Instantly drop all camera styles (tour end). */
+  /** Drop all camera styles (tour end). */
   clear() {
     const root = shell();
     cam = { s: 1, x: 0, y: 0 };
@@ -257,14 +325,37 @@ export const camera = {
   },
 };
 
-// ── Spotlight / captions / keycaps ──────────────────────────────────────────
-export function spot(sel: Sel | null, pad = 14) {
-  if (!sel) { setT({ spot: null }); return; }
+// ── Spotlight / annotations / captions / keycaps ────────────────────────────
+function rectOf(sel: Sel, pad: number): Rect | null {
   const el = q(sel);
-  if (!el) { setT({ spot: null }); return; }
+  if (!el) return null;
   const r = el.getBoundingClientRect();
-  setT({ spot: { x: r.left - pad, y: r.top - pad, w: r.width + pad * 2, h: r.height + pad * 2 } });
+  return { x: r.left - pad, y: r.top - pad, w: r.width + pad * 2, h: r.height + pad * 2 };
 }
+export function spot(sel: Sel | null, pad = 10) { setT({ spot: sel ? rectOf(sel, pad) : null }); }
+
+let noteId = 0;
+/** Glass label with a leader line pointing at the element. Returns false when the target is missing. */
+export function note(sel: Sel, label: string, opts: { sub?: string; side?: Side; keep?: boolean } = {}) {
+  const rect = rectOf(sel, 4);
+  if (!rect) return false;
+  const side: Side = opts.side ?? (rect.y > 150 ? 'top' : 'bottom');
+  const n: Note = { id: ++noteId, rect, label, sub: opts.sub, side };
+  setT({ notes: opts.keep ? [...useTour.getState().notes, n] : [n] });
+  return true;
+}
+export function clearNotes() { setT({ notes: [] }); }
+/** Spotlight + annotate one feature, hold, then clear. */
+export async function feature(sel: Sel, label: string, opts: { sub?: string; side?: Side; hold?: number; pad?: number } = {}) {
+  if (!q(sel)) return false;
+  spot(sel, opts.pad ?? 8);
+  await wait(260);
+  note(sel, label, opts);
+  await wait(opts.hold ?? 3000);
+  clearNotes();
+  return true;
+}
+
 let capKey = 0;
 export function caption(title: string, body: string) { setT({ caption: { title, body, key: ++capKey } }); }
 export function keycap(k: string | null) { setT({ keycap: k }); }

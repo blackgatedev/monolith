@@ -18,6 +18,14 @@ function wrap(group: string, key: string) {
 export async function mountTourHarness() {
   for (const [g, k] of [['db', 'mutate'], ['db', 'applyRemote'], ['outbox', 'peek'], ['outbox', 'ack'], ['outbox', 'fail'], ['kv', 'set'], ['notify', 'show'], ['secrets', 'set']] as const) wrap(g, k);
 
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('cloud')) {
+    const now = Date.now();
+    await bridge.kv.set('session', {
+      mode: 'cloud', serverUrl: 'http://127.0.0.1:9', accessToken: 'tour-harness', expiresAt: now + 86_400_000,
+      user: { id: 'u-john', username: 'john', email: 'john@example.com', name: 'John Carter', avatarAssetId: null, createdAt: now },
+    } satisfies Session);
+  }
   if (!(await bridge.kv.get('session'))) {
     const now = Date.now();
     const session: Session = {

@@ -7,6 +7,7 @@ export { DemoTour } from './DemoTour';
 export { startDemoTour, endDemoTour, goToScene, TOUR_SEEN_KEY };
 export { useTour } from './engine';
 export { inSandbox, firewallHits, realStateFingerprint } from './sandbox';
+import { firewallHits, realStateFingerprint } from './sandbox';
 
 const MIN_W = 1100, MIN_H = 700;
 
@@ -24,4 +25,11 @@ export async function maybeAutoPlayTour() {
     return;
   }
   void startDemoTour();
+}
+
+// Stable handle for QA scripts and devtools (the module URL can change under HMR).
+if (typeof window !== 'undefined') {
+  void import('./engine').then((e) => {
+    (window as unknown as { __monolithTour: unknown }).__monolithTour = { start: startDemoTour, end: endDemoTour, goTo: goToScene, state: () => e.useTour.getState(), fingerprint: realStateFingerprint, firewall: firewallHits, bridge };
+  });
 }
