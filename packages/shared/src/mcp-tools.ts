@@ -10,7 +10,7 @@ import type {
   PropertyDef, PropertyType, PropertyValue, QuickAction, Role, SelectOption, SettingsRecord, SortRule, SpaceRecord, ViewDef,
   ViewType, WidgetType,
 } from './types';
-import type { McpToolDef, McpToolName, RecordSource } from './protocol';
+import type { McpOpName, McpToolDef, RecordSource } from './protocol';
 import { defaultSettings, keyBetween, newId, newPage, newSpace } from './util';
 import { markdownToPm, pmToMarkdown, pmToPlainText, walkPm, type PMDoc, type PMNode } from './markdown';
 import { buildDatabaseTemplate, defaultViewFor, newView, TITLE_PROPERTY, type DatabaseTemplateId } from './templates';
@@ -69,7 +69,7 @@ const optionsOps = obj({
   delete: arr(S('Option name'), 'Options to delete (values using them are cleared)'),
 }, [], 'Option edits for select / multiSelect / status');
 
-const D = (name: McpToolName, description: string, properties: Record<string, unknown> = {}, required: string[] = []): McpToolDef =>
+const D = (name: McpOpName, description: string, properties: Record<string, unknown> = {}, required: string[] = []): McpToolDef =>
   ({ name, description, inputSchema: { type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false } });
 
 const DEFS_CORE: McpToolDef[] = [
@@ -171,22 +171,27 @@ export function mcpCapabilities(s: RecordSource) {
 }
 
 /** Text for the MCP `initialize` instructions. */
-export function mcpInstructions(s: RecordSource): string {
-  const c = mcpCapabilities(s);
-  const off = Object.entries(c).filter(([, v]) => !v).map(([k]) => k);
-  return [
-    'Monolith workspace. Start with list_spaces, then list_pages / search_pages. Page bodies are Markdown.',
-    'Databases: properties, options and views are addressed by NAME. Rows are pages whose parent is the database.',
-    off.length ? `Unavailable on this endpoint: ${off.join(', ')} (those tools return {error:"unavailable"}).` : 'All capabilities available.',
-  ].join(' ');
+export function mcpInstructions(_s?: RecordSource): string {
+  return 'Monolith notes/tasks. Use only when the user asks about their Monolith content. monolith_read {op:"help"} lists ops.';
 }
 
+/**
+ * Entry point for both MCP servers. `monolith_read` / `monolith_write` take `{ op, args? }` and
+ * return compact text (see mcpDispatch). A legacy tool name (any op or alias) is still accepted
+ * directly for back-compat and returns that op's raw JSON result.
+ */
 export async function runMcpTool(name: string, args: unknown, source: RecordSource): Promise<unknown> {
-  const a = (args && typeof args === 'object' ? args : {}) as Args;
-  const fn = (TOOLS as Record<string, ToolFn | undefined>)[name];
-  if (!fn) throw new McpToolError(`Unknown tool: ${name}`, 'not_found');
+  if (name === 'monolith_read' || name === 'monolith_write') return mcpDispatch(name, args, source);
+  const op = resolveOp(name);
+  if (!op) throw new McpToolError(`Unknown tool: ${name}. Use monolith_read {op:"help"}.`, 'not_found');
+  const out = await runOpRaw(op, (args && typeof args === 'object' ? args : {}) as Args, source);
+  if (opKind(op) === 'w' && !PRESENCE_OPS.has(op)) await touchAuto(source);
+  return out;
+}
+
+async function runOpRaw(op: McpOpName, a: Args, source: RecordSource): Promise<unknown> {
   try {
-    return await fn(a, source);
+    return await TOOLS[op](a, source);
   } catch (e) {
     if (e instanceof Unavailable) return { error: 'unavailable', reason: e.message };
     throw e;
@@ -1036,7 +1041,7 @@ const TOOLS_CORE = {
     await need(s.device, 'Google Calendar sync runs in the desktop app.').googleSyncNow();
     return { ok: true };
   },
-} satisfies Partial<Record<McpToolName, ToolFn>>;
+} satisfies Partial<Record<McpOpName, ToolFn>>;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Rows & properties
@@ -1128,7 +1133,8 @@ async function applyProps(s: RecordSource, db: PageRecord, schema0: DatabaseSche
 function ensureOption(schema: DatabaseSchema, def: PropertyDef, name: string): { id: ID; schema: DatabaseSchema } {
   const opts = def.options ?? [];
   const n = name.trim();
-  const hit = opts.find((o) => o.name.toLowerCase() === n.toLowerCase()) ?? opts.find((o) => o.id === n);
+  const hit = opts.find((o) => o.name.toLowerCase() === n.toLowerCase()) ?? opts.find((o) => o.id === n)
+    ?? opts.find((o) => loose(o.name) === loose(n)) ?? (def.type === 'status' ? nearest(n, opts, (o) => o.name) : undefined);
   if (hit) return { id: hit.id, schema };
   const opt = makeOption(n, opts.length, def.type === 'status');
   const properties = schema.properties.map((p) => (p.id === def.id ? { ...p, options: [...opts, opt] } : p));
@@ -1187,7 +1193,8 @@ function editOptions(prop: PropertyDef, ops: Args): string[] {
 function findProp(schema: DatabaseSchema, key: string): PropertyDef | undefined {
   const k = key.trim().toLowerCase();
   return schema.properties.find((p) => p.id === key) ?? schema.properties.find((p) => p.name.toLowerCase() === k)
-    ?? (/^(title|name)$/.test(k) ? schema.properties.find((p) => p.type === 'title') : undefined);
+    ?? (/^(title|name)$/.test(k) ? schema.properties.find((p) => p.type === 'title') : undefined)
+    ?? schema.properties.find((p) => loose(p.name) === loose(key));
 }
 function mustProp(schema: DatabaseSchema, key: string): PropertyDef {
   const p = findProp(schema, key);
@@ -1827,12 +1834,12 @@ const DEFS_WAVE2: McpToolDef[] = [
   D('switch_workspace', 'Switch the app\'s active workspace (or "personal").', { workspace: S('Workspace id/name, or "personal"') }, ['workspace']),
   // AI presence & tasks
   D('whoami', 'Who you act for, their workspaces, the detected AI client, and endpoint capabilities. Call once at the start.'),
-  D('presence_start', 'Announce that you (an AI agent) are starting work, so the user and teammates see it live. REQUIRED before multi-step work. Returns session_id.', { task: S('The overall job, <=120 chars, e.g. "Fix: login loops on expired token"'), status: S('What you are doing right now, present tense, <=80 chars'), page_id: S('Page/row being worked on'), agent: E(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other'], 'Your agent kind (auto-detected when omitted)'), model: S('Your model id, e.g. claude-opus-5-5'), project: S('Repo/project name (never a full path)'), branch: S('Git branch') }, ['task', 'status', 'model']),
-  D('presence_update', 'Update your live status (also the heartbeat). Call at each meaningful step and at least every ~60 s while working; sessions expire after 120 s of silence.', { session_id: S('From presence_start'), status: S('Present tense, <=80 chars'), phase: E(['starting', 'working', 'testing', 'waiting', 'finishing'], 'Phase'), progress: { type: 'number', minimum: 0, maximum: 1, description: '0..1 if known' }, page_id: S('Switch to another page/row') }, ['session_id', 'status']),
-  D('presence_end', 'End your session. ALWAYS call it, including on failure or when abandoning.', { session_id: S('From presence_start'), outcome: E(['done', 'implemented_untested', 'bugged', 'blocked', 'abandoned'], 'Outcome'), summary: S('One-line result') }, ['session_id', 'outcome', 'summary']),
+  D('presence_start', 'Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.', { task: S('The overall job, <=120 chars, e.g. "Fix: login loops on expired token"'), status: S('What you are doing right now, present tense, <=80 chars'), page_id: S('Page/row being worked on'), agent: E(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other'], 'Your agent kind (auto-detected when omitted)'), model: S('Your model id, e.g. claude-opus-5-5'), project: S('Repo/project name (never a full path)'), branch: S('Git branch') }, ['task']),
+  D('presence_update', 'Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).', { session_id: S('Default: your current session'), status: S('Present tense, <=80 chars'), phase: E(['starting', 'working', 'testing', 'waiting', 'finishing'], 'Phase'), progress: { type: 'number', minimum: 0, maximum: 1, description: '0..1 if known' }, page_id: S('Switch to another page/row') }, ['status']),
+  D('presence_end', 'End your session (finish_task does this for you).', { session_id: S('Default: your current session'), outcome: E(['done', 'implemented_untested', 'bugged', 'blocked', 'abandoned'], 'Outcome'), summary: S('One-line result') }, ['outcome']),
   D('list_ai_activity', 'AI agents working now (yours and teammates\') plus each person+agent\'s last activity ("Maya\'s Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).', { workspace: wsArg, space: S('Space id or name'), page: S('Page id'), user: S('Person (username, name, id or "me")'), history: B('Include ended sessions, newest first', false), limit: I('Max history sessions', 1, 200, 30) }),
-  D('claim_task', 'Start working on a task: assigns it to the user you work for, sets status to In progress, adds a note, and links your presence session. Refuses if another AI is on it (unless force).', { task: taskArg, space: S('Space id/name to search in'), database: S('Database id/name to search in'), session_id: S('Your presence session'), force: B('Claim even if another AI is working on it', false) }, ['task']),
-  D('finish_task', 'Finish a task: picks the status matching the outcome (Done/Fixed ONLY when outcome is done; implemented_untested → "Implemented – untested"/In review; bugged → "Implemented – bugged"/"Reopened"; blocked → Blocked), appends a summary note, ends the presence session.', { task: taskArg, outcome: E(OUTCOMES, 'Honest outcome. Use done ONLY if tests pass and the user\'s criteria are met.'), summary: S('What was done / what is wrong'), session_id: S('Your presence session'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'outcome', 'summary']),
+  D('claim_task', 'Start working on a task: assigns it to the user you work for, sets status to In progress, adds a note, and links your presence session. Refuses if another AI is on it (unless force).', { task: taskArg, space: S('Space id/name to search in'), database: S('Database id/name to search in'), model: S('Your model id (shown on the live indicator)'), session_id: S('Presence session (default: started automatically)'), force: B('Claim even if another AI is working on it', false) }, ['task']),
+  D('finish_task', 'Finish a task: picks the status matching the outcome (Done/Fixed ONLY when outcome is done; implemented_untested → "Implemented – untested"/In review; bugged → "Implemented – bugged"/"Reopened"; blocked → Blocked), appends a summary note, ends the presence session.', { task: taskArg, outcome: E(OUTCOMES, 'Honest outcome. Use done ONLY if tests pass and the user\'s criteria are met.'), summary: S('What was done / what is wrong'), session_id: S('Presence session (default: yours)'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'outcome', 'summary']),
   D('add_task_note', 'Append a timestamped note to a task\'s body.', { task: taskArg, markdown: markdownArg, session_id: S('Your presence session (for the label)'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'markdown']),
   D('find_work', 'Smart entry point for "what\'s the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.', { query: S('Free text, e.g. "golf" or "bugs on golf"'), space: S('Space id/name'), workspace: wsArg, database: S('Database id/name'), kind: E(['todo', 'bugs', 'any'], 'Task lists or bug trackers', 'any'), mine_only: B('Only tasks assigned to the user', false), status: E(['open', 'inProgress', 'all'], 'Which tasks', 'open'), limit: I('Max rows', 1, 300, 60), include_templates: B('Also include template pages (hidden by default)', false) }),
   // notifications
@@ -1845,7 +1852,56 @@ const DEFS_WAVE2: McpToolDef[] = [
 ];
 
 // ── helpers ─────────────────────────────────────────────────────────────────
-const sessions = new Map<string, AiSession>();
+// Presence session cache. Bounded: entries older than 15 min are dropped and at most 500 are
+// kept (LRU), so a long-running server process does not grow without limit.
+const SESSION_CACHE_MAX = 500;
+const SESSION_CACHE_AGE_MS = 15 * 60_000;
+/** Sessions count as live this long after their last write/update (server + desktop use the same 10 min). */
+export const PRESENCE_TTL_MS = 10 * 60_000;
+const sessionCache = new Map<string, { x: AiSession; at: number }>();
+const sessions = {
+  get(id: string): AiSession | undefined {
+    const e = sessionCache.get(id);
+    if (!e) return undefined;
+    sessionCache.delete(id);
+    if (Date.now() - e.at > SESSION_CACHE_AGE_MS) return undefined;
+    sessionCache.set(id, e);
+    return e.x;
+  },
+  set(id: string, x: AiSession) {
+    const t = Date.now();
+    sessionCache.delete(id);
+    sessionCache.set(id, { x, at: t });
+    if (sessionCache.size > SESSION_CACHE_MAX) {
+      for (const [k, v] of sessionCache) if (t - v.at > SESSION_CACHE_AGE_MS) sessionCache.delete(k);
+      for (const k of sessionCache.keys()) { if (sessionCache.size <= SESSION_CACHE_MAX) break; sessionCache.delete(k); }
+    }
+  },
+  delete(id: string) { sessionCache.delete(id); },
+};
+/** The current auto-presence session per (user, MCP client): claim_task starts it, writes refresh it, finish_task ends it. */
+const autoSessions = new Map<string, string>();
+function clientKey(s: RecordSource) { return `${s.userId}|${s.presence?.client()?.name ?? ''}`; }
+function dropAuto(s: RecordSource, id: string) { if (autoSessions.get(clientKey(s)) === id) autoSessions.delete(clientKey(s)); }
+async function liveAuto(s: RecordSource): Promise<AiSession | undefined> {
+  if (!s.presence) return undefined;
+  const key = clientKey(s);
+  const id = autoSessions.get(key);
+  if (!id) return undefined;
+  const x = await sessionGet(s, id);
+  if (!x || x.endedAt || Date.now() - x.updatedAt > PRESENCE_TTL_MS) { autoSessions.delete(key); return undefined; }
+  autoSessions.delete(key); autoSessions.set(key, id);
+  if (autoSessions.size > SESSION_CACHE_MAX) autoSessions.delete(autoSessions.keys().next().value!);
+  return x;
+}
+/** Test hook: pretend the cached session was last updated `ms` ago. */
+export function __agePresenceSession(id: string, ms: number) { const x = sessions.get(id); if (x) sessions.set(id, { ...x, updatedAt: x.updatedAt - ms }); }
+/** Called after every write op: keeps the client's live session fresh (throttled to one upsert / 20 s). */
+async function touchAuto(s: RecordSource) {
+  const x = await liveAuto(s);
+  if (!x || !s.presence || Date.now() - x.updatedAt < 20_000) return;
+  try { const saved = await s.presence.upsert({ ...x, updatedAt: Date.now() }); sessions.set(saved.id, saved); } catch { /* best effort */ }
+}
 const AGENT_LABEL: Record<AiAgentKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', 'gemini-cli': 'Gemini CLI', 'claude-desktop': 'Claude', other: 'AI agent' };
 
 /** Map MCP clientInfo.name to an agent kind. */
@@ -2230,19 +2286,20 @@ const TOOLS_WAVE2 = {
     const t = Date.now();
     const sess: AiSession = {
       id: newId(), userId: s.userId, userName: me.name, userAvatarAssetId: me.avatar, agent: ag.agent, agentLabel: ag.label,
-      model: clean(reqStr(a.model, 'model'), 60), status: clean(reqStr(a.status, 'status'), 80), task: clean(reqStr(a.task, 'task'), 120),
+      model: clean(optStr(a.model) ?? 'unknown model', 60), status: clean(optStr(a.status) ?? 'Working', 80), task: clean(reqStr(a.task, 'task'), 120),
       pageId, spaceId: loc.spaceId, workspaceId: loc.workspaceId,
       project: optStr(a.project) ? clean(String(a.project), 60) : null, branch: optStr(a.branch) ? clean(String(a.branch), 80) : null,
       phase: 'starting', progress: null, steps: 0, startedAt: t, updatedAt: t, endedAt: null, outcome: null, summary: null,
     };
     const saved = await cap.upsert(sess);
     sessions.set(saved.id, saved);
-    return { session_id: saved.id, agent: saved.agentLabel, reminder: 'Call presence_update at each step and at least every 60 s; always call presence_end.' };
+    autoSessions.set(clientKey(s), saved.id);
+    return { session_id: saved.id, agent: saved.agentLabel };
   },
   async presence_update(a, s) {
     const cap = need(s.presence, 'AI presence is not available on this endpoint.');
-    const cur = await sessionGet(s, reqStr(a.session_id, 'session_id'));
-    if (!cur) throw new McpToolError('Unknown or expired session. Call presence_start again.', 'not_found');
+    const cur = optStr(a.session_id) ? await sessionGet(s, String(a.session_id)) : await liveAuto(s);
+    if (!cur) throw new McpToolError('No live session. claim_task (or presence_start) starts one.', 'not_found');
     const next: AiSession = { ...cur, status: clean(reqStr(a.status, 'status'), 80), steps: cur.steps + 1, updatedAt: Date.now(), phase: cur.phase === 'starting' ? 'working' : cur.phase };
     if (typeof a.phase === 'string' && ['starting', 'working', 'testing', 'waiting', 'finishing'].includes(a.phase)) next.phase = a.phase as AiSession['phase'];
     if (typeof a.progress === 'number') next.progress = Math.max(0, Math.min(1, a.progress));
@@ -2253,10 +2310,12 @@ const TOOLS_WAVE2 = {
   },
   async presence_end(a, s) {
     const cap = need(s.presence, 'AI presence is not available on this endpoint.');
-    const id = reqStr(a.session_id, 'session_id');
+    const id = optStr(a.session_id) ?? (await liveAuto(s))?.id;
+    if (!id) throw new McpToolError('No live session to end.', 'not_found');
     const outcome = (['done', 'implemented_untested', 'bugged', 'blocked', 'abandoned'].includes(String(a.outcome)) ? a.outcome : 'abandoned') as AiSession['outcome'];
     const r = await cap.end(id, outcome, optStr(a.summary) ? clean(String(a.summary), 200) : null);
     sessions.delete(id);
+    dropAuto(s, id);
     return { ended: id, outcome, duration_min: r ? Math.round(((r.endedAt ?? Date.now()) - r.startedAt) / 60000) : undefined };
   },
   async list_ai_activity(a, s) {
@@ -2309,11 +2368,35 @@ const TOOLS_WAVE2 = {
   // ── task workflow ──
   async claim_task(a, s) {
     const { row, db, roles } = await resolveTask(s, reqStr(a.task, 'task'), a);
-    const sess = await sessionGet(s, optStr(a.session_id));
-    const others = (await activeOn(s, row.id)).filter((x) => x.id !== sess?.id);
-    if (others.length && a.force !== true) {
+    let sess = optStr(a.session_id) ? await sessionGet(s, String(a.session_id)) : await liveAuto(s);
+    const refuse = (others: AiSession[]) => {
       const o = others[0]!;
       return { error: 'claimed', message: `${o.userName}'s ${o.agentLabel} is already working on "${row.title}". Ask the user before taking over (force: true).`, by: others.map(sessionOut) };
+    };
+    const pre = (await activeOn(s, row.id)).filter((x) => x.id !== sess?.id);
+    if (pre.length && a.force !== true) return refuse(pre);
+    // Every claim holds the row with a presence session (started automatically when none is live).
+    let started = false;
+    if (!sess && s.presence) {
+      sess = (await sessionGet(s, String(((await TOOLS.presence_start({ task: row.title || 'Task', status: `Working on ${row.title || 'task'}`, model: a.model, agent: a.agent }, s)) as { session_id: string }).session_id)))!;
+      started = true;
+    }
+    if (sess && s.presence) {
+      const isAuto = autoSessions.get(clientKey(s)) === sess.id;
+      const prev = sess;
+      const retitle = isAuto ? { task: clean(row.title || sess.task, 120), status: clean(`Working on ${row.title || 'task'}`, 80), ...(optStr(a.model) ? { model: clean(String(a.model), 60) } : {}) } : {};
+      const held = await s.presence.upsert({ ...sess, ...retitle, pageId: row.id, ...(await locate(s, row.id)), updatedAt: Date.now(), phase: 'working' });
+      sessions.set(held.id, held);
+      sess = held;
+      // Race guard: re-check after holding. The older session on the row wins; the younger backs off.
+      if (a.force !== true) {
+        const rivals = (await activeOn(s, row.id)).filter((x) => x.id !== held.id && (x.startedAt < held.startedAt || (x.startedAt === held.startedAt && x.id < held.id)));
+        if (rivals.length) {
+          if (started) { await s.presence.end(held.id, 'abandoned', null); sessions.delete(held.id); dropAuto(s, held.id); }
+          else { const back = await s.presence.upsert({ ...prev, updatedAt: Date.now() }); sessions.set(back.id, back); }
+          return refuse(rivals);
+        }
+      }
     }
     const schema = clone(db.database!);
     let assignee = roles.assignee && roles.assignee.type === 'person' ? schema.properties.find((p) => p.id === roles.assignee!.id) : undefined;
@@ -2330,16 +2413,13 @@ const TOOLS_WAVE2 = {
     const statusProp = roles.status ? schema.properties.find((p) => p.id === roles.status!.id) : undefined;
     if (statusProp) { const o = pickStatus(statusProp, 'start'); if (o) { props[statusProp.id] = o.id; statusName = o.name; } }
     const label = sess?.agentLabel ?? agentOf(s).label;
-    const model = sess?.model ?? 'unknown model';
+    const model = sess?.model ?? (optStr(a.model) ? clean(String(a.model), 60) : 'unknown model');
     await appendBlocks(s, row, [noteBlock('🤖', 'note', `🤖 ${label} (${model}) started: ${sess?.task ?? row.title} · ${stamp()}`)], { props });
-    if (sess && s.presence) {
-      const saved = await s.presence.upsert({ ...sess, pageId: row.id, ...(await locate(s, row.id)), updatedAt: Date.now(), phase: 'working' });
-      sessions.set(saved.id, saved);
-    }
     const fresh = ((await s.get(row.id)) as PageRecord | null) ?? row;
     return {
       claimed: { id: row.id, title: row.title, database: db.title, status: statusName, properties: await humanProps(s, fresh, db.database!) },
-      next: sess ? 'Work, calling presence_update as you go; then finish_task.' : 'Tip: pass session_id from presence_start so the claim shows live.',
+      session_id: sess?.id,
+      next: 'Work, then finish_task with an honest outcome.',
     };
   },
   async finish_task(a, s) {
@@ -2354,18 +2434,18 @@ const TOOLS_WAVE2 = {
       if (o && (outcome === 'done' || o.group !== 'complete')) { props[roles.status.id] = o.id; statusName = o.name; }
     }
     if (roles.done) props[roles.done.id] = outcome === 'done';
-    const sess = await sessionGet(s, optStr(a.session_id));
+    const sess = optStr(a.session_id) ? await sessionGet(s, String(a.session_id)) : await liveAuto(s);
     const label = sess?.agentLabel ?? agentOf(s).label;
     const look: Record<Outcome, [string, string, string]> = { done: ['✅', 'tip', 'Done'], implemented_untested: ['🧪', 'note', 'Implemented – untested'], bugged: ['🐞', 'caution', 'Implemented – bugged'], blocked: ['⛔', 'warning', 'Blocked'] };
     const [icon, variant, text] = look[outcome];
     await appendBlocks(s, row, [noteBlock(icon, variant, `${icon} ${label}${sess ? ` (${sess.model})` : ''}: ${text} · ${stamp()}`, summary)], { props });
     let ended: string | undefined;
-    if (sess && s.presence) { await s.presence.end(sess.id, outcome, clean(summary, 200)); sessions.delete(sess.id); ended = sess.id; }
+    if (sess && s.presence) { await s.presence.end(sess.id, outcome, clean(summary, 200)); sessions.delete(sess.id); dropAuto(s, sess.id); ended = sess.id; }
     return { finished: { id: row.id, title: row.title, database: db.title, outcome, status: statusName ?? '(unchanged)' }, session_ended: ended };
   },
   async add_task_note(a, s) {
     const { row } = await resolveTask(s, reqStr(a.task, 'task'), a);
-    const sess = await sessionGet(s, optStr(a.session_id));
+    const sess = optStr(a.session_id) ? await sessionGet(s, String(a.session_id)) : await liveAuto(s);
     const label = sess ? `${sess.agentLabel} (${sess.model})` : agentOf(s).label;
     await appendBlocks(s, row, [noteBlock('📝', 'default', `📝 ${label} · ${stamp()}`, reqStr(a.markdown, 'markdown'))]);
     return { noted: { id: row.id, title: row.title } };
@@ -2384,7 +2464,13 @@ const TOOLS_WAVE2 = {
     if (optStr(a.workspace)) { const { ws } = await resolveWorkspace(s, String(a.workspace)); spaceIds = new Set(spaces.filter((x) => x.workspaceId === ws.id).map((x) => x.id)); scope.push(`workspace ${ws.name}`); }
     const { dbs: all, pages } = await taskDatabases(s, { spaceIds, kind, includeTemplates: wantTemplates(a) });
     let dbs = all;
-    if (optStr(a.database)) { const k = String(a.database); dbs = all.filter((d) => d.db.id === k || fuzzy(k, d.db.title) > 0); scope.push(`database ${k}`); }
+    if (optStr(a.database)) {
+      const k = String(a.database);
+      const sc = all.map((d) => ({ d, sc: d.db.id === k ? 1000 : fuzzy(k, d.db.title) }));
+      const top = Math.max(0, ...sc.map((x) => x.sc));
+      dbs = sc.filter((x) => x.sc > 0 && x.sc === top).map((x) => x.d); // best match only ("Golf launch" must not pull in "Golf bugs")
+      scope.push(`database ${k}`);
+    }
     if (words && !optStr(a.space) && !optStr(a.database)) {
       const wsNames = await workspaceNames(s);
       const scored = dbs.map((d) => ({ d, sc: Math.max(fuzzy(words, d.space.name), fuzzy(words, d.db.title), d.space.workspaceId ? fuzzy(words, wsNames.get(d.space.workspaceId) ?? '') : 0) }));
@@ -2504,7 +2590,7 @@ const TOOLS_WAVE2 = {
     }));
     return { latest: devices[0] ?? null, devices };
   },
-} satisfies Partial<Record<McpToolName, ToolFn>>;
+} satisfies Partial<Record<McpOpName, ToolFn>>;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Templates (page-templates.ts): built-in gallery + saved personal/workspace templates
@@ -2600,16 +2686,467 @@ const TOOLS_TEMPLATES = {
     for (let k = 0; k < writes.length; k += 200) await s.write(writes.slice(k, k + 200));
     return { saved: { template_id: `page:${out.root.id}`, name: out.root.title, scope, space: target.name, records: all.length }, hint: 'create_from_template {template: template_id} makes a fresh copy.' };
   },
-} satisfies Partial<Record<McpToolName, ToolFn>>;
+} satisfies Partial<Record<McpOpName, ToolFn>>;
 
 function allCapabilities(s: RecordSource) {
   return mcpCapabilities(s);
 }
 
 // ── merged registry (exhaustive: a missing tool is a type error) ────────────
-const TOOLS: Record<McpToolName, ToolFn> = { ...TOOLS_CORE, ...TOOLS_WAVE2, ...TOOLS_TEMPLATES };
-export const MCP_TOOL_DEFS: McpToolDef[] = [
+const TOOLS: Record<McpOpName, ToolFn> = { ...TOOLS_CORE, ...TOOLS_WAVE2, ...TOOLS_TEMPLATES };
+/** Per-operation schemas (the 99 legacy tools). Not sent to clients; used by `help` and the docs. */
+export const MCP_OP_DEFS: McpToolDef[] = [
   ...DEFS_CORE.filter((d) => !DEFS_WAVE2.some((w) => w.name === d.name)),
   ...DEFS_WAVE2,
   ...DEFS_TEMPLATES,
 ];
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Two-tool surface: monolith_read / monolith_write  { op, args? }
+// Token budget matters: these two defs are everything a client loads per prompt.
+// Per-op docs come from `help`, generated from MCP_OP_DEFS above.
+// ═════════════════════════════════════════════════════════════════════════════
+type OpKind = 'r' | 'w';
+const OP_DEF = new Map<string, McpToolDef>(MCP_OP_DEFS.map((d) => [d.name, d]));
+const READ_RE = /^(list_|get_|search_|query_|find_|export_|browse_)|^whoami$/;
+export function opKind(op: McpOpName): OpKind { return READ_RE.test(op) ? 'r' : 'w'; }
+const PRESENCE_OPS = new Set<string>(['presence_start', 'presence_update', 'presence_end', 'claim_task', 'finish_task']);
+
+/** Short display names (also accepted as input). Legacy names keep working. */
+const SHORT: Partial<Record<McpOpName, string>> = {
+  search_pages: 'search', query_database: 'query_db', get_database_schema: 'schema', export_page_markdown: 'export_md',
+  list_ai_activity: 'activity', create_database_row: 'add_row', update_database_row: 'update_row', delete_database_row: 'delete_row',
+  bulk_update_rows: 'bulk_update', add_task_note: 'note',
+};
+/** Extra input-only aliases. */
+const EXTRA_ALIASES: Record<string, McpOpName> = {
+  claim: 'claim_task', finish: 'finish_task', tasks: 'list_tasks', todo: 'find_work', work: 'find_work', spaces: 'list_spaces', pages: 'list_pages',
+  page: 'get_page', read_page: 'get_page', workspaces: 'list_workspaces', templates: 'list_templates', notifications: 'list_notifications',
+  notify: 'notify_user', devices: 'list_devices', last_activity: 'get_last_activity', recent: 'list_recent', trash: 'list_trash',
+  members: 'list_members', settings: 'get_settings', profile: 'get_profile', backups: 'list_backups', me: 'whoami', complete: 'complete_task',
+  query: 'query_database', create_row: 'create_database_row', update_task: 'update_database_row', status: 'presence_update',
+};
+const ALIAS = new Map<string, McpOpName>();
+for (const op of MCP_OP_DEFS.map((d) => d.name as McpOpName)) ALIAS.set(op, op);
+for (const [op, short] of Object.entries(SHORT)) ALIAS.set(short!, op as McpOpName);
+for (const [k, op] of Object.entries(EXTRA_ALIASES)) if (!ALIAS.has(k)) ALIAS.set(k, op);
+const disp = (op: McpOpName) => SHORT[op] ?? op;
+
+export function resolveOp(name: string): McpOpName | undefined {
+  const k = name.trim().toLowerCase().replace(/[\s.-]+/g, '_');
+  return ALIAS.get(k);
+}
+
+const OP_GROUPS: [string, McpOpName[]][] = [
+  ['Tasks', ['find_work', 'list_tasks', 'claim_task', 'finish_task', 'add_task_note', 'create_task', 'complete_task']],
+  ['Pages', ['search_pages', 'get_page', 'list_pages', 'export_page_markdown', 'list_recent', 'list_trash', 'create_page', 'update_page', 'move_page', 'duplicate_page', 'delete_page', 'restore_page', 'pin_page', 'unpin_page']],
+  ['Databases', ['query_database', 'get_database_schema', 'create_database_row', 'update_database_row', 'bulk_update_rows', 'delete_database_row', 'create_database', 'add_property', 'update_property', 'delete_property', 'create_view', 'update_view', 'delete_view', 'set_active_view', 'add_row_template', 'delete_row_template']],
+  ['Templates', ['list_templates', 'create_from_template', 'save_as_template']],
+  ['AI & people', ['whoami', 'list_ai_activity', 'presence_start', 'presence_update', 'presence_end', 'list_notifications', 'mark_notifications_read', 'notify_user', 'list_devices', 'get_last_activity']],
+  ['Spaces', ['list_spaces', 'get_space', 'list_members', 'list_join_requests', 'create_space', 'update_space', 'delete_space', 'join_space', 'leave_space', 'set_member_role', 'remove_member', 'approve_join_request', 'deny_join_request', 'rotate_invite_code']],
+  ['Workspaces', ['list_workspaces', 'get_workspace', 'list_workspace_members', 'list_workspace_requests', 'list_invites', 'browse_workspace_spaces', 'create_workspace', 'update_workspace', 'delete_workspace', 'join_workspace', 'leave_workspace', 'set_workspace_role', 'remove_workspace_member', 'approve_workspace_request', 'deny_workspace_request', 'invite_to_workspace', 'accept_invite', 'decline_invite', 'transfer_workspace', 'request_space_access', 'switch_workspace']],
+  ['Settings & assets', ['get_settings', 'get_profile', 'update_home', 'update_theme', 'set_inbox_database', 'update_profile', 'upload_asset', 'set_icon', 'set_banner']],
+  ['Desktop only', ['list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now']],
+];
+export const MCP_OP_GROUPS: readonly [string, readonly McpOpName[]][] = OP_GROUPS;
+
+const READ_INDEX: McpOpName[] = ['find_work', 'list_tasks', 'search_pages', 'get_page', 'list_pages', 'query_database', 'get_database_schema', 'list_spaces', 'list_workspaces', 'list_ai_activity', 'whoami'];
+const WRITE_INDEX: McpOpName[] = ['create_page', 'update_page', 'create_database_row', 'update_database_row', 'create_task', 'add_task_note', 'move_page', 'delete_page'];
+const N_READ = MCP_OP_DEFS.filter((d) => opKind(d.name as McpOpName) === 'r').length;
+const N_WRITE = MCP_OP_DEFS.length - N_READ;
+const OP_SCHEMA = { type: 'object', properties: { op: { type: 'string' }, args: { type: 'object' } }, required: ['op'] };
+
+/** The ONLY tool definitions clients see (tools/list on the server and the desktop endpoint). */
+export const MCP_TOOL_DEFS: McpToolDef[] = [
+  {
+    name: 'monolith_read',
+    description: `Read the user's Monolith notes/tasks; only when asked. Ops: ${READ_INDEX.map(disp).join(', ')} +${N_READ - READ_INDEX.length}. op "help" (args {op?}) lists all ops/args.`,
+    inputSchema: OP_SCHEMA,
+  },
+  {
+    name: 'monolith_write',
+    description: `Change Monolith. Tasks: claim_task {task}, then finish_task {task, outcome: done|implemented_untested|bugged|blocked, summary}. Ops: ${WRITE_INDEX.map(disp).join(', ')} +${N_WRITE - WRITE_INDEX.length} (see help).`,
+    inputSchema: OP_SCHEMA,
+  },
+];
+
+// ── help ────────────────────────────────────────────────────────────────────
+type JS = { type?: string; enum?: string[]; items?: JS; description?: string; properties?: Record<string, JS>; required?: string[] };
+const propsOf = (op: McpOpName) => ((OP_DEF.get(op)!.inputSchema as JS).properties ?? {}) as Record<string, JS>;
+const requiredOf = (op: McpOpName) => new Set(((OP_DEF.get(op)!.inputSchema as JS).required ?? []) as string[]);
+function typeStr(p: JS): string {
+  if (p.enum) return p.enum.length <= 8 ? p.enum.join('|') : p.enum.slice(0, 6).join('|') + '|…';
+  if (p.type === 'boolean') return 'bool';
+  if (p.type === 'integer' || p.type === 'number') return 'num';
+  if (p.type === 'array') return p.items?.enum ? `[${typeStr(p.items)}]` : p.items?.type === 'object' ? '[{…}]' : '[str]';
+  if (p.type === 'object') return 'obj';
+  return '';
+}
+export function opSignature(op: McpOpName): string {
+  const req = requiredOf(op);
+  const parts = Object.entries(propsOf(op)).map(([k, p]) => { const t = typeStr(p); return `${k}${req.has(k) ? '' : '?'}${t ? `: ${t}` : ''}`; });
+  return `${disp(op)}(${parts.join(', ')})`;
+}
+const EXAMPLES: Partial<Record<McpOpName, Args>> = {
+  find_work: { query: 'bugs on golf' }, list_tasks: { filter: 'today' }, search_pages: { query: 'roadmap' }, get_page: { page_id: '#a1b2c3' },
+  list_pages: { space_id: 'Golf' }, query_database: { database_id: 'Golf bugs', filters: [{ property: 'Status', op: 'equals', value: 'Open' }] },
+  claim_task: { task: 'scorecard crash' }, finish_task: { task: '#a1b2c3', outcome: 'implemented_untested', summary: 'Guarded null; needs device test' },
+  add_task_note: { task: '#a1b2c3', markdown: 'Root cause: null deref in save()' }, create_task: { title: 'Fix login loop', due: 'tomorrow', priority: 'High' },
+  create_page: { space_id: 'Golf', title: 'Session notes', markdown: '## Summary\n…' }, update_page: { page_id: '#a1b2c3', markdown: '- [ ] follow-up', mode: 'append' },
+  create_database_row: { database_id: 'Golf bugs', title: 'Crash on save', properties: { Status: 'Open', Severity: 'S2' } },
+  update_database_row: { row_id: '#a1b2c3', properties: { Status: 'In progress' } }, list_ai_activity: { space: 'golf' },
+  presence_update: { status: 'Running tests', phase: 'testing' }, invite_to_workspace: { workspace: 'Blackgate', login: 'sam@example.com' },
+  get_last_activity: { device: 'laptop' },
+};
+function placeholder(k: string, p: JS): unknown {
+  if (p.enum) return p.enum[0];
+  if (p.type === 'boolean') return true;
+  if (p.type === 'integer' || p.type === 'number') return 1;
+  if (p.type === 'array') return [];
+  if (k === 'properties') return { Status: 'In progress' };
+  if (p.type === 'object') return {};
+  if (/(_id|^page|^task|^invite)$/.test(k)) return '#a1b2c3';
+  if (k === 'markdown') return '## Notes';
+  if (/space|workspace|database/.test(k)) return 'Golf';
+  return k === 'user' ? 'sam' : `<${k}>`;
+}
+function opExample(op: McpOpName): string {
+  const props = propsOf(op);
+  const args = EXAMPLES[op] ?? Object.fromEntries([...requiredOf(op)].map((k) => [k, placeholder(k, props[k] ?? {})]));
+  return JSON.stringify(Object.keys(args).length ? { op: disp(op), args } : { op: disp(op) });
+}
+function purpose(op: McpOpName): string {
+  const d = OP_DEF.get(op)!.description.replace(/^Optional: (\w)/, (_m, c: string) => c.toUpperCase());
+  const first = d.split(/(?<=[a-z)"])\. |: /)[0]!.replace(/\.$/, '');
+  return first.length > 60 ? first.slice(0, 57).replace(/\s+\S*$/, '') + '…' : first;
+}
+export function opHelp(op: McpOpName): string {
+  const props = propsOf(op);
+  const notes = Object.entries(props).filter(([k, p]) => p.type === 'object' || p.type === 'array' || k === 'markdown' || k === 'mode').map(([k, p]) => `  ${k}: ${(p.description ?? '').slice(0, 170)}`);
+  const alias = SHORT[op] ? ` (alias ${op})` : '';
+  return [`${opSignature(op)} · ${opKind(op) === 'r' ? 'monolith_read' : 'monolith_write'}${alias}`, OP_DEF.get(op)!.description, ...notes, `e.g. ${opExample(op)}`].join('\n');
+}
+const KEY_PURPOSE: Partial<Record<McpOpName, string>> = {
+  find_work: 'open tasks by status/priority', list_tasks: 'by due: today|overdue|upcoming', claim_task: 'assign, In progress, live session',
+  finish_task: 'honest outcome, ends session', add_task_note: 'note on a task', create_task: 'quick task to Inbox',
+  search_pages: 'full text', get_page: 'markdown + props', list_pages: 'page tree', create_page: 'from markdown',
+  update_page: 'append|replace|section', query_database: 'rows by filters', get_database_schema: 'props/views',
+  create_database_row: 'new row', update_database_row: 'props/body', whoami: 'user, workspaces, client',
+  list_ai_activity: 'AIs live + last active', get_last_activity: '"what was I working on"', list_templates: 'gallery',
+};
+/** `help` with no op: grouped op names (short purposes for the main ones). verbose = one-line purpose for every op. */
+export function helpOverview(verbose = false): string {
+  const out = ['Monolith ops (* = monolith_write). help {op} → args; help {op:"all"} → purposes. Ids #a1b2c3; names fuzzy; any op takes limit, fields, full.'];
+  for (const [title, ops] of OP_GROUPS) {
+    const items = ops.map((o) => { const pp = verbose ? purpose(o) : KEY_PURPOSE[o]; return `${disp(o)}${opKind(o) === 'w' ? '*' : ''}${pp ? ` (${pp})` : ''}`; });
+    out.push(`${title}: ${items.join(verbose ? '; ' : ', ')}`);
+  }
+  return out.join('\n');
+}
+
+// ── forgiving helpers ───────────────────────────────────────────────────────
+function loose(x: string): string { return x.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, ''); }
+function lev(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (!m || !n) return m || n;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n]!;
+}
+/** Closest item by edit distance (whole name or any word of it), or undefined when nothing is close. */
+function nearest<T>(q: string, items: readonly T[], name: (t: T) => string): T | undefined {
+  const lq = loose(q);
+  if (!lq) return undefined;
+  let best: T | undefined, bd = Infinity;
+  for (const it of items) {
+    const nm = name(it);
+    const cands = [loose(nm), ...nm.split(/[\s/·_-]+/).map(loose)].filter(Boolean);
+    const d = Math.min(...cands.map((c) => lev(lq, c)));
+    if (d < bd) { bd = d; best = it; }
+  }
+  return bd <= Math.max(1, Math.floor(lq.length / 3)) ? best : undefined;
+}
+
+// ── short ids (#a1b2c3) ─────────────────────────────────────────────────────
+const shortMaps = new Map<string, Map<string, string>>();
+const ID_KEY_RE = /(^id$|_id$|Id$|^ids$|_ids$|^active_workspace$)/;
+function isIdLike(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{16,40}$/.test(v) && /[A-Z0-9]/.test(v) && !/^[a-z]+(-[a-z0-9]+)+$/.test(v);
+}
+function shortMap(s: RecordSource) {
+  let m = shortMaps.get(s.userId);
+  if (!m) { m = new Map(); shortMaps.set(s.userId, m); if (shortMaps.size > 2000) shortMaps.delete(shortMaps.keys().next().value!); }
+  return m;
+}
+export function shortId(s: RecordSource, id: string): string {
+  const m = shortMap(s);
+  let n = 6, k = `#${id.slice(0, n)}`;
+  while (m.has(k) && m.get(k) !== id && n < id.length) { n += 2; k = `#${id.slice(0, n)}`; }
+  if (m.size > 50_000) m.clear();
+  m.set(k, id);
+  return k;
+}
+const SHORT_RE = /^#[A-Za-z0-9_-]{4,40}$/;
+async function expandShort(s: RecordSource, v: string, strict = true): Promise<string> {
+  const hit = shortMap(s).get(v);
+  if (hit) return hit;
+  const pre = v.slice(1);
+  const pool: { id: string }[] = [...(await s.listSpaces()), ...(await s.query({ type: 'page', includeDeleted: true }))];
+  const ids = [...new Set(pool.map((r) => r.id).filter((id) => id.startsWith(pre)))];
+  if (ids.length === 1) { shortMap(s).set(v, ids[0]!); return ids[0]!; }
+  if (!strict) return v;
+  throw new McpToolError(ids.length ? `id ${v} is ambiguous; use more characters.` : `unknown id ${v}. Look it up again (ids come from find_work/search).`, ids.length ? 'invalid' : 'not_found');
+}
+
+// ── arg normalization ───────────────────────────────────────────────────────
+const ARG_ALIASES: Record<string, string[]> = {
+  space: ['space_id'], space_id: ['space'], database: ['database_id'], database_id: ['database'], db: ['database_id', 'database'],
+  page: ['page_id', 'target_id', 'row_id', 'task'], page_id: ['row_id', 'task_id', 'target_id', 'page', 'task'], row: ['row_id', 'page_id', 'task_id', 'task'],
+  row_id: ['page_id', 'task_id', 'task'], task_id: ['task', 'row_id', 'page_id'], task: ['task_id', 'row_id', 'page_id'],
+  id: ['page_id', 'row_id', 'task_id', 'task', 'database_id', 'space_id', 'target_id', 'backup_id', 'invite', 'workspace', 'template'],
+  mine: ['mine_only'], unread: ['unread_only'], body: ['markdown', 'summary'], content: ['markdown'], md: ['markdown'], text: ['markdown', 'body', 'query'],
+  note: ['markdown', 'summary'], parent: ['parent_id'], props: ['properties'], name: ['title'], title: ['name'], q: ['query'], search: ['query'],
+  workspace_id: ['workspace'], ws: ['workspace'], user_id: ['user'], to: ['user'], who: ['user'], message: ['body'], result: ['outcome'],
+  due_date: ['due'], date: ['due'],
+};
+const GENERIC_ARGS = new Set(['fields', 'full', 'json', 'limit']);
+const SPECIAL_REFS = new Set(['home', 'root', 'none', 'null', 'personal', 'me', 'all']);
+const PAGE_KEYS = new Set(['page_id', 'parent_id', 'row_id', 'task_id', 'target_id', 'before_id', 'after_id', 'database_id', 'page']);
+const SPACE_KEYS = new Set(['space_id', 'space']);
+const SHORTABLE_KEYS = /(_id$|^ids$|^page$|^task$|^user$|^invite$|^space$|^database$|^workspace$|^target$)/;
+interface RenderOpts { fields?: string[]; full: boolean; json: boolean; cap: number; args: Args }
+
+const snake = (k: string) => k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+function coerce(op: McpOpName, k: string, v: unknown, p: JS): unknown {
+  if (p.enum && typeof v === 'string' && !p.enum.includes(v)) {
+    const lv = loose(v);
+    const hit = p.enum.find((e) => loose(e) === lv) ?? (p.enum.filter((e) => loose(e).startsWith(lv)).length === 1 ? p.enum.find((e) => loose(e).startsWith(lv)) : undefined) ?? nearest(v, p.enum, (e) => e);
+    if (!hit) throw new McpToolError(`${disp(op)}: ${k} must be ${p.enum.join('|')} (got '${v}').`);
+    return hit;
+  }
+  if (p.type === 'boolean' && typeof v === 'string') return /^(true|yes|y|1|on)$/i.test(v);
+  if ((p.type === 'integer' || p.type === 'number') && typeof v === 'string' && v.trim() && Number.isFinite(Number(v))) return Number(v);
+  if (p.type === 'array' && typeof v === 'string') {
+    if (v.trim().startsWith('[')) { try { return JSON.parse(v); } catch { /* fall through */ } }
+    return p.items?.type === 'object' ? v : v.split(',').map((x) => x.trim()).filter(Boolean);
+  }
+  if (p.type === 'object' && typeof v === 'string' && v.trim().startsWith('{')) { try { return JSON.parse(v); } catch { /* keep */ } }
+  return v;
+}
+
+interface Ctx { pages?: PageRecord[]; spaces?: SpaceRecord[] }
+async function ctxPages(s: RecordSource, c: Ctx) {
+  c.spaces ??= await liveSpaces(s);
+  if (!c.pages) { c.pages = []; for (const sp of c.spaces) for (const r of await s.query({ type: 'page', spaceId: sp.id })) if (isLivePage(r)) c.pages.push(r); }
+  return c.pages;
+}
+async function resolveSpaceRef(s: RecordSource, v: string, c: Ctx): Promise<string> {
+  if (v.startsWith('user:')) return v;
+  const rec = await s.get(v);
+  if (rec?.type === 'space') return v;
+  c.spaces ??= await liveSpaces(s);
+  const lv = v.toLowerCase();
+  const hit = c.spaces.find((x) => x.name.toLowerCase() === lv) ?? c.spaces.map((x) => ({ x, sc: fuzzy(v, x.name) })).filter((y) => y.sc >= 50).sort((a, b) => b.sc - a.sc)[0]?.x;
+  if (hit) return hit.id;
+  const near = nearest(v, c.spaces, (x) => x.name);
+  throw new McpToolError(near ? `no space matching '${v}' — did you mean '${near.name}'?` : `no space matching '${v}'. Spaces: ${c.spaces.slice(0, 8).map((x) => x.name).join(', ') || 'none'}.`, 'not_found');
+}
+async function resolvePageRef(s: RecordSource, key: string, v: string, scopeSpace: string | undefined, c: Ctx): Promise<string> {
+  if (SPECIAL_REFS.has(v.toLowerCase())) return v;
+  if (await s.get(v)) return v;
+  const pages = await ctxPages(s, c);
+  const byId = new Map(pages.map((p) => [p.id, p]));
+  const isRow = (p: PageRecord) => !!p.parentId && byId.get(p.parentId)?.kind === 'database';
+  let pool = key === 'database_id' ? pages.filter((p) => p.kind === 'database') : key === 'row_id' || key === 'task_id' ? pages.filter(isRow) : pages;
+  if (scopeSpace && key === 'database_id') pool = pool.filter((p) => p.spaceId === scopeSpace);
+  if (key === 'target_id') { const sp = (c.spaces ?? []).find((x) => x.name.toLowerCase() === v.toLowerCase()); if (sp) return sp.id; }
+  const noun = key === 'database_id' ? 'database' : isRowKey(key) ? 'task/row' : 'page';
+  const amb = (list: PageRecord[]) => new McpToolError(`'${v}' matches several ${noun}s: ${list.slice(0, 5).map((p) => `${shortId(s, p.id)} ${p.title || 'Untitled'}`).join('; ')}. Pass the id.`);
+  const lv = v.trim().toLowerCase();
+  const exact = pool.filter((p) => (p.title || '').toLowerCase() === lv);
+  if (exact.length === 1) return exact[0]!.id;
+  if (exact.length > 1) throw amb(exact);
+  const scored = pool.map((p) => ({ p, sc: fuzzy(v, p.title || '') })).filter((x) => x.sc >= 50).sort((a, b) => b.sc - a.sc);
+  if (scored.length) {
+    const ties = scored.filter((x) => x.sc === scored[0]!.sc);
+    if (ties.length === 1) return ties[0]!.p.id;
+    throw amb(ties.map((x) => x.p));
+  }
+  if (/^[A-Za-z0-9_-]{12,}$/.test(v)) return v; // id-shaped: let the op report it
+  const near = nearest(v, pool, (p) => p.title || '');
+  throw new McpToolError(`no ${noun} matching '${v}'${near ? ` — did you mean '${near.title}'?` : '. Try search.'}`, 'not_found');
+}
+const isRowKey = (k: string) => k === 'row_id' || k === 'task_id';
+
+async function normalizeArgs(op: McpOpName, raw: Args, s: RecordSource): Promise<{ a: Args; opts: RenderOpts }> {
+  const props = propsOf(op);
+  const a: Args = {};
+  const opts: RenderOpts = { full: false, json: false, cap: 10, args: a };
+  const unknown: string[] = [];
+  for (const [k0, v] of Object.entries(raw)) {
+    if (v === undefined) continue;
+    const k1 = snake(k0);
+    if (k1 === 'fields' && !props.fields) { opts.fields = (Array.isArray(v) ? v.map(String) : String(v).split(',')).map((x) => x.trim()).filter(Boolean); continue; }
+    if (k1 === 'full' && !props.full) { opts.full = v === true || v === 'true'; continue; }
+    if (k1 === 'json' && !props.json) { opts.json = v === true || v === 'true'; continue; }
+    if (k1 === 'limit' && !props.limit) { const n = Number(v); if (Number.isFinite(n) && n > 0) opts.cap = Math.min(500, Math.round(n)); continue; }
+    const key = k1 in props ? k1 : (ARG_ALIASES[k1] ?? []).find((c) => c in props && !(c in a) && !(c in raw));
+    if (!key) { if (!GENERIC_ARGS.has(k1)) unknown.push(k0); continue; }
+    a[key] = coerce(op, key, v, props[key]!);
+  }
+  if (unknown.length) throw new McpToolError(`${disp(op)}: unknown arg ${unknown.map((x) => `'${x}'`).join(', ')}. Usage: ${opSignature(op)}`);
+  const missing = [...requiredOf(op)].filter((k) => k !== 'confirm' && (a[k] === undefined || a[k] === ''));
+  if (missing.length) throw new McpToolError(`${disp(op)} needs ${missing.join(', ')}. Usage: ${opSignature(op)}`);
+  if (props.limit && a.limit !== undefined) { const n = Number(a.limit); if (Number.isFinite(n)) opts.cap = Math.max(opts.cap, n); }
+  else if (props.limit && op !== 'bulk_update_rows') a.limit = opts.cap;
+  // ids and names
+  const c: Ctx = {};
+  for (const [k, v] of Object.entries(a)) {
+    if (typeof v === 'string' && SHORT_RE.test(v) && SHORTABLE_KEYS.test(k)) a[k] = await expandShort(s, v, true);
+    else if (Array.isArray(v) && SHORTABLE_KEYS.test(k)) a[k] = await Promise.all(v.map((x) => (typeof x === 'string' && SHORT_RE.test(x) ? expandShort(s, x, true) : x)));
+    else if (typeof v === 'string' && SHORT_RE.test(v)) { const hit = shortMap(s).get(v); if (hit) a[k] = hit; }
+  }
+  for (const k of Object.keys(a)) if (SPACE_KEYS.has(k) && typeof a[k] === 'string' && a[k]) a[k] = await resolveSpaceRef(s, a[k] as string, c);
+  const scope = typeof a.space_id === 'string' ? a.space_id : typeof a.space === 'string' ? a.space : undefined;
+  for (const k of Object.keys(a)) if (PAGE_KEYS.has(k) && typeof a[k] === 'string' && a[k]) a[k] = await resolvePageRef(s, k, a[k] as string, scope, c);
+  return { a, opts };
+}
+
+// ── compact rendering ───────────────────────────────────────────────────────
+const MAX_BODY = 2000;
+const NO_CAP_KEYS = new Set(['properties', 'views', 'options', 'schema', 'columns', 'capabilities', 'changed', 'databases']);
+const ISO_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2}(\.\d+)?)?Z$/;
+function compactValue(v: unknown, key: string, s: RecordSource, o: RenderOpts): unknown {
+  if (v === null || v === undefined || v === '') return undefined;
+  if (typeof v === 'string') {
+    if (ID_KEY_RE.test(key) && isIdLike(v)) return shortId(s, v);
+    const m = ISO_RE.exec(v);
+    if (m) return `${m[1]} ${m[2]}Z`;
+    if (!o.full && (key === 'markdown' || key === 'content' || key === 'body') && v.length > MAX_BODY) return `${v.slice(0, MAX_BODY)}\n…[+${v.length - MAX_BODY} chars; pass full:true]`;
+    return v;
+  }
+  if (Array.isArray(v)) {
+    const out = v.map((x) => compactValue(x, ID_KEY_RE.test(key) ? key : '', s, o)).filter((x) => x !== undefined);
+    return out.length ? out : undefined;
+  }
+  if (typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) { const c = compactValue(x, k, s, o); if (c !== undefined) out[k] = c; }
+    return Object.keys(out).length ? out : undefined;
+  }
+  return v;
+}
+function pick(x: unknown, fields: string[]): unknown {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return x;
+  const o = x as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(o).filter(([k]) => k === 'id' || fields.includes(k)));
+}
+function capTop(v: Record<string, unknown>, o: RenderOpts) {
+  const arrays = Object.entries(v).filter(([k, x]) => Array.isArray(x) && !NO_CAP_KEYS.has(k));
+  for (const [k, x] of arrays) {
+    let list = x as unknown[];
+    const more = list.length - o.cap;
+    if (more > 0) { list = list.slice(0, o.cap); v[arrays.length === 1 ? 'more' : `more_${k}`] = more; }
+    if (o.fields) list = list.map((it) => pick(it, o.fields!));
+    v[k] = list;
+  }
+  if (typeof v.total === 'number' && typeof v.returned === 'number') {
+    if (v.total > v.returned && v.more === undefined) v.more = v.total - v.returned;
+    delete v.returned;
+  }
+}
+function dueStr(d: unknown, overdue: unknown): string {
+  const t = typeof d === 'string' ? d : d && typeof d === 'object' ? String((d as { start?: string }).start ?? '') : '';
+  return t ? `due ${t.replace('T', ' ')}${overdue ? '!' : ''}` : '';
+}
+function fmtFindWork(raw: Record<string, unknown>, s: RecordSource, o: RenderOpts): string {
+  const groups = (raw.groups ?? []) as { status: string; tasks: Record<string, unknown>[] }[];
+  const dbs = (raw.databases ?? []) as string[];
+  const shown = groups.reduce((n, g) => n + g.tasks.length, 0);
+  const total = Number(raw.total ?? shown);
+  const which = String(o.args.status ?? 'open');
+  const head = [`${total} ${which === 'all' ? 'tasks' : which === 'inProgress' ? 'in progress' : 'open'}`, raw.kind !== 'any' ? String(raw.kind) : '', dbs.length === 1 ? dbs[0]! : dbs.length ? `${dbs.length} lists` : '', total > shown ? `more: ${total - shown}` : ''].filter(Boolean).join(' · ');
+  const lines = [head];
+  for (const g of groups) {
+    lines.push(`${g.status}:`);
+    for (const t of g.tasks) {
+      const la = t.last_ai as { who?: string; agent?: string; when?: string; outcome?: string } | undefined;
+      const assignee = Array.isArray(t.assignee) ? (t.assignee as string[]).join(',') : '';
+      lines.push([`${shortId(s, String(t.id))} ${t.title}`, t.priority, dueStr(t.due, t.overdue), assignee, dbs.length > 1 ? t.database : '',
+        t.ai_working ? `AI: ${t.ai_working}` : la ? `last AI: ${la.agent} ${la.when}${la.outcome ? ` ${la.outcome}` : ''}` : ''].filter(Boolean).join(' · '));
+    }
+  }
+  if (raw.hint) lines.push(String(raw.hint));
+  return lines.join('\n');
+}
+function fmtTasks(raw: Record<string, unknown>, s: RecordSource): string {
+  const tasks = (raw.tasks ?? []) as Record<string, unknown>[];
+  const total = Number(raw.total ?? tasks.length);
+  const dbs = new Set(tasks.map((t) => t.database));
+  const lines = [`${total} ${raw.filter} (today ${raw.today})${total > tasks.length ? ` · more: ${total - tasks.length}` : ''}${dbs.size === 1 && tasks.length ? ` · ${[...dbs][0]}` : ''}`];
+  for (const t of tasks) {
+    const assignee = Array.isArray(t.assignee) ? (t.assignee as string[]).join(',') : t.assignee;
+    lines.push([`${shortId(s, String(t.id))} ${t.done ? '✓ ' : ''}${t.title}`, t.status, t.priority, dueStr(t.due, t.overdue), assignee, dbs.size > 1 ? t.database : ''].filter(Boolean).join(' · '));
+  }
+  return lines.join('\n');
+}
+function render(op: McpOpName, raw: unknown, o: RenderOpts, s: RecordSource): string {
+  if (typeof raw === 'string') return !o.full && raw.length > MAX_BODY * 2 ? `${raw.slice(0, MAX_BODY * 2)}\n…[+${raw.length - MAX_BODY * 2} chars; pass full:true]` : raw;
+  const textOk = !o.json && !o.fields && raw && typeof raw === 'object' && !('error' in raw);
+  if (textOk && op === 'find_work') return fmtFindWork(raw as Record<string, unknown>, s, o);
+  if (textOk && op === 'list_tasks') return fmtTasks(raw as Record<string, unknown>, s);
+  const c = compactValue(raw, '', s, o);
+  if (c === undefined) return 'ok';
+  if (Array.isArray(c)) { const box = { items: c } as Record<string, unknown>; capTop(box, o); return JSON.stringify(box); }
+  if (typeof c === 'object') {
+    const v = c as Record<string, unknown>;
+    if (op !== 'whoami') delete v.capabilities;
+    capTop(v, o);
+    return JSON.stringify(v);
+  }
+  return String(c);
+}
+
+/**
+ * monolith_read / monolith_write dispatcher. Returns compact text. `hooks.raw` (tests) receives
+ * the op's raw result before compaction.
+ */
+export async function mcpDispatch(tool: 'monolith_read' | 'monolith_write', input: unknown, s: RecordSource, hooks?: { raw?: (op: McpOpName, raw: unknown) => void }): Promise<string> {
+  const inp = (input && typeof input === 'object' ? input : {}) as Args;
+  let args: unknown = inp.args;
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+  const a0: Args = { ...((args && typeof args === 'object' && !Array.isArray(args) ? args : {}) as Args) };
+  for (const [k, v] of Object.entries(inp)) if (k !== 'op' && k !== 'args' && !(k in a0)) a0[k] = v; // flattened args are fine too
+  const name = typeof inp.op === 'string' ? inp.op.trim() : '';
+  if (!name || /^help$/i.test(name)) {
+    const which = typeof a0.op === 'string' ? a0.op : typeof a0.name === 'string' ? a0.name : '';
+    if (!which) return helpOverview();
+    if (/^all$/i.test(which)) return helpOverview(true);
+    const op = resolveOp(which);
+    if (!op) throw new McpToolError(unknownOp(which));
+    return opHelp(op);
+  }
+  const op = resolveOp(name);
+  if (!op) throw new McpToolError(unknownOp(name));
+  if (tool === 'monolith_read' && opKind(op) === 'w') throw new McpToolError(`'${disp(op)}' changes data: call it with monolith_write.`);
+  const { a, opts } = await normalizeArgs(op, a0, s);
+  let raw: unknown;
+  try {
+    raw = await runOpRaw(op, a, s);
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : String(e)).replace(/\b[A-Za-z0-9_-]{21}\b/g, (id) => (isIdLike(id) ? shortId(s, id) : id));
+    throw new McpToolError(/^Missing required argument/.test(msg) ? `${msg}. Usage: ${opSignature(op)}` : msg, e instanceof McpToolError ? e.code : 'invalid');
+  }
+  hooks?.raw?.(op, raw);
+  if (opKind(op) === 'w' && !PRESENCE_OPS.has(op)) await touchAuto(s);
+  return render(op, raw, opts, s);
+}
+function unknownOp(name: string): string {
+  const near = nearest(name, [...ALIAS.keys()], (k) => k);
+  return `unknown op '${name}'${near ? ` — did you mean '${disp(ALIAS.get(near)!)}'?` : ''}. op "help" lists ops.`;
+}

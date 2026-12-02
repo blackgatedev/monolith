@@ -1,5 +1,5 @@
 // AI presence slice: sessions from the server (WS snapshot/updates) + local MCP sessions.
-// Sessions are ephemeral: active ones expire 120 s after their last heartbeat, ended ones
+// Sessions are ephemeral: active ones expire 10 min after their last update, ended ones
 // stay visible for 10 minutes (the "recently finished" section / outcome chips).
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { AiLastActive, AiSession, ID, PageRecord } from '@monolith/shared';
 import { getState } from './index';
 
-const ACTIVE_TTL = 120_000;
+const ACTIVE_TTL = 600_000; // 10 min, matches server AI_TTL_MS and shared PRESENCE_TTL_MS
 const ENDED_TTL = 10 * 60_000;
 
 interface AiState {
@@ -223,13 +223,22 @@ export function modelLabel(model: string): string {
 
 
 // ── Last active · on what ───────────────────────────────────────────────────
+// Stale "active" entries are shown as inactive. The copy must be stable per entry: a fresh object on
+// every selector call makes useShallow's snapshot differ each time → React "Maximum update depth" loop.
+const staleCopy = new WeakMap<AiLastActive, AiLastActive>();
+function asInactive(x: AiLastActive): AiLastActive {
+  let c = staleCopy.get(x);
+  if (!c) { c = { ...x, active: false }; staleCopy.set(x, c); }
+  return c;
+}
+
 /** One entry per AI identity in the workspace: live first, then most recent. */
 export function useAiLastActive(workspaceId: ID | null | undefined): AiLastActive[] {
   return useAiStore(useShallow((s) => {
     const live = new Set(Object.values(s.sessions).filter((x) => isActive(x)).map((x) => laKey(x)));
     return Object.values(s.lastActive)
       .filter((x) => workspaceId === undefined || (x.workspaceId ?? null) === (workspaceId ?? null))
-      .map((x) => (x.active && !live.has(laKey(x)) && Date.now() - x.lastActiveAt > ACTIVE_TTL ? { ...x, active: false } : x))
+      .map((x) => (x.active && !live.has(laKey(x)) && Date.now() - x.lastActiveAt > ACTIVE_TTL ? asInactive(x) : x))
       .sort((a, b) => Number(b.active) - Number(a.active) || b.lastActiveAt - a.lastActiveAt);
   }));
 }

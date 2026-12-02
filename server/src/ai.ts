@@ -10,7 +10,7 @@ import { sendToUsers } from './hub.ts';
 import { notifyAi } from './notify.ts';
 import { getRecord } from './records.ts';
 
-export const AI_TTL_MS = Number(process.env.AI_PRESENCE_TTL_MS) || 120_000;
+export const AI_TTL_MS = Number(process.env.AI_PRESENCE_TTL_MS) || 600_000; // 10 min after the last write/update (MCP writes refresh it)
 const HISTORY_DAYS = Number(process.env.AI_HISTORY_DAYS) || 90;
 const MIN_BROADCAST_MS = 2_000;
 

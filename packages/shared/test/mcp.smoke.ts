@@ -1,7 +1,7 @@
-// Runs EVERY MCP tool against an in-memory RecordSource with all capabilities.
-// Run: npx tsx packages/shared/test/mcp.smoke.ts
-import { runMcpTool, MCP_TOOL_DEFS, mcpInstructions } from '../src/mcp-tools.ts';
-import { MCP_TOOLS } from '../src/protocol.ts';
+// Runs EVERY MCP op through the two dispatchers (monolith_read / monolith_write) against an
+// in-memory RecordSource with all capabilities. Run: npx tsx packages/shared/test/mcp.smoke.ts
+import { runMcpTool, mcpDispatch, MCP_TOOL_DEFS, MCP_OP_DEFS, mcpInstructions, opKind, resolveOp, helpOverview, opHelp, __agePresenceSession } from '../src/mcp-tools.ts';
+import { MCP_OPS as MCP_TOOLS, MCP_TOOLS as LEGACY_ALIAS } from '../src/protocol.ts';
 import type { AnyRecord, AssetRecord, Member, JoinRequest, PageRecord, RecordSource, SpaceRecord, User } from '../src/index.ts';
 import type { BackupInfo } from '../src/bridge.ts';
 import type { AiLastActive, AiSession, AppNotification, WorkspaceRecord, WorkspaceMember, WorkspaceInvite, DeviceActivity, DeviceInfo } from '../src/index.ts';
@@ -65,11 +65,15 @@ const src: RecordSource = {
 const called = new Set<string>();
 let failures = 0;
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const texts = new Map<string, string>();
+const toolFor = (name: string) => (opKind(resolveOp(name)!) === 'r' ? 'monolith_read' : 'monolith_write');
+/** Calls an op through its dispatcher; returns the RAW result (for checks) and records the compact text. */
 async function run(name: string, args: Record<string, unknown> = {}, opts: { expectError?: boolean; quiet?: boolean } = {}): Promise<any> {
   called.add(name);
   try {
-    const r = await runMcpTool(name, args, src);
-    const out = JSON.stringify(r);
+    let r: unknown;
+    const out = await mcpDispatch(toolFor(name), { op: name, args }, src, { raw: (_op, raw) => { r = raw; } });
+    texts.set(name, out);
     if (opts.expectError) { failures++; console.log(`✗ ${name} should have failed: ${out.slice(0, 200)}`); }
     else if (!opts.quiet) console.log(`✓ ${name.padEnd(24)} ${out.length > 260 ? out.slice(0, 260) + '…' : out}`);
     return r;
@@ -369,9 +373,91 @@ const un = await runMcpTool('list_members', { space_id: SP }, bare) as { error?:
 check(un.error === 'unavailable', 'unavailable error shape');
 console.log('instructions:', mcpInstructions(bare));
 
+// ── two-tool surface: defs, help, aliases, forgiving args, short ids ──
+const say = async (tool: 'monolith_read' | 'monolith_write', input: unknown) => mcpDispatch(tool, input, src);
+const fails = async (tool: 'monolith_read' | 'monolith_write', input: unknown, re: RegExp, msg: string) => {
+  try { const out = await say(tool, input); failures++; console.log(`✗ ${msg}: expected error, got ${out.slice(0, 120)}`); }
+  catch (e) { check(re.test((e as Error).message), `${msg} (got: ${(e as Error).message})`); }
+};
+check(MCP_TOOL_DEFS.length === 2 && MCP_TOOL_DEFS.map((d) => d.name).join() === 'monolith_read,monolith_write', 'exactly two tools');
+check(LEGACY_ALIAS === MCP_TOOLS && MCP_OP_DEFS.length === MCP_TOOLS.length, 'MCP_TOOLS alias + one def per op');
+const overview = await say('monolith_read', { op: 'help' });
+const overviewNames = new Set(overview.split('\n').slice(1).flatMap((l) => l.slice(l.indexOf(':') + 1).split(/[,;] /).map((x) => x.trim().split(/[*( ]/)[0]!)));
+for (const op of MCP_TOOLS) {
+  const h = opHelp(op);
+  check(h.includes('(') && h.includes('e.g. {'), `help for ${op}`);
+  check(overviewNames.has(h.split('(')[0]!), `overview lists ${op}`);
+}
+check(helpOverview(true).length > overview.length, 'help all is verbose');
+const hf = await say('monolith_read', { op: 'help', args: { op: 'find_work' } });
+check(hf.startsWith('find_work(query?') && hf.includes('kind?: todo|bugs|any') && hf.includes('e.g.'), 'help {op} signature');
+check((await say('monolith_read', { op: 'help', args: { op: 'search_pages' } })).startsWith('search('), 'help resolves legacy name to short alias');
+check((await say('monolith_read', { op: 'search', args: { query: 'Projects' } })).includes('Projects'), 'short alias op');
+check((await say('monolith_read', { op: 'search_pages', args: { query: 'Projects' } })).includes('Projects'), 'legacy op name via dispatcher');
+check(Array.isArray(((await runMcpTool('search', { query: 'Projects' }, src)) as any).results), 'legacy direct call (alias) returns raw JSON');
+check(Array.isArray(((await runMcpTool('list_spaces', {}, src)) as any).spaces), 'legacy direct call returns raw JSON');
+await fails('monolith_read', { op: 'create_page', args: { title: 'x' } }, /monolith_write/, 'read tool refuses write ops');
+await fails('monolith_read', { op: 'find_wrk' }, /did you mean 'find_work'/, 'unknown op suggests');
+await fails('monolith_read', { op: 'list_pages', args: { space_id: 'golff' } }, /no space matching 'golff' — did you mean 'Golf app'\?/, 'fuzzy space error');
+await fails('monolith_read', { op: 'find_work', args: { kind: 'zzz' } }, /kind must be todo\|bugs\|any/, 'enum error');
+await fails('monolith_read', { op: 'get_page', args: { nope: 1, page_id: P } }, /unknown arg 'nope'.*get_page\(/, 'unknown arg error with usage');
+await fails('monolith_write', { op: 'create_space', args: {} }, /create_space needs name/, 'missing required arg');
+check((await say('monolith_read', { op: 'find_work', args: { space: 'golf', kind: 'bug', status: 'all' } })).includes('bugs'), 'enum fuzzy (bug → bugs) + fuzzy space');
+check((await say('monolith_read', { op: 'list_pages', args: { space: 'Personal' } })).includes('Projects'), 'space name instead of id');
+check((await say('monolith_read', { op: 'get_page', args: { page: 'Projects' } })).includes('"title":"Projects"'), 'page title instead of id');
+// short ids round-trip
+const lp = await say('monolith_read', { op: 'list_pages', args: { space_id: SP } });
+const sid = /"id":"(#[A-Za-z0-9_-]+)"/.exec(lp)?.[1];
+check(sid && sid.length <= 9 && !lp.includes(P), 'outputs carry short ids');
+check(sid && (await say('monolith_read', { op: 'get_page', args: { id: sid } })).includes('"title"'), 'short id resolves on input (+ id alias)');
+check(!/\bnull\b|\n {2}/.test(lp), 'minimal JSON (no nulls, no pretty-printing)');
+// long bodies truncate unless full:true
+await say('monolith_write', { op: 'update_page', args: { page_id: P, markdown: 'x'.repeat(5000), mode: 'append' } });
+const shortBody = await say('monolith_read', { op: 'get_page', args: { page_id: P } });
+const longBody = await say('monolith_read', { op: 'get_page', args: { page_id: P, full: true } });
+check(shortBody.includes('pass full:true') && longBody.length > shortBody.length + 2000, 'body truncation + full');
+const fl = await say('monolith_read', { op: 'list_spaces', args: { fields: 'name' } });
+check(!fl.includes('storage') && fl.includes('"name"'), 'fields arg');
+
+// find_work output budget: 12 tasks → 10 shown, ≤ 350 tokens
+const budgetDb = (await run('create_database', { space_id: golfSpace.id, template: 'todo', title: 'Golf launch', include_starter_rows: false }, { quiet: true })).created.id;
+for (let i = 0; i < 12; i++) await run('create_database_row', { database_id: budgetDb, title: `Launch checklist item number ${i + 1}`, properties: { Priority: i % 2 ? 'High' : 'Medium', Due: `2027-01-${String(10 + i).padStart(2, '0')}`, Assignee: 'me' } }, { quiet: true });
+const fw = await say('monolith_read', { op: 'find_work', args: { database: 'Golf launch' } });
+const fwTokens = Math.ceil(fw.length / 3.7);
+console.log(`find_work (10 of 12 tasks): ${fwTokens} tokens\n${fw}`);
+check(fw.split('\n').filter((l) => l.startsWith('#')).length === 10 && fw.includes('more: 2'), 'find_work caps at 10 with more');
+check(fwTokens <= 350, `find_work 10 tasks ≤ 350 tokens (got ${fwTokens})`);
+
+// auto presence: claim (no session) → any write refreshes → finish ends. 3 calls total.
+const flowRow = /^(#[A-Za-z0-9_-]+) Launch checklist item number 2\b/m.exec(fw)?.[1] ?? 'Launch checklist item number 2';
+const before = new Set(aiSessions.keys());
+const cl = await say('monolith_write', { op: 'claim_task', args: { task: flowRow } });
+const auto = [...aiSessions.values()].find((x) => !before.has(x.id));
+check(cl.includes('In progress') && auto && !auto.endedAt && auto.agent === 'claude-code' && auto.task.startsWith('Launch checklist'), 'claim_task auto-starts a presence session');
+aiSessions.set(auto!.id, { ...aiSessions.get(auto!.id)!, updatedAt: now() - 60_000 });
+__agePresenceSession(auto!.id, 60_000);
+await say('monolith_write', { op: 'note', args: { task: flowRow, markdown: 'progress' } });
+check(now() - aiSessions.get(auto!.id)!.updatedAt < 5_000, 'any write refreshes the auto session');
+await say('monolith_write', { op: 'finish_task', args: { task: flowRow, outcome: 'done', summary: 'Verified' } });
+check(!!aiSessions.get(auto!.id)!.endedAt && aiSessions.get(auto!.id)!.outcome === 'done', 'finish_task ends the auto session');
+await fails('monolith_write', { op: 'presence_update', args: { status: 'x' } }, /No live session/, 'presence_update without a session');
+// claim race: an older rival session lands on the row between the check and our hold → we back off
+const realUpsert = src.presence!.upsert;
+let injected = false;
+let rivalPage: string | null = null;
+src.presence!.upsert = async (x) => {
+  if (!injected && x.pageId) { injected = true; rivalPage = x.pageId; aiSessions.set('s-rival', { ...x, id: 's-rival', userId: 'u-maya', userName: 'Maya', agent: 'codex', agentLabel: 'Codex', startedAt: x.startedAt - 1000, endedAt: null }); }
+  return realUpsert(x);
+};
+const raced = (await runMcpTool('claim_task', { task: 'Launch checklist item number 3' }, src)) as any;
+src.presence!.upsert = realUpsert;
+check(raced.error === 'claimed' && /Maya's Codex/.test(raced.message), 'claim race: younger claimant backs off');
+check(rivalPage && [...aiSessions.values()].filter((x) => x.id !== 's-rival' && x.pageId === rivalPage && !x.endedAt).length === 0, 'claim race: our hold is released');
+aiSessions.delete('s-rival');
+
 const missing = MCP_TOOLS.filter((t) => !called.has(t));
-const undef = MCP_TOOLS.filter((t) => !MCP_TOOL_DEFS.some((d) => d.name === t));
+const undef = MCP_TOOLS.filter((t) => !MCP_OP_DEFS.some((d) => d.name === t));
 if (missing.length) { failures++; console.log('✗ tools not exercised:', missing.join(', ')); }
 if (undef.length) { failures++; console.log('✗ tools without defs:', undef.join(', ')); }
-console.log(`\n${called.size}/${MCP_TOOLS.length} tools exercised, ${MCP_TOOL_DEFS.length} defs, ${failures} failures`);
+console.log(`\n${called.size}/${MCP_TOOLS.length} ops exercised via monolith_read/monolith_write, ${MCP_TOOL_DEFS.length} tools, ${failures} failures`);
 if (failures) throw new Error('mcp tool failures');

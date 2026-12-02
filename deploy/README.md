@@ -104,7 +104,7 @@ For a quick update after the first install, upload `dist/` and run `sudo systemc
 | `TRUST_PROXY` | `loopback` | for correct client IPs in rate limits |
 | `BACKUP_HOUR` / `BACKUP_KEEP` | `3` / `7` | nightly `VACUUM INTO DATA_DIR/backups/monolith-YYYY-MM-DD.db` |
 | `LOG_LEVEL` | `info` | |
-| `AI_PRESENCE_TTL_MS` | `120000` | AI presence sessions expire this long after their last heartbeat |
+| `AI_PRESENCE_TTL_MS` | `600000` | AI presence sessions expire this long after their last write or update |
 | `AI_HISTORY_DAYS` | `90` | retention of ended AI sessions (SQLite `ai_sessions`, pruned daily) |
 
 ## 5. What the server does on its own
