@@ -46,13 +46,14 @@
 
   if (label !== 'main') {
     // Popup cards report their errors, plus what the shell script's pointer probe makes them see.
-    let moved = false;
-    document.addEventListener('mousemove', () => {
-      if (moved) return;
-      moved = true;
+    // Hover is mirrored by the native shell as a class on <html> (a card is never the key window).
+    let seen = false;
+    new MutationObserver(() => {
+      if (seen || !document.documentElement.classList.contains('mn-hover')) return;
+      seen = true;
       const close = document.querySelector('.mn-ncard__close');
-      setTimeout(() => log(`card saw the pointer; close button opacity=${close ? getComputedStyle(close).opacity : '(none)'} hover=${!!document.querySelector('.mn-ncard:hover')}`), 250);
-    }, true);
+      setTimeout(() => log(`card saw the pointer; close button opacity=${close ? getComputedStyle(close).opacity : '(none)'}`), 300);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     document.addEventListener('click', (e) => log(`card click on ${e.target && e.target.closest && e.target.closest('.mn-ncard__close') ? 'close' : 'body'}`), true);
     return;
   }
@@ -85,6 +86,7 @@
   const css = (el, p) => (el ? getComputedStyle(el).getPropertyValue(p).trim() : '(missing)');
   const rect = (el) => { if (!el) return '(missing)'; const r = el.getBoundingClientRect(); return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`; };
 
+  let webglWorks = false;
   function environment() {
     const gl = document.createElement('canvas').getContext('webgl2');
     const sup = (p, v) => `${p}=${CSS.supports(p, v) ? 'y' : 'n'}`;
@@ -92,6 +94,10 @@
     log(`viewport ${innerWidth}x${innerHeight} dpr=${devicePixelRatio} webgl2=${gl ? 'yes' : 'NO'}`);
     log(`css ${[sup('user-select', 'none'), sup('-webkit-user-select', 'none'), sup('backdrop-filter', 'blur(2px)'), sup('-webkit-backdrop-filter', 'blur(2px)'), sup('field-sizing', 'content'), sup('scrollbar-width', 'thin'), sup('text-wrap', 'balance'), sup('content-visibility', 'auto')].join(' ')}`);
     if (!gl) fail('WebGL2 is not available (intro and banners need it)');
+    // CI machines without a GPU hand out a context that is already lost: note it instead of failing on art.
+    const shader = gl && !gl.isContextLost() ? gl.createShader(gl.VERTEX_SHADER) : null;
+    webglWorks = !!shader;
+    if (!webglWorks) log('note: this machine has no usable WebGL (lost context): the intro and banner art fall back');
   }
 
   async function run() {
@@ -108,8 +114,9 @@
     const tab = await waitFor(() => [...document.querySelectorAll('.mn-auth__tab')].find((b) => /offline/i.test(b.textContent || '')), 60000, 'the sign-in screen');
     if (!tab) { step('done'); return; }
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    log(`intro mounted at ${intro.seen} ms, left at ${intro.gone} ms, mode=${intro.mode || '(never seen)'} canvas=${intro.canvas} | system reduce-motion=${reduce} html[data-reduce-motion]=${document.documentElement.dataset.reduceMotion}`);
-    if (!reduce && intro.mode !== 'full') fail(`the intro did not run its WebGL scene (mode=${intro.mode}) although reduced motion is off`);
+    log(`intro mounted at ${intro.seen} ms, left at ${intro.gone} ms, mode=${intro.mode || '(never seen)'} canvas=${intro.canvas} | system reduce-motion=${reduce} html[data-reduce-motion]=${document.documentElement.dataset.reduceMotion} | webgl usable=${webglWorks}`);
+    // On a machine with a working GPU and full motion, the intro must be its WebGL scene.
+    if (webglWorks && !reduce && intro.mode !== 'full') fail(`the intro did not run its WebGL scene (mode=${intro.mode}) although WebGL works and reduced motion is off`);
     await sleep(1800);
     step('auth');
     await sleep(1500);
@@ -209,6 +216,13 @@
     await invoke('notify_dismiss_all').catch(() => {});
     await invoke('win_show').catch((e) => fail(`win_show: ${e}`));
     await sleep(1500);
+    // Back from the menu bar: the PDF export must work as before (the shell script compares the two files).
+    const again = q('button[aria-label="Page options"]');
+    if (again) {
+      again.click();
+      if ((await menuItem('Export')) && (await menuItem('PDF'))) { await sleep(6000); log('export PDF after reopening: requested'); }
+      else press('Escape', 'Escape');
+    }
 
     // 8. Native bits that have no picture.
     log(`device-name ${await invoke('app_device_name').catch((e) => `ERR ${e}`)}`);

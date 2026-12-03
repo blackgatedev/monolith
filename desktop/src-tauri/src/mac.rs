@@ -261,8 +261,34 @@ const BEHAVIOR_IGNORES_CYCLE: usize = 1 << 6;
 const BEHAVIOR_FULLSCREEN_AUXILIARY: usize = 1 << 8;
 /// NSStatusWindowLevel: above ordinary and floating windows, below the menu bar's menus.
 const STATUS_WINDOW_LEVEL: isize = 25;
-/// NSTrackingMouseEnteredAndExited | MouseMoved | ActiveAlways | InVisibleRect
-const TRACK_ALWAYS: usize = 0x01 | 0x02 | 0x80 | 0x200;
+/// NSTrackingMouseEnteredAndExited | ActiveAlways | InVisibleRect
+const TRACK_ENTER_EXIT_ALWAYS: usize = 0x01 | 0x80 | 0x200;
+
+struct HoverTrackerIvars {
+    on_hover: Box<dyn Fn(bool)>,
+}
+
+define_class!(
+    // Owner of a card's tracking area: AppKit tells it when the pointer enters and leaves the card.
+    // SAFETY: NSObject has no subclassing requirements; tracking messages arrive on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MonolithHoverTracker"]
+    #[ivars = HoverTrackerIvars]
+    struct HoverTracker;
+
+    impl HoverTracker {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: *mut AnyObject) {
+            (self.ivars().on_hover)(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: *mut AnyObject) {
+            (self.ivars().on_hover)(false);
+        }
+    }
+);
 
 /// Make a card window behave like a system notification (main thread only):
 /// * on every Space, above other apps' windows, out of Mission Control and the window cycle, and still
@@ -270,12 +296,13 @@ const TRACK_ALWAYS: usize = 0x01 | 0x02 | 0x80 | 0x200;
 /// * clicking it does not make Monolith the active app or take the keyboard away from the app the
 ///   user is working in (what WS_EX_NOACTIVATE gives the cards on Windows). AppKit has that as a
 ///   window flag behind `_setPreventsActivation:`, the same flag a non-activating panel sets;
-/// * hover works although the card is never the key window: WebKit only tracks the mouse in the key
-///   window (with overlay scrollbars), and the card's close button appears on hover.
+/// * `on_hover` is told when the pointer enters and leaves the card. WebKit reports hover to a page
+///   only in the key window, and a card is never key, so `:hover` (which reveals the close button)
+///   has to be driven from here.
 ///
 /// # Safety
 /// `ns_window` must be a live NSWindow and `webview` the WKWebView inside it (or null).
-pub unsafe fn style_popup(ns_window: *mut c_void, webview: *mut c_void) {
+pub unsafe fn style_popup(ns_window: *mut c_void, webview: *mut c_void, on_hover: Box<dyn Fn(bool)>) {
     let window = ns_window as *mut AnyObject;
     if window.is_null() {
         return;
@@ -286,7 +313,6 @@ pub unsafe fn style_popup(ns_window: *mut c_void, webview: *mut c_void) {
     let _: () = msg_send![window, setHidesOnDeactivate: false];
     let _: () = msg_send![window, setLevel: STATUS_WINDOW_LEVEL];
     let _: () = msg_send![window, setHasShadow: true];
-    let _: () = msg_send![window, setAcceptsMouseMovedEvents: true];
     let can_prevent: bool = msg_send![window, respondsToSelector: sel!(_setPreventsActivation:)];
     if can_prevent {
         let _: () = msg_send![window, _setPreventsActivation: true];
@@ -295,19 +321,24 @@ pub unsafe fn style_popup(ns_window: *mut c_void, webview: *mut c_void) {
     }
 
     let webview = webview as *mut AnyObject;
+    let Some(mtm) = MainThreadMarker::new() else { return };
     if !webview.is_null() {
+        let tracker = mtm.alloc::<HoverTracker>().set_ivars(HoverTrackerIvars { on_hover });
+        let tracker: Retained<HoverTracker> = msg_send![super(tracker), init];
         // InVisibleRect makes AppKit keep the area in step with the view, so the rect itself is ignored.
         let alloc: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSTrackingArea), alloc];
         let area: Option<Retained<AnyObject>> = msg_send![
             alloc,
             initWithRect: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
-            options: TRACK_ALWAYS,
-            owner: webview,
+            options: TRACK_ENTER_EXIT_ALWAYS,
+            owner: &*tracker,
             userInfo: std::ptr::null::<AnyObject>()
         ];
         if let Some(area) = area {
             let _: () = msg_send![webview, addTrackingArea: &*area];
         }
+        // The card windows live as long as the app, and a tracking area does not own its owner.
+        std::mem::forget(tracker);
     }
 }
 

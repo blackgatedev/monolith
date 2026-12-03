@@ -193,6 +193,16 @@ ls -la "$MONOLITH_QA_SAVE_DIR" 2>&1 | tee "$OUT/exports.txt"
 for ext in pdf docx md; do
   if ! ls "$MONOLITH_QA_SAVE_DIR"/*."$ext" >/dev/null 2>&1; then echo "no .$ext export was written" | tee -a "$OUT/problems.txt"; FAILED=1; fi
 done
+# The same page exported again after the window came back from the menu bar must be the same document.
+FIRST="$(ls "$MONOLITH_QA_SAVE_DIR"/*.pdf 2>/dev/null | grep -v ' 2\.pdf$' | head -1)"
+SECOND="$(ls "$MONOLITH_QA_SAVE_DIR"/*' 2.pdf' 2>/dev/null | head -1)"
+if [ -n "$FIRST" ] && [ -n "$SECOND" ]; then
+  A=$(wc -c < "$FIRST" | tr -d ' '); B=$(wc -c < "$SECOND" | tr -d ' ')
+  echo "PDF export: $A bytes, after reopening: $B bytes" | tee -a "$OUT/exports.txt"
+  if [ "$B" -lt $((A / 2)) ]; then echo "the PDF exported after reopening the window is much smaller ($B vs $A bytes)" | tee -a "$OUT/problems.txt"; FAILED=1; fi
+else
+  echo "the second PDF export (after reopening) is missing" | tee -a "$OUT/problems.txt"; FAILED=1
+fi
 # The Rust observer must have decoded the gateway's hello frame that the QA script provoked.
 if grep -q 'platform macos' "$LOG" 2>/dev/null && ! grep -q 'discord: gateway op 10' "$LOG" 2>/dev/null; then
   echo "the gateway hello frame never reached the Rust observer" | tee -a "$OUT/problems.txt"; FAILED=1

@@ -132,7 +132,14 @@ fn save_dialog<R: Runtime>(app: &AppHandle<R>, title: &str, name: &str, filters:
     // QA builds only (CI smoke run): no dialog, exports go straight into the given folder.
     #[cfg(feature = "qa")]
     if let Some(dir) = std::env::var_os("MONOLITH_QA_SAVE_DIR") {
-        return Some(PathBuf::from(dir).join(sanitize_file_name(name)));
+        // Never overwrite an earlier export of the run: "name.pdf", "name 2.pdf", …
+        let (dir, file) = (PathBuf::from(dir), sanitize_file_name(name));
+        let (stem, ext) = match file.rsplit_once('.') {
+            Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
+            None => (file.clone(), String::new()),
+        };
+        let free = (1..100).map(|n| dir.join(if n == 1 { file.clone() } else { format!("{stem} {n}{ext}") })).find(|p| !p.exists());
+        return Some(free.unwrap_or_else(|| dir.join(&file)));
     }
     use tauri_plugin_dialog::DialogExt;
     let mut d = app.dialog().file().set_title(title).set_file_name(sanitize_file_name(name));

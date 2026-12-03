@@ -205,7 +205,7 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>) -> bool {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let (title, body) = if cfg!(target_os = "macos") {
-                ("Monolith is still running in the menu bar", "Sync, notifications and AI tools keep working. Quit from the menu bar icon or with ⌘Q.")
+                ("Monolith is still in the menu bar", "Sync, notifications and AI tools keep working. Quit from the menu bar icon or with ⌘Q.")
             } else {
                 ("Monolith is still running in the tray", "Sync, notifications and AI tools keep working. Quit from the tray icon.")
             };

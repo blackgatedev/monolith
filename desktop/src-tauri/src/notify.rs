@@ -324,6 +324,11 @@ fn main_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
 // ── Popup pool: one small acrylic window per card ─────────────────────────
 
 pub const POOL: usize = 4;
+/// macOS: the card page's stand-in for `:hover` (notify.css has both forms).
+#[cfg(target_os = "macos")]
+const HOVER_ON: &str = "document.documentElement.classList.add('mn-hover')";
+#[cfg(target_os = "macos")]
+const HOVER_OFF: &str = "document.documentElement.classList.remove('mn-hover')";
 const CARD_W: f64 = 360.0;
 const MARGIN: f64 = 16.0;
 const GAP: f64 = 10.0;
@@ -428,6 +433,9 @@ fn hide_window<R: Runtime>(w: &WebviewWindow<R>) {
     #[cfg(not(windows))]
     {
         let _ = w.hide();
+        // A hidden window gets no "pointer left" message: the next card must not start out hovered.
+        #[cfg(target_os = "macos")]
+        let _ = w.eval(HOVER_OFF);
     }
 }
 
@@ -469,7 +477,14 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, slot: usize) -> tauri::Result<Webv
     let w = b.build()?;
     #[cfg(target_os = "macos")]
     {
-        let _ = w.with_webview(|pw| unsafe { crate::mac::style_popup(pw.ns_window(), pw.inner()) });
+        // The card page cannot see hover itself there (see mac::style_popup): mirror it as a class.
+        let page = w.clone();
+        let _ = w.with_webview(move |pw| unsafe {
+            let on_hover = Box::new(move |inside: bool| {
+                let _ = page.eval(if inside { HOVER_ON } else { HOVER_OFF });
+            });
+            crate::mac::style_popup(pw.ns_window(), pw.inner(), on_hover);
+        });
     }
     #[cfg(windows)]
     if let Ok(h) = w.hwnd() {
