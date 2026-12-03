@@ -250,11 +250,14 @@ body.db-resizing, body.db-resizing * { cursor: col-resize !important; user-selec
 .db-body { position: relative; min-width: 0; }
 .db-table-root { position: relative; outline: none; }
 .db-table-root:focus-visible { outline: none; }
-.db-table-scroll { overflow: auto; max-height: calc(100vh - 210px); min-height: 120px; }
-.db-table-root.inline .db-table-scroll { max-height: 520px; }
+/* One vertical scroll surface: rows scroll with the page (or peek / inline host). The table body only scrolls
+   horizontally; the header sits outside it, sticks under the titlebar and mirrors the body's scrollLeft. */
+.db-table-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.db-thead-scroll { position: sticky; top: var(--db-sticky-top, var(--titlebar-h)); z-index: 4; overflow: hidden; background: var(--bg); }
+.db-tr { scroll-margin-top: calc(var(--db-sticky-top, var(--titlebar-h)) + 40px); }
 .db-table { position: relative; width: max-content; min-width: 100%; }
 .db-grid { display: grid; grid-template-columns: var(--db-cols); }
-.db-thead { position: sticky; top: 0; z-index: 4; background: var(--bg); box-shadow: inset 0 -1px 0 var(--line); }
+.db-thead { position: relative; z-index: 4; background: var(--bg); box-shadow: inset 0 -1px 0 var(--line); }
 .db-th {
   position: relative; display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px; min-width: 0;
   font-size: var(--fs-sm); color: var(--text-3); background: var(--bg); border-right: 1px solid var(--line); white-space: nowrap;
@@ -379,7 +382,7 @@ body.db-resizing, body.db-resizing * { cursor: col-resize !important; user-selec
 .db-cal-mode { margin-right: 6px; }
 .db-cal-dow { display: grid; grid-template-columns: repeat(7, 1fr); border-bottom: 1px solid var(--line); }
 .db-cal-dow span { padding: 6px 8px; font-size: var(--fs-xs); color: var(--text-3); text-align: right; display: flex; gap: 6px; align-items: baseline; justify-content: flex-end; }
-.db-cal-dow.wk { grid-template-columns: 52px repeat(7, 1fr); }
+.db-cal-dow.wk { grid-template-columns: 52px repeat(7, 1fr); position: sticky; top: var(--db-sticky-top, var(--titlebar-h)); z-index: 4; background: var(--bg); } /* stays visible while the 24h grid scrolls with the page */
 .db-cal-dow.wk span { justify-content: center; }
 .db-cal-dow b { font-size: var(--fs-md); color: var(--text); font-weight: 500; }
 .db-cal-dow b.today { color: var(--text-inverse); background: var(--accent); border-radius: 10px; padding: 0 6px; }
@@ -417,7 +420,7 @@ body.db-resizing, body.db-resizing * { cursor: col-resize !important; user-selec
 .db-wk-allday { position: relative; display: flex; border-bottom: 1px solid var(--line); min-height: 30px; }
 .db-wk-gutter { width: 52px; flex-shrink: 0; font-size: 10px; color: var(--text-3); padding: 6px 6px 0 0; text-align: right; }
 .db-wk-allday-lanes { position: relative; flex: 1; }
-.db-wk-scroll { overflow-y: auto; max-height: calc(100vh - 300px); min-height: 360px; }
+.db-wk-scroll { position: relative; } /* full 24h height: scrolls with the page, no nested scroller */
 .db-wk-grid { position: relative; display: grid; grid-template-columns: 52px repeat(7, 1fr); background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 44px); }
 .db-wk-hours { position: relative; }
 .db-wk-hours span { position: absolute; right: 8px; transform: translateY(-50%); font-size: 10px; color: var(--text-3); font-variant-numeric: tabular-nums; }

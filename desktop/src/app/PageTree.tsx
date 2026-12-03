@@ -4,8 +4,11 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { create } from 'zustand';
 import { ChevronRight, MoreHorizontal, Plus, Folder, Table2, LayoutDashboard, Settings2, Users, Cloud, Trash2, FileUp, FolderUp, Import } from 'lucide-react';
-import type { ID, PageRecord } from '@monolith/shared';
-import { getState, navigate, selectChildren, setUi, softDelete, updatePage, useChildren, usePage, useSpace, useStore } from '@/store';
+import { keyBetween, keysAfter, type ID, type PageRecord, type SpaceRecord } from '@monolith/shared';
+import { getState, mutateMany, navigate, selectChildren, selectWorkspaceSpaces, setUi, softDelete, updatePage, updateSpace, useChildren, usePage, useSpace, useStore } from '@/store';
+import { useSyncStore } from '@/lib/sync';
+import { toast } from '@/ui/Toast';
+import { beginReorder, moveInList, reorderKey, stepInList, useReorderRow, type ReorderPos } from '@/ui/reorder';
 import { IconView } from '@/ui/IconView';
 import { AvatarStack } from '@/ui/Avatar';
 import { useMenu } from '@/ui/Popover';
@@ -116,6 +119,41 @@ export function DragGhost() {
   return <div className="tree-ghost" style={{ transform: `translate(${d.x + 12}px, ${d.y + 6}px)` }}>{d.label}</div>;
 }
 
+// ── Space reordering (fractional sortKey, like pages) ───────────────────────
+/** Spaces shown alongside `space` in the sidebar (same workspace), in order. */
+const siblingSpaces = (space: SpaceRecord) => selectWorkspaceSpaces(getState(), space.workspaceId ?? null);
+/** Reordering writes the space record: local spaces, or cloud spaces I administer (the order is shared). */
+const canReorderSpace = (space: SpaceRecord, role: string | undefined) => space.storage === 'local' || role === 'owner' || role === 'admin';
+
+async function placeSpace(dragId: ID, order: ID[]) {
+  const recs = getState().records;
+  const list = order.map((id) => recs.get(id) as SpaceRecord | undefined).filter((x): x is SpaceRecord => !!x && x.type === 'space');
+  const i = list.findIndex((x) => x.id === dragId);
+  const me = list[i];
+  if (!me) return;
+  const prev = list[i - 1]?.sortKey ?? null, next = list[i + 1]?.sortKey ?? null;
+  if (prev === null || next === null || prev < next) {
+    await updateSpace(me, { sortKey: keyBetween(prev, next) });
+    return;
+  }
+  // Equal neighbour keys (older spaces can share one): re-key the list in its new order.
+  const roles = useSyncStore.getState().roles;
+  if (!list.every((x) => canReorderSpace(x, roles[x.id]))) { toast('Only workspace admins can reorder these spaces'); return; }
+  const keys = keysAfter(null, list.length);
+  await mutateMany(list.map((x, j) => ({ type: 'space' as const, id: x.id, spaceId: x.spaceId, patch: { sortKey: keys[j]! } })));
+}
+function dropSpace(dragId: ID, targetId: ID, pos: ReorderPos) {
+  const space = getState().records.get(dragId) as SpaceRecord | undefined;
+  if (!space) return;
+  const ids = siblingSpaces(space).map((x) => x.id);
+  void placeSpace(dragId, moveInList(ids, dragId, targetId, pos));
+}
+function stepSpace(space: SpaceRecord, dir: -1 | 1) {
+  const ids = siblingSpaces(space).map((x) => x.id);
+  const n = stepInList(ids, ids, space.id, dir);
+  if (n) void placeSpace(space.id, n);
+}
+
 // ── Space node ──────────────────────────────────────────────────────────────
 export const SpaceNode = memo(function SpaceNode({ id }: { id: ID }) {
   const space = useSpace(id);
@@ -124,10 +162,13 @@ export const SpaceNode = memo(function SpaceNode({ id }: { id: ID }) {
   const drop = useDrag((s) => (s.targetId === key ? s.pos : null));
   const active = useStore((s) => s.route.name === 'space' && s.route.id === id);
   const members = useMembers(space?.storage === 'cloud' ? id : null);
+  const role = useSyncStore((s) => s.roles[id]);
+  const reorderCls = useReorderRow('spaces', id);
   const menu = useMenu();
   const cm = useContextMenu();
   const more = useRef<HTMLButtonElement>(null);
   if (!space) return null;
+  const sortable = canReorderSpace(space, role);
 
   const items = [
     { id: 'open', label: 'Space overview', icon: LayoutDashboard, onSelect: () => navigate({ name: 'space', id }) },
@@ -154,12 +195,17 @@ export const SpaceNode = memo(function SpaceNode({ id }: { id: ID }) {
   return (
     <div className="tree-space">
       <div
-        className={`sb-row space-row ${active ? 'active' : ''} ${drop ? 'drop-inside' : ''}`}
+        className={`sb-row space-row ${active ? 'active' : ''} ${drop ? 'drop-inside' : ''} ${reorderCls}`}
         data-drop-id={key} data-drop-kind="space"
+        {...(sortable ? { 'data-reorder-group': 'spaces', 'data-reorder-id': id, 'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown' } : {})}
         role="treeitem" aria-expanded={expanded} tabIndex={0}
+        onPointerDown={sortable ? (e) => beginReorder(e, { group: 'spaces', id, onDrop: dropSpace }) : undefined}
         onClick={() => toggleExpanded(key)}
         onDoubleClick={() => navigate({ name: 'space', id })}
-        onKeyDown={(e) => { if (e.key === 'Enter') toggleExpanded(key); }}
+        onKeyDown={(e) => {
+          if (sortable && reorderKey(e, 'spaces', id, (dir) => stepSpace(space, dir))) return;
+          if (e.key === 'Enter') toggleExpanded(key);
+        }}
         onContextMenu={cm.onContextMenu}
         style={{ paddingLeft: 6 }}
       >

@@ -1,13 +1,15 @@
 // Home widgets. Each widget subscribes narrowly; heavy derivations are memoized on the records Map.
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Pin, Clock3, CalendarCheck2, Zap, CalendarRange, LayoutGrid, Clock as ClockIcon, BarChart3, CornerDownLeft, Table2, Plus } from 'lucide-react';
+import { Pin, PinOff, ArrowUpRight, Clock3, CalendarCheck2, Zap, CalendarRange, LayoutGrid, Clock as ClockIcon, BarChart3, CornerDownLeft, Table2, Plus } from 'lucide-react';
 import type { AnyRecord, ID, PageRecord, WidgetType } from '@monolith/shared';
 import { getState, mutateMany, navigate, selectRows, setUi, updatePage, updateSettings, useSettings, useSpaces, useStore, usePage, selectSettings } from '@/store';
 import { newPage as newPageRecord } from '@monolith/shared';
 import { IconView } from '@/ui/IconView';
 import { toast } from '@/ui/Toast';
-import { createDatabase } from './actions';
+import { createDatabase, togglePin } from './actions';
+import { Tooltip } from '@/ui/Tooltip';
+import { useContextMenu } from '@/ui/ContextMenu';
 import { relTime } from './format';
 import { collect, dueLabel, setDone, todayTasks, upcomingTasks, type Task } from './tasks';
 import { loadDatabase, type DatabaseModule } from './external';
@@ -38,15 +40,30 @@ function useNow(ms = 60_000) {
 }
 
 // ── Page lists ──────────────────────────────────────────────────────────────
-const PageRow = memo(function PageRow({ id, at, now }: { id: ID; at?: number; now: number }) {
+const PageRow = memo(function PageRow({ id, at, now, pinned }: { id: ID; at?: number; now: number; pinned?: boolean }) {
   const page = usePage(id);
+  const cm = useContextMenu();
   if (!page || page.deleted) return null;
-  return (
-    <button className="list-row" onClick={() => navigate({ name: 'page', id })}>
+  const row = (
+    <button className="list-row" onClick={() => navigate({ name: 'page', id })} onContextMenu={pinned ? cm.onContextMenu : undefined}>
       <span className="list-row-icon"><IconView icon={page.icon} size={17} fallback={page.kind === 'database' ? Table2 : undefined} /></span>
       <span className="list-row-title">{page.title || 'Untitled'}</span>
       <span className="list-row-meta">{relTime(at ?? page.updatedAt, now)}</span>
     </button>
+  );
+  if (!pinned) return row;
+  // Pinned rows: every pin (starter pins included) can be unpinned right here, on hover or from the context menu.
+  return (
+    <div className="list-row-wrap">
+      {row}
+      <Tooltip content="Unpin">
+        <button className="mono-iconbtn xs list-row-action" aria-label={`Unpin ${page.title || 'Untitled'}`} onClick={() => togglePin(id)}><PinOff size={14} /></button>
+      </Tooltip>
+      {cm.isOpen && cm.render([
+        { id: 'open', label: 'Open', icon: ArrowUpRight, onSelect: () => navigate({ name: 'page', id }) },
+        { id: 'unpin', label: 'Unpin', icon: PinOff, onSelect: () => togglePin(id) },
+      ])}
+    </div>
   );
 });
 
@@ -56,7 +73,7 @@ function PinnedBody() {
   const now = useNow();
   const ids = alive ? alive.split(',') : [];
   if (!ids.length) return <Empty title="Nothing pinned yet" body="Pin pages you come back to from the page menu." />;
-  return <div className="list">{ids.slice(0, 8).map((id) => <PageRow key={id} id={id} now={now} />)}</div>;
+  return <div className="list">{ids.slice(0, 8).map((id) => <PageRow key={id} id={id} now={now} pinned />)}</div>;
 }
 
 function RecentBody() {

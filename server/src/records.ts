@@ -263,6 +263,16 @@ function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Ou
   // A new page has no Y state anywhere yet, even when its fields were copied from a Yjs page (duplicate,
   // template, local→cloud upload): `yjs` would make the first subscriber wait for state nobody holds.
   if (!row && m.type === 'page') fields = fields.filter(([k]) => k !== 'yjs');
+  // Settings are created from defaults by a device that signed in before its first pull. Those defaults must
+  // never overwrite the user's synced settings (pins, home, workspace order…): for an existing record a
+  // create only fills fields it lacks; the rest count as rejected so the device receives the real record.
+  let skipped = 0;
+  if (row && m.type === 'settings' && typeof m.patch.createdAt === 'number') {
+    const stored = JSON.parse(row.data) as Record<string, unknown>;
+    const keep = fields.filter(([k]) => !(k in stored));
+    skipped = fields.length - keep.length;
+    fields = keep;
+  }
   if (row && m.type === 'page' && interceptContent && fields.some(([k]) => k === 'content')) {
     const r = interceptContent(m.id, m.patch, rowToRecord(row) as PageRecord, userId, bases?.get(m.id));
     if (r === 'drop') fields = fields.filter(([k]) => k !== 'content');
@@ -293,7 +303,7 @@ function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Ou
   const rec = JSON.parse(row.data) as Record<string, unknown>;
   const fts = JSON.parse(row.field_ts) as FieldTs;
   let accepted = 0;
-  let rejected = 0;
+  let rejected = skipped;
   const base = m.base && typeof m.base === 'object' && !Array.isArray(m.base) ? m.base : null;
   for (const [k, v] of fields) {
     const writerWins = wins(ts, m.clientId, fts[k]);

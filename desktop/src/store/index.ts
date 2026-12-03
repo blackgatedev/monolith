@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type {
   AnyRecord, HomeConfig, ID, Mutation, PageRecord, SettingsRecord, Session, SpaceRecord, WorkspaceRecord,
 } from '@monolith/shared';
+import { applyOrder } from '@/ui/reorder';
 import { defaultHome, defaultSettings, keyBetween, mergeBaseFor, newId, newPage } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 
@@ -365,8 +366,21 @@ export function selectAncestors(s: State, id: ID): PageRecord[] {
 export const getState = get;
 
 // ── Workspaces ──────────────────────────────────────────────────────────────
-export const selectWorkspaces = (s: State) =>
-  [...s.records.values()].filter((r): r is WorkspaceRecord => r.type === 'workspace' && !r.deleted).sort((a, b) => a.name.localeCompare(b.name));
+/** Workspaces in the user's order (`settings.workspaceOrder`, synced); ones it doesn't list follow, by name. */
+export const selectWorkspaces = (s: State) => {
+  const byName = [...s.records.values()].filter((r): r is WorkspaceRecord => r.type === 'workspace' && !r.deleted).sort((a, b) => a.name.localeCompare(b.name));
+  return applyOrder(byName, selectSettings(s)?.workspaceOrder);
+};
+/** Save a new workspace order (ids of the visible workspaces, in order). */
+export function setWorkspaceOrder(ids: ID[]) {
+  const st = selectSettings(get());
+  if (!st) return;
+  // keep ids of workspaces not loaded right now (left, or not synced yet) after the visible ones
+  const rest = (st.workspaceOrder ?? []).filter((id) => !ids.includes(id));
+  const next = [...ids, ...rest];
+  if ((st.workspaceOrder ?? []).join(',') === next.join(',')) return;
+  return updateSettings({ workspaceOrder: next });
+}
 export const useWorkspaces = () => useStore(useShallow(selectWorkspaces));
 export const selectActiveWorkspaceId = (s: State): ID | null => {
   const id = selectSettings(s)?.activeWorkspaceId ?? null;

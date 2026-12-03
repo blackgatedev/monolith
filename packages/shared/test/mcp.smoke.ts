@@ -313,6 +313,16 @@ const W = (await run('create_workspace', { name: 'Blackgate' })).created.id;
 const golfSpace = newSpace({ name: 'Golf app', storage: 'cloud', userId: UID });
 await src.write([{ type: 'space', id: golfSpace.id, spaceId: golfSpace.id, patch: { ...golfSpace, workspaceId: W, visibility: 'open' } }]);
 await run('list_workspaces');
+{
+  // per-user workspace switcher order (settings.workspaceOrder), reflected by list_workspaces
+  const W2 = (await run('create_workspace', { name: 'Acme Studio' }, { quiet: true })).created.id;
+  const byName = (await run('list_workspaces', {}, { quiet: true })).workspaces.map((w: { id: string }) => w.id);
+  if (byName[0] !== W2) throw new Error('default workspace order should be by name');
+  const r = await run('update_home', { workspace_order: ['Blackgate'] });
+  if (r.workspace_order?.[0] !== W) throw new Error('update_home workspace_order not saved');
+  const ordered = (await run('list_workspaces', {}, { quiet: true })).workspaces.map((w: { id: string }) => w.id);
+  if (ordered[0] !== W || ordered[1] !== W2) throw new Error(`list_workspaces ignores workspace_order: ${ordered.join(',')}`);
+}
 await run('get_workspace', { workspace: 'black' });
 await run('update_workspace', { workspace: 'Blackgate', description: 'Studio', open_space_role: 'viewer' });
 await run('list_spaces', { workspace: 'blackgate' });

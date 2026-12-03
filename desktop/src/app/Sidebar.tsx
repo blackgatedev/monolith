@@ -1,16 +1,20 @@
 // Sidebar: brand, primary nav, pinned, spaces with page trees, user menu. Resizable + collapsible.
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, KeyRound, Compass, Cloud, Lock } from 'lucide-react';
+import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, PinOff, KeyRound, Compass, Cloud, Lock, MoreHorizontal, ArrowUp, ArrowDown, Table2 } from 'lucide-react';
 import type { WorkspaceFeature } from '@monolith/shared';
 import { FEATURE_DISABLED_HINT, useFeature } from '@/lib/features';
 import { toast } from '@/ui/Toast';
-import { navigate, openSettings, setUi, toggleSidebar, useActiveWorkspaceId, useRoute, useSession, useSettings, useStore, useUi, usePage, useWorkspaceSpaces, getState } from '@/store';
+import { navigate, openSettings, setUi, toggleSidebar, useActiveWorkspaceId, useRoute, useSession, useSettings, useStore, useUi, usePage, useWorkspaceSpaces, getState, selectSettings, updateSettings } from '@/store';
 import { logout } from '@/lib/api';
 import { IconView } from '@/ui/IconView';
 import { Avatar } from '@/ui/Avatar';
 import { Tooltip } from '@/ui/Tooltip';
-import { useMenu } from '@/ui/Popover';
+import { useMenu, type MenuItem } from '@/ui/Popover';
+import { useContextMenu } from '@/ui/ContextMenu';
+import { beginReorder, moveInList, reorderKey, stepInList, useReorderRow } from '@/ui/reorder';
+import { pageMenuItems } from './PageMenu';
+import { togglePin } from './actions';
 import { Kbd } from '@/ui/Button';
 import { WorkspaceSwitcher, WorkspaceScoped } from './workspace/WorkspaceSwitcher';
 import { SearchTrigger } from '@/search';
@@ -135,10 +139,13 @@ function useShallowBadge(s: Parameters<typeof selectBadge>[0]) {
 
 function OneDriveNav() {
   const open = useOneDrive((s) => s.browserOpen);
-  if (!useFeature('onedrive')) return <GatedNavItem feature="onedrive" icon={Cloud} label="OneDrive" onClick={() => {}} />;
+  const on = useFeature('onedrive');
+  if (!on) return <GatedNavItem feature="onedrive" icon={Cloud} label="OneDrive" onClick={() => {}} />;
+  // The tooltip wraps the nav button itself (no wrapper element), so the row is laid out and highlighted
+  // exactly like every other primary-nav item.
   return (
     <Tooltip content="Open files from OneDrive and SharePoint" side="right">
-      <span><NavItem icon={Cloud} label="OneDrive" active={open} onClick={() => openOneDriveBrowser()} /></span>
+      <NavItem icon={Cloud} label="OneDrive" active={open} onClick={() => openOneDriveBrowser()} />
     </Tooltip>
   );
 }
@@ -147,24 +154,28 @@ function OneDriveNav() {
  * A primary-nav item for an integration the active workspace can switch off (WorkspaceRecord.features).
  * Off: stays visible, dimmed with a lock and "Disabled by your workspace admin", instead of vanishing.
  */
-export function GatedNavItem({ feature, ...p }: { feature: WorkspaceFeature } & React.ComponentProps<typeof NavItem>) {
+export function GatedNavItem({ feature, ...p }: { feature: WorkspaceFeature } & NavItemProps) {
   const on = useFeature(feature);
   if (on) return <NavItem {...p} />;
   return (
     <Tooltip content={FEATURE_DISABLED_HINT} side="right">
-      <span className="sb-item-off">
-        <NavItem {...p} active={false} hint={<Lock size={12} className="sb-item-lock" aria-label={FEATURE_DISABLED_HINT} />}
-          onClick={() => toast(`${p.label} is turned off in this workspace. ${FEATURE_DISABLED_HINT}.`)} />
-      </span>
+      <NavItem {...p} off active={false} aria-disabled hint={<Lock size={12} className="sb-item-lock" aria-label={FEATURE_DISABLED_HINT} />}
+        onClick={() => toast(`${p.label} is turned off in this workspace. ${FEATURE_DISABLED_HINT}.`)} />
     </Tooltip>
   );
 }
 
-function NavItem({ icon: I, label, active, onClick, badge, hint }: {
+type NavItemProps = {
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>; label: string; active?: boolean; onClick: () => void; badge?: number; hint?: React.ReactNode;
-}) {
+  /** Dimmed (feature switched off by the workspace). Same geometry and highlight as every other item. */
+  off?: boolean;
+  ref?: React.Ref<HTMLButtonElement>;
+} & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onClick' | 'className' | 'children'>;
+
+/** The one primary-nav row. Every sidebar nav entry (built-in or integration) renders through this. */
+function NavItem({ icon: I, label, active, onClick, badge, hint, off, ref, ...rest }: NavItemProps) {
   return (
-    <button className={`sb-item ${active ? 'active' : ''}`} onClick={onClick}>
+    <button {...rest} ref={ref} className={`sb-item${active ? ' active' : ''}${off ? ' off' : ''}`} aria-current={active ? 'page' : undefined} onClick={onClick}>
       <I size={17} strokeWidth={1.6} />
       <span className="sb-item-label">{label}</span>
       {badge !== undefined && <span className="sb-badge">{badge > 99 ? '99+' : badge}</span>}
@@ -173,26 +184,79 @@ function NavItem({ icon: I, label, active, onClick, badge, hint }: {
   );
 }
 
-function PinnedSection() {
+/** Pinned page ids that can be shown (live, not templates), in the user's order. */
+function useVisiblePins(): string[] {
   const pinned = useSettings()?.pinned;
-  if (!pinned?.length) return null;
+  const key = useStore((s) => (pinned ?? []).filter((id) => { const r = s.records.get(id); return r?.type === 'page' && !r.deleted && !r.isTemplate; }).join('\n'));
+  return key ? key.split('\n') : [];
+}
+
+/** Reorder pins: `next` is the full pinned list (hidden ids keep their slots). */
+function savePins(next: string[]) {
+  const cur = selectSettings(getState())?.pinned;
+  if (cur && cur.join('\n') === next.join('\n')) return;
+  void updateSettings({ pinned: next });
+}
+
+function PinnedSection() {
+  const visible = useVisiblePins();
+  if (!visible.length) return null;
   return (
-    <section className="sb-section">
+    <section className="sb-section" aria-label="Pinned">
       <div className="sb-section-head"><span>Pinned</span></div>
-      {pinned.map((id) => <PinnedRow key={id} id={id} />)}
+      <div role="list">
+        {visible.map((id) => <PinnedRow key={id} id={id} visible={visible} />)}
+      </div>
     </section>
   );
 }
 
-const PinnedRow = memo(function PinnedRow({ id }: { id: string }) {
+const PinnedRow = memo(function PinnedRow({ id, visible }: { id: string; visible: string[] }) {
   const page = usePage(id);
   const active = useStore((s) => s.route.name === 'page' && s.route.id === id);
+  const drag = useReorderRow('pins', id);
+  const menu = useMenu();
+  const cm = useContextMenu();
+  const more = useRef<HTMLButtonElement>(null);
   if (!page || page.deleted || page.isTemplate) return null;
+  const all = () => selectSettings(getState())?.pinned ?? [];
+  const items = (): MenuItem[] => [
+    { id: 'unpin', label: 'Unpin', icon: PinOff, onSelect: () => togglePin(id) },
+    ...(visible.length > 1 ? [
+      { id: 'up', label: 'Move up', icon: ArrowUp, hint: 'Alt ↑', disabled: visible[0] === id, onSelect: () => { const n = stepInList(all(), visible, id, -1); if (n) savePins(n); } },
+      { id: 'down', label: 'Move down', icon: ArrowDown, hint: 'Alt ↓', disabled: visible[visible.length - 1] === id, onSelect: () => { const n = stepInList(all(), visible, id, 1); if (n) savePins(n); } },
+    ] : []),
+    ...pageMenuItems(page).filter((x) => x.id !== 'pin' && x.id !== 'full' && x.id !== 'font').map((x, i) => (i === 0 ? { ...x, separatorBefore: true } : x)),
+  ];
   return (
-    <button className={`sb-row ${active ? 'active' : ''}`} style={{ paddingLeft: 12 }} onClick={() => navigate({ name: 'page', id })}>
-      <span className="sb-row-icon"><IconView icon={page.icon} size={16} fallback={Pin} /></span>
-      <span className="sb-row-title">{page.title || 'Untitled'}</span>
-    </button>
+    <motion.div layout="position" transition={{ duration: 0.2, ease: EASE }} role="listitem">
+      <div
+        className={`sb-row pin-row ${active ? 'active' : ''} ${drag}`}
+        data-reorder-group="pins" data-reorder-id={id}
+        role="link" tabIndex={0} aria-current={active ? 'page' : undefined}
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        style={{ paddingLeft: 12, ['--indent' as string]: '12px' }}
+        onPointerDown={(e) => beginReorder(e, { group: 'pins', id, onDrop: (d, t, pos) => savePins(moveInList(all(), d, t, pos)) })}
+        onClick={() => navigate({ name: 'page', id })}
+        onKeyDown={(e) => {
+          if (reorderKey(e, 'pins', id, (dir) => { const n = stepInList(all(), visible, id, dir); if (n) savePins(n); })) return;
+          if (e.key === 'Enter') navigate({ name: 'page', id });
+          else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); togglePin(id); }
+        }}
+        onContextMenu={cm.onContextMenu}
+      >
+        <span className="sb-row-icon"><IconView icon={page.icon} size={16} fallback={page.kind === 'database' ? Table2 : Pin} /></span>
+        <span className="sb-row-title">{page.title || 'Untitled'}</span>
+        <span className="sb-row-actions">
+          <Tooltip content="Unpin">
+            <button className="mono-iconbtn xs" aria-label={`Unpin ${page.title || 'Untitled'}`} onClick={(e) => { e.stopPropagation(); togglePin(id); }}><PinOff size={13} /></button>
+          </Tooltip>
+          <button ref={more} className="mono-iconbtn xs" aria-label="Pin options" onClick={(e) => { e.stopPropagation(); more.current && menu.open(more.current); }}><MoreHorizontal size={14} /></button>
+        </span>
+      </div>
+      {menu.isOpen && menu.render(items())}
+      {cm.isOpen && cm.render(items())}
+    </motion.div>
   );
 });
 

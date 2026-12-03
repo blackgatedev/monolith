@@ -210,11 +210,11 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   AI agents working now (yours and teammates') plus each person+agent's last activity ("Maya's Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).  
   e.g. {"op":"activity","args":{"space":"golf"}}  
 
-- `presence_start(task, status?, page_id?, agent?: claude-code|codex|cursor|gemini-cli|claude-desktop|other, model?, project?, branch?, workspace?)`*  
+- `presence_start(task, detail?, status?, page_id?, agent?: claude-code|codex|cursor|gemini-cli|claude-desktop|other, model?, project?, branch?, workspace?)`*  
   Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.  
   e.g. {"op":"presence_start","args":{"task":"#a1b2c3"}}  
 
-- `presence_update(session_id?, status, phase?: starting|working|testing|waiting|finishing, progress?: num, page_id?, workspace?)`*  
+- `presence_update(session_id?, status, detail?, phase?: starting|working|testing|waiting|finishing, progress?: num, page_id?, workspace?)`*  
   Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).  
   e.g. {"op":"presence_update","args":{"status":"Running tests","phase":"testing"}}  
 
@@ -398,10 +398,11 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   Your account profile.  
   e.g. {"op":"get_profile"}  
 
-- `update_home(banner?, eyebrow?, title?, quick_actions?: [blank|database|calendar|board|todo|bugs|journal|import], widgets?: obj)`*  
-  Customize Home: banner, eyebrow, title, quick actions, widgets.  
+- `update_home(banner?, eyebrow?, title?, quick_actions?: [blank|database|calendar|board|todo|bugs|journal|import], widgets?: obj, workspace_order?: [str])`*  
+  Customize Home: banner, eyebrow, title, quick actions, widgets; also your workspace switcher order.  
   quick_actions: Quick action buttons in order  
   widgets: Widget edits  
+  workspace_order: Workspaces in switcher order (listed first)  
   e.g. {"op":"update_home"}  
 
 - `update_theme(accent?, density?: compact|comfortable, reduce_motion?: bool, intro_enabled?: bool)`*  

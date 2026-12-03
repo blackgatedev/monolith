@@ -145,7 +145,7 @@ const DEFS_CORE: McpToolDef[] = [
   D('set_banner', 'Set or clear the banner of a page, space, or Home (target_id "home").', { target_id: S('Page id, space id, or "home"'), preset: E(PRESETS, 'Procedural banner'), gradient: S('CSS gradient'), asset_id: S('Image asset id'), image_url: S('Image URL (uploaded automatically)'), offset_y: I('Focal point 0-100 for images', 0, 100, 50), remove: B('Remove the banner') }, ['target_id']),
   // ── settings & profile ──
   D('get_settings', 'Your settings: pinned/recent pages, theme, Home layout, inbox database.'),
-  D('update_home', 'Customize Home: banner, eyebrow, title, quick actions, widgets.', {
+  D('update_home', 'Customize Home: banner, eyebrow, title, quick actions, widgets; also your workspace switcher order.', {
     banner: S('Preset name, CSS gradient, image URL or asset id'), eyebrow: S('Small line above the title. Tokens: {timeOfDay}, {firstName}'), title: S('Big title'),
     quick_actions: arr(E(QUICK, 'Action'), 'Quick action buttons in order'),
     widgets: obj({
@@ -155,6 +155,7 @@ const DEFS_CORE: McpToolDef[] = [
       move: arr(obj({ widget: S('Widget id or type'), column: E(['main', 'side'], 'Column') }, ['widget', 'column']), 'Move between columns'),
       collapse: arr(obj({ widget: S('Widget id or type'), collapsed: B('Collapsed') }, ['widget', 'collapsed']), 'Collapse/expand'),
     }, [], 'Widget edits'),
+    workspace_order: arr(S('Workspace id or name'), 'Workspaces in switcher order (listed first)'),
   }),
   D('update_theme', 'Change appearance settings.', { accent: S('Accent color (CSS)'), density: E(['compact', 'comfortable'], 'Density'), reduce_motion: B('Reduce motion'), intro_enabled: B('Play intro on launch') }),
   D('set_inbox_database', 'Choose the database Quick Capture and create_task write to (null clears).', { database_id: { anyOf: [S('Database id'), { type: 'null' }], description: 'Database id or null' } }, ['database_id']),
@@ -1037,8 +1038,18 @@ const TOOLS_CORE = {
         home.widgets = [...new Set([...first, ...home.widgets])];
       }
     }
-    await writeSettings(s, st, { home });
-    return { home: { banner: bannerOut(home.banner), eyebrow: home.eyebrow, title: home.title, quick_actions: home.quickActions, widgets: home.widgets.map((x) => `${x.type}@${x.column}${x.collapsed ? ' (collapsed)' : ''}`) } };
+    const patch: Partial<SettingsRecord> = { home };
+    if (Array.isArray(a.workspace_order)) {
+      // Per-user order (synced settings): named workspaces first, then any previously ordered ones.
+      const ids: ID[] = [];
+      for (const key of a.workspace_order as unknown[]) { const { ws } = await resolveWorkspace(s, String(key)); if (!ids.includes(ws.id)) ids.push(ws.id); }
+      patch.workspaceOrder = [...ids, ...(st.workspaceOrder ?? []).filter((x) => !ids.includes(x))];
+    }
+    await writeSettings(s, st, patch);
+    return {
+      home: { banner: bannerOut(home.banner), eyebrow: home.eyebrow, title: home.title, quick_actions: home.quickActions, widgets: home.widgets.map((x) => `${x.type}@${x.column}${x.collapsed ? ' (collapsed)' : ''}`) },
+      ...(patch.workspaceOrder ? { workspace_order: patch.workspaceOrder } : {}),
+    };
   },
 
   async update_theme(a, s) {
@@ -2409,7 +2420,10 @@ const TOOLS_WAVE2 = {
   async list_workspaces(_a, s) {
     const { workspaces, roles } = await wsList(s);
     const st = await settings(s);
-    return { active: st.activeWorkspaceId ?? 'personal', workspaces: workspaces.filter((w) => !w.deleted).map((w) => wsOut(w, roles[w.id])) };
+    // The user's switcher order (settings.workspaceOrder), then the rest by name, same as the app.
+    const rank = new Map((st.workspaceOrder ?? []).map((id, i) => [id, i]));
+    const live = workspaces.filter((w) => !w.deleted).sort((x, y) => (rank.get(x.id) ?? Infinity) - (rank.get(y.id) ?? Infinity) || x.name.localeCompare(y.name));
+    return { active: st.activeWorkspaceId ?? 'personal', workspaces: live.map((w) => wsOut(w, roles[w.id])) };
   },
   async get_workspace(a, s) {
     const { ws, role } = await resolveWorkspace(s, reqStr(a.workspace, 'workspace'));

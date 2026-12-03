@@ -22,6 +22,14 @@ const GROUP_H = 44;
 const GUTTER = 34;
 const VIRTUAL_MIN = 60;
 
+/** The element that scrolls this table vertically: the page (or peek / inline host), never the table itself. */
+function scrollParent(el: HTMLElement | null): HTMLElement {
+  for (let n = el?.parentElement; n; n = n.parentElement) {
+    if (/(auto|scroll|overlay)/.test(getComputedStyle(n).overflowY)) return n;
+  }
+  return (document.scrollingElement as HTMLElement) ?? document.documentElement;
+}
+
 type ViewWithCalcs = ViewDef & { calcs?: Record<ID, CalcFn> };
 
 interface FocusState { rowId: ID | null; colId: ID | null; editing: boolean; seed?: string }
@@ -49,9 +57,13 @@ export function TableView({ rows, groups, onNew, inline }: TableViewProps) {
   const focus = useMemo(() => createStore<FocusState>(() => ({ rowId: null, colId: null, editing: false })), []);
   const selection = useMemo(() => createStore<SelState>(() => ({ sel: new Set() })), []);
   const rootRef = useRef<HTMLDivElement>(null);
+  // One vertical scroll surface: rows scroll with the page. The table only scrolls horizontally (scrollRef);
+  // the sticky header lives outside it (headScrollRef) and mirrors its scrollLeft, so it can stick to the page.
   const scrollRef = useRef<HTMLDivElement>(null);
+  const headScrollRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
+  const syncHeader = useCallback(() => { const h = headScrollRef.current, b = scrollRef.current; if (h && b && h.scrollLeft !== b.scrollLeft) h.scrollLeft = b.scrollLeft; }, []);
 
   // collapsed groups (per view, per device)
   const ckey = `db.collapsed.${view.id}`;
@@ -77,9 +89,11 @@ export function TableView({ rows, groups, onNew, inline }: TableViewProps) {
   const [range, setRange] = useState<[number, number]>([0, Math.min(items.length, 60)]);
   useLayoutEffect(() => {
     if (!virtual) return;
-    const el = scrollRef.current; if (!el) return;
+    const el = scrollParent(rootRef.current);
     const calc = () => {
-      const top = el.scrollTop - (bodyRef.current?.offsetTop ?? 0);
+      const body = bodyRef.current; if (!body) return;
+      // visible window in body coordinates (offsets[] start at the body's top edge)
+      const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top;
       const bottom = top + el.clientHeight;
       let s = 0; while (s < items.length && offsets[s + 1]! < top) s++;
       let e = s; while (e < items.length && offsets[e]! < bottom) e++;
@@ -133,11 +147,13 @@ export function TableView({ rows, groups, onNew, inline }: TableViewProps) {
 
   // ── keyboard navigation ───────────────────────────────────────────────────
   const scrollToRow = useCallback((rowId: ID, colId: ID | null) => {
-    const el = scrollRef.current; if (!el) return;
-    const cell = el.querySelector<HTMLElement>(`[data-row="${rowId}"]${colId ? ` [data-col="${colId}"]` : ''}`);
+    const cell = scrollRef.current?.querySelector<HTMLElement>(`[data-row="${rowId}"]${colId ? ` [data-col="${colId}"]` : ''}`);
     if (cell) { cell.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
     const idx = items.findIndex((i) => i.kind === 'row' && i.row.id === rowId);
-    if (idx >= 0) el.scrollTop = offsets[idx]! - el.clientHeight / 2;
+    const body = bodyRef.current;
+    if (idx < 0 || !body) return;
+    const sc = scrollParent(rootRef.current);
+    sc.scrollTop += body.getBoundingClientRect().top - sc.getBoundingClientRect().top + offsets[idx]! - sc.clientHeight / 2;
   }, [items, offsets]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -210,9 +226,9 @@ export function TableView({ rows, groups, onNew, inline }: TableViewProps) {
 
   return (
     <div className={`db-table-root ${inline ? 'inline' : ''}`} ref={rootRef} tabIndex={0} onKeyDown={onKeyDown} style={{ ['--db-cols' as string]: template }}>
-      <div className="db-table-scroll" ref={scrollRef}>
+      {/* header: sticky to the page's scroll surface, horizontally mirrored from the body */}
+      <div className="db-thead-scroll" ref={headScrollRef}>
         <div className="db-table" style={{ minWidth: totalW }}>
-          {/* header */}
           <div className="db-thead db-grid" ref={headRef} data-reorder-root>
             <div className="db-th db-gutter">
               {!readOnly && <span className={`db-gutter-check ${someSel ? 'show' : ''}`}><Checkbox checked={allSel} size={14} onChange={(on) => selection.setState({ sel: on ? new Set(flatRows.map((r) => r.id)) : new Set() })} /></span>}
@@ -231,7 +247,10 @@ export function TableView({ rows, groups, onNew, inline }: TableViewProps) {
               {!readOnly && <button className="db-iconbtn" title="Add property" onClick={(e) => addPropMenu.open(e.currentTarget)}><Lucide name="Plus" size={15} /></button>}
             </div>
           </div>
-
+        </div>
+      </div>
+      <div className="db-table-scroll" ref={scrollRef} onScroll={syncHeader}>
+        <div className="db-table" style={{ minWidth: totalW }}>
           {/* body */}
           <div className="db-tbody" ref={bodyRef} data-reorder-root style={virtual ? { paddingTop: offsets[start], paddingBottom: offsets[items.length]! - offsets[end]! } : undefined}>
             {items.slice(start, end).map((it, k) => {

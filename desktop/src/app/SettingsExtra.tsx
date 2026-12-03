@@ -24,7 +24,7 @@ const KIND_GROUPS: { title: string; items: { kind: NotificationKind; label: stri
     { kind: 'ai.started', label: 'An agent starts work' }, { kind: 'ai.finished', label: 'An agent finishes' }, { kind: 'ai.needsInput', label: 'An agent needs your input' },
   ] },
   { title: 'Tasks', items: [
-    { kind: 'task.assigned', label: 'Assigned to you' }, { kind: 'task.statusChanged', label: 'Status of your tasks changes' }, { kind: 'task.dueSoon', label: 'Due soon' },
+    { kind: 'task.assigned', label: 'Assigned to you' }, { kind: 'task.statusChanged', label: 'Status changes on tasks you created, reported or are assigned' }, { kind: 'task.dueSoon', label: 'Due soon' },
   ] },
   { title: 'Mentions', items: [{ kind: 'mention', label: 'Someone mentions you' }] },
   { title: 'Requests', items: [

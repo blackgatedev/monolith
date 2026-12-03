@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import type { AuthRes, Mutation, ServerWsMsg, SpaceRecord } from '@monolith/shared';
-import { canon, MCP_TOOL_DEFS, MCP_TOOLS, docToPm, fromB64, isEmptyUpdate, newId, newPage, newSpace, pmToPlainText, toB64, Y_FIELD } from '@monolith/shared';
+import { canon, defaultSettings, MCP_TOOL_DEFS, MCP_TOOLS, docToPm, fromB64, isEmptyUpdate, newId, newPage, newSpace, pmToPlainText, toB64, Y_FIELD } from '@monolith/shared';
 import * as Y from 'yjs';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
@@ -922,6 +922,50 @@ async function main() {
   const sent = await api('POST', '/notifications', { userId: aliceId, kind: 'ai.needsInput', title: 'Can you review?', body: 'Roadmap', target: { pageId: openPage.id } }, B);
   ok(sent.status === 200 && (await wsA.wait((m) => m.t === 'notification' && m.notification.id === sent.body.id)) !== null, 'POST /notifications reaches a coworker');
   ok((await api('POST', '/notifications', { userId: aliceId, kind: 'ai.needsInput', title: 'spam' }, outsider.body.accessToken)).status === 403, 'POST /notifications rejects non-coworkers');
+
+  // ── Notifications: status changes reach the creator / reporter / assignees, never the actor, once each ──
+  {
+    const statusProp = dbRecord?.database?.properties?.find((p: any) => p.role === 'status');
+    const opts: string[] = (statusProp?.options ?? []).map((o: any) => o.id);
+    ok(statusProp && opts.length >= 3, 'todo template has a status property with options');
+    const sid = statusProp?.id ?? 'status';
+    const setStatus = (rowId: string, opt: string | undefined, token: string, clientId: string) =>
+      api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: rowId, spaceId: openSp.id, patch: { props: { [sid]: opt } }, base: { props: {} }, clientId })] }, token); // base: merge the cell, keep the assignee
+    const statusNotes = async (token: string, rowId: string) =>
+      (await api('GET', '/notifications?limit=200', undefined, token)).body.items.filter((n: any) => n.kind === 'task.statusChanged' && n.target?.pageId === rowId);
+    await api('POST', '/notifications/read', { all: true }, A);
+    await api('POST', '/notifications/read', { all: true }, B);
+
+    // `task`: created by Alice, assigned to Bob. Bob moves it: Alice (creator) hears, Bob (actor) doesn't.
+    ok((await setStatus(task.id, opts[1], B, 'client-b')).status === 200, 'bob changes the status of the task alice created');
+    const aNotes = await statusNotes(A, task.id);
+    ok(aNotes.length === 1, `creator gets one task.statusChanged when someone else changes status (${aNotes.length})`);
+    ok(aNotes[0]?.body.includes('→') && aNotes[0]?.body.includes('Fix login loop') && aNotes[0]?.body.includes('Sprint') && aNotes[0]?.actor?.userId === bobId,
+      `status body reads "Status: A → B · task · database" (${aNotes[0]?.body})`);
+    ok((await statusNotes(B, task.id)).length === 0, 'the actor (also the assignee) is not notified of their own status change');
+
+    // Alice (the creator) moves it herself: Bob (assignee) hears once, Alice doesn't.
+    await setStatus(task.id, opts[2], A, 'client-a');
+    ok((await statusNotes(A, task.id)).length === 1, 'creator who changes status herself gets no new notification');
+    ok((await statusNotes(B, task.id)).length === 1, 'assignee is notified when the creator changes status');
+
+    // Bob's own row, assigned to Bob: when Alice changes it, Bob (creator AND assignee) gets exactly one.
+    const own = newPage({ spaceId: openSp.id, userId: bobId, parentId: tdbId, title: 'Flaky upload', props: { [assigneeProp?.id ?? 'assignee']: [bobId] } });
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: own.id, spaceId: openSp.id, patch: own, clientId: 'client-b' })] }, B);
+    await setStatus(own.id, opts[1], A, 'client-a');
+    ok((await statusNotes(B, own.id)).length === 1, `creator who is also the assignee gets no duplicate (${(await statusNotes(B, own.id)).length})`);
+  }
+
+  // ── Settings: a new device's default settings never overwrite the synced ones (pins stay unpinned/pinned) ──
+  {
+    const sid = `settings:${aliceId}`, scope = `user:${aliceId}`;
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'settings', id: sid, spaceId: scope, patch: { pinned: [openPage.id], seeded: true }, clientId: 'client-a' })] }, A);
+    const fresh = defaultSettings(aliceId); // what ensureSettings() pushes on a device that hasn't pulled yet
+    const r = await api('POST', '/sync/push', { mutations: [mut({ type: 'settings', id: sid, spaceId: scope, patch: fresh as any, clientId: 'new-device' })] }, A);
+    ok(r.status === 200 && r.body.results?.[0]?.ok, 'default settings create for an existing record is accepted');
+    const st = (await api('GET', `/sync/pull?since=0&spaceId=${encodeURIComponent(scope)}&limit=5000`, undefined, A)).body.changes.map((c: any) => c.record).find((x: any) => x.id === sid);
+    ok(st && canon(st.pinned) === canon([openPage.id]) && st.seeded === true, `defaults don't overwrite synced pins / seeded flag (${JSON.stringify(st?.pinned)})`);
+  }
 
   // ── Devices & handoff ─────────────────────────────────────────────────────
   console.log('  -- devices & handoff');

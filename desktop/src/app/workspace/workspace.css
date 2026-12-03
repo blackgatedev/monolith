@@ -22,6 +22,16 @@
 .ws-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .ws-row-name { font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-row-sub { font-size: 11.5px; color: var(--text-3); }
+.ws-row { position: relative; }
+.ws-row:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--line-focus); }
+.ws-row.dragging { opacity: 0.4; }
+.ws-row.drop-before::before, .ws-row.drop-after::after {
+  content: ''; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent-glow); pointer-events: none;
+}
+.ws-row.drop-before::before { top: -1px; }
+.ws-row.drop-after::after { bottom: -1px; }
+.ws-menu-hint { margin-left: auto; font-size: 10.5px; color: var(--text-4); opacity: 0; transition: opacity var(--dur-2) var(--ease-out); }
+.ws-menu:hover .ws-menu-hint, .ws-menu:focus-within .ws-menu-hint { opacity: 1; }
 .ws-invite { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 9px; }
 .ws-invite-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12.5px; }
 .ws-invite-text b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

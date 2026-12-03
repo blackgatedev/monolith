@@ -271,7 +271,14 @@ export interface SettingsRecord extends RecordBase {
   workspaceHomes?: Record<ID, HomeConfig>;
   /** null = Personal. */
   activeWorkspaceId?: ID | null;
-  pinned: ID[]; // page ids
+  pinned: ID[]; // page ids, in sidebar order
+  /**
+   * First-run starter content (the "Getting started" page, Tasks, default pins) was created once for this user.
+   * Synced, so starter pins are never re-added on another device or after the user unpins them.
+   */
+  seeded?: boolean;
+  /** The user's order of workspaces in the switcher (ids). Missing ids fall back to the default (by name). */
+  workspaceOrder?: ID[];
   recent: { id: ID; at: Millis }[]; // max 50
   theme: { accent: string; density: 'compact' | 'comfortable'; reduceMotion: boolean; introEnabled: boolean };
   /** Database row-creation target for Quick Capture. */

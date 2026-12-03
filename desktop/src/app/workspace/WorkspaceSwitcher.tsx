@@ -3,12 +3,13 @@ import { useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronsUpDown, Check, Plus, KeyRound, Settings2, Building2, X } from 'lucide-react';
 import type { WorkspaceInvite, WorkspaceRecord } from '@monolith/shared';
-import { navigate, setUi, switchWorkspace, useActiveWorkspace, useActiveWorkspaceId, useSession, useWorkspaces } from '@/store';
+import { navigate, setUi, setWorkspaceOrder, switchWorkspace, useActiveWorkspace, useActiveWorkspaceId, useSession, useWorkspaces } from '@/store';
 import { useSyncStore } from '@/lib/sync';
 import { workspacesApi } from '@/lib/api';
 import { IconView } from '@/ui/IconView';
 import { Popover } from '@/ui/Popover';
 import { Kbd } from '@/ui/Button';
+import { beginReorder, moveInList, reorderKey, stepInList, useReorderRow, type ReorderPos } from '@/ui/reorder';
 import { toast } from '@/ui/Toast';
 import { Mark } from '../external';
 import './workspace.css';
@@ -65,11 +66,15 @@ export function WorkspaceSwitcher() {
       </button>
       <Popover open={!!anchor} anchor={anchor} onClose={close} placement="bottom-start" width={290} className="ws-menu-pop">
         <div className="ws-menu">
-          <div className="ws-menu-section">Workspaces</div>
+          <div className="ws-menu-section">Workspaces{workspaces.length > 1 && <span className="ws-menu-hint">Drag or Alt ↑↓ to reorder</span>}</div>
           <WsRow label="Personal" sub="Your private spaces" logo={<WorkspaceLogo ws={null} size={28} />} active={!activeId} hint="Ctrl 1" onClick={() => { switchWorkspace(null); close(); }} />
           {workspaces.map((w, i) => (
-            <WsRow key={w.id} label={w.name} sub={roleLabel(roles[w.id])} logo={<WorkspaceLogo ws={w} size={28} />} active={activeId === w.id}
-              hint={i < 8 ? `Ctrl ${i + 2}` : undefined} onClick={() => { switchWorkspace(w.id); close(); }} />
+            <WsRow key={w.id} id={w.id} label={w.name} sub={roleLabel(roles[w.id])} logo={<WorkspaceLogo ws={w} size={28} />} active={activeId === w.id}
+              hint={i < 8 ? `Ctrl ${i + 2}` : undefined} onClick={() => { switchWorkspace(w.id); close(); }}
+              reorder={workspaces.length > 1 ? {
+                onDrop: (d, t, pos) => void setWorkspaceOrder(moveInList(workspaces.map((x) => x.id), d, t, pos)),
+                onStep: (dir) => { const ids = workspaces.map((x) => x.id); const n = stepInList(ids, ids, w.id, dir); if (n) void setWorkspaceOrder(n); },
+              } : undefined} />
           ))}
           {invites.length > 0 && (
             <>
@@ -100,15 +105,29 @@ function roleLabel(r: string | undefined) {
   return r ? r[0]!.toUpperCase() + r.slice(1) : 'Member';
 }
 
-function WsRow({ label, sub, logo, active, hint, onClick }: { label: string; sub: string; logo: ReactNode; active: boolean; hint?: string; onClick: () => void }) {
+function WsRow({ id, label, sub, logo, active, hint, onClick, reorder }: {
+  id?: string; label: string; sub: string; logo: ReactNode; active: boolean; hint?: string; onClick: () => void;
+  /** Drag (pointer) and Alt+↑/↓ reordering; the user's order is saved to their settings. */
+  reorder?: { onDrop: (dragId: string, targetId: string, pos: ReorderPos) => void; onStep: (dir: -1 | 1) => void };
+}) {
+  const drag = useReorderRow(GROUP, id ?? '');
   return (
-    <button className={`ws-row ${active ? 'active' : ''}`} onClick={onClick}>
+    <motion.button
+      layout={reorder ? 'position' : false} transition={{ layout: { duration: 0.2, ease: EASE } }}
+      className={`ws-row ${active ? 'active' : ''} ${reorder ? `ws-row-sortable ${drag}` : ''}`} onClick={onClick}
+      {...(reorder && id ? {
+        'data-reorder-group': GROUP, 'data-reorder-id': id, 'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
+        onPointerDown: (e: React.PointerEvent) => beginReorder(e, { group: GROUP, id, onDrop: reorder.onDrop }),
+        onKeyDown: (e: React.KeyboardEvent) => { reorderKey(e, GROUP, id, reorder.onStep); },
+      } : {})}
+    >
       {logo}
       <span className="ws-row-text"><span className="ws-row-name">{label}</span><span className="ws-row-sub">{sub}</span></span>
       {active ? <Check size={14} strokeWidth={2.2} /> : hint ? <Kbd>{hint}</Kbd> : null}
-    </button>
+    </motion.button>
   );
 }
+const GROUP = 'workspaces';
 
 /** Sidebar body that crossfades + slides when the active workspace changes. */
 export function WorkspaceScoped({ children }: { children: ReactNode }) {

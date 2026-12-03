@@ -160,20 +160,31 @@ function onPageWrite(prev: AnyRecord | null, next: AnyRecord, actorId: string) {
     });
   }
 
-  // task.statusChanged: notify assignees (not on create).
+  // task.statusChanged (not on create): assignees, the row's creator and reporters. One notification per
+  // person per write, never to the actor. AI (MCP) writes run as the AI's owner, so their own rows are skipped too.
   if (!p) return;
-  for (const d of statusProps) {
-    const a = p.props?.[d.id];
-    const b = next.props?.[d.id];
-    if (JSON.stringify(a ?? null) === JSON.stringify(b ?? null)) continue;
-    for (const u of assignees) {
-      if (!canSee(u)) continue;
-      notify({
-        userId: u, kind: 'task.statusChanged', title: `${pageTitle(next)}: ${valueLabel(d, b)}`,
-        body: `${actor!.name} changed ${d.name} from ${valueLabel(d, a)} to ${valueLabel(d, b)}`, icon: next.icon, actor, target,
-      });
-    }
+  const changed = statusProps.filter((d) => JSON.stringify(p.props?.[d.id] ?? null) !== JSON.stringify(next.props?.[d.id] ?? null));
+  if (!changed.length) return;
+  const recipients = new Set<string>(assignees);
+  if (next.createdBy) recipients.add(next.createdBy);
+  for (const u of reportersOf(schema.props, next)) recipients.add(u);
+  const changes = changed.map((d) => `${d.name}: ${valueLabel(d, p.props?.[d.id])} → ${valueLabel(d, next.props?.[d.id])}`).join(', ');
+  const last = changed[changed.length - 1]!;
+  for (const u of recipients) {
+    if (!canSee(u)) continue;
+    notify({
+      userId: u, kind: 'task.statusChanged', title: `${pageTitle(next)}: ${valueLabel(last, next.props?.[last.id])}`,
+      body: `${changes} · ${pageTitle(next)} · ${pageTitle(schema.db)}`, icon: next.icon, actor, target,
+    });
   }
+}
+
+const REPORTER_NAME = /^(reporter|reported by|created by|creator|requested by|requester|author)$/i;
+/** People acting as the row's reporter: a 'reporter'-role property, else a person / created-by property named like one. */
+function reportersOf(props: PropertyDef[], row: PageRecord): string[] {
+  const byRole = props.filter((d) => (d.role as string | undefined) === 'reporter');
+  const defs = byRole.length ? byRole : props.filter((d) => (d.type === 'person' || d.type === 'createdBy') && REPORTER_NAME.test(d.name.trim()));
+  return defs.flatMap((d) => (d.type === 'createdBy' ? (row.createdBy ? [row.createdBy] : []) : asIds(row.props?.[d.id])));
 }
 onClientWrite(onPageWrite);
 

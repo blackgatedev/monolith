@@ -44,19 +44,48 @@ export const GETTING_STARTED: N = {
   ],
 };
 
+/**
+ * Starter content, created at most once per user. The "seeded" mark lives on the synced settings record (plus a
+ * per-device kv mark for older records), so starter pins are never re-added after the user unpins them, and a
+ * second device never seeds again. Cloud sessions decide only after the first sync, when the user's real spaces
+ * and settings are known; until then (or while offline) nothing is created.
+ */
 export async function seedIfEmpty() {
   const s = getState();
   if (!s.session) return;
-  if (selectSpaces(s).length) return;
-  const key = `seeded:${s.session.user.id}`;
-  if (await bridge.kv.get(key)) return;
+  if (s.session.mode === 'cloud') { void seedAfterFirstSync(s.session.user.id); return; }
+  await seedNow();
+}
+
+async function seedAfterFirstSync(uid: string) {
+  const { useSyncStore } = await import('@/lib/sync');
+  const synced = () => useSyncStore.getState().lastSyncAt !== null;
+  const t0 = Date.now();
+  while (!synced() && Date.now() - t0 < 60_000) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (getState().session?.user.id !== uid) return; // signed out meanwhile
+  }
+  if (synced() && getState().session?.user.id === uid) await seedNow();
+}
+
+async function seedNow() {
+  const s = getState();
+  if (!s.session) return;
+  const uid = s.session.user.id;
+  const key = `seeded:${uid}`;
+  if (selectSettings(s)?.seeded || (await bridge.kv.get(key))) return;
+  if (selectSpaces(s).length) {
+    // An existing user (spaces already here): only record that there's nothing left to seed.
+    await bridge.kv.set(key, true);
+    if (selectSettings(s)) await updateSettings({ seeded: true });
+    return;
+  }
   await bridge.kv.set(key, true);
 
   const space = await createSpace({
     name: 'Personal', storage: 'local', icon: { type: 'lucide', name: 'House' }, banner: { type: 'preset', name: 'dune' },
     description: 'Notes, plans and everything in between.',
   });
-  const uid = s.session.user.id;
   const k1 = keyBetween(null, null);
   const welcome = newPage({
     spaceId: space.id, userId: uid, title: 'Getting started', icon: { type: 'emoji', value: '👋' }, content: GETTING_STARTED,
@@ -66,10 +95,13 @@ export async function seedIfEmpty() {
   const tasks = await createDatabase('todo', { spaceId: space.id, open: false }).catch(() => null);
   const settings = selectSettings(getState());
   if (settings) {
+    // Starter pins are ordinary pins: added once (never replacing what's there), unpinnable like any other.
+    const starter = [welcome.id, ...(tasks ? [tasks.id] : [])];
     await updateSettings({
-      pinned: [welcome.id, ...(tasks ? [tasks.id] : [])],
-      inboxDatabaseId: tasks?.id ?? null,
-      recent: [{ id: welcome.id, at: Date.now() }],
+      seeded: true,
+      pinned: [...settings.pinned, ...starter.filter((id) => !settings.pinned.includes(id))],
+      inboxDatabaseId: settings.inboxDatabaseId ?? tasks?.id ?? null,
+      recent: [{ id: welcome.id, at: Date.now() }, ...settings.recent.filter((r) => r.id !== welcome.id)].slice(0, 50),
       home: defaultHomeWithAi(),
     });
   }

@@ -186,6 +186,19 @@ const MonthGrid = memo(function MonthGrid({ month, events, onCreate, onMove, onO
   );
 });
 
+/**
+ * The week's 24 hours scroll with the page (one vertical scroll surface, no nested scroller). On first show,
+ * bring 07:30 to the top of the page's viewport, like the old inner scroller did.
+ */
+function scrollToMorning(grid: HTMLElement) {
+  if (grid.closest('.db-root.inline')) return; // never move the host page for an inline database
+  let sc: HTMLElement | null = grid.parentElement;
+  while (sc && !/(auto|scroll|overlay)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement;
+  if (!sc) return;
+  const target = grid.getBoundingClientRect().top - sc.getBoundingClientRect().top + HOUR_H * 7.5 - 96;
+  if (target > 0) requestAnimationFrame(() => sc!.scrollBy({ top: target }));
+}
+
 const WeekGrid = memo(function WeekGrid({ week, events, onCreate, onMove, onOpen, readOnly }: GridProps & { week: Date }) {
   const ws = startOfWeek(week, WEEK_OPTS);
   const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
@@ -238,7 +251,7 @@ const WeekGrid = memo(function WeekGrid({ week, events, onCreate, onMove, onOpen
           ))}
         </div>
       </div>
-      <div className="db-wk-scroll" ref={(el) => { if (el && !scrollRef.current) { scrollRef.current = el; el.scrollTop = HOUR_H * 7.5; } }}>
+      <div className="db-wk-scroll" ref={(el) => { if (el && !scrollRef.current) { scrollRef.current = el; scrollToMorning(el); } }}>
         <div className="db-wk-grid" style={{ height: HOUR_H * 24 }}>
           <div className="db-wk-hours">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR_H }}>{h === 0 ? '' : `${String(h).padStart(2, '0')}:00`}</span>)}</div>
           {days.map((d, i) => (
