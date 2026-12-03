@@ -8,6 +8,7 @@ import { parseGitHubUrl } from './route';
 import { api } from './api';
 import { errorText } from './client';
 import { goGh } from './nav';
+import { highlightBlocks } from './highlight';
 
 const TAGS = new Set([
   'a', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'del', 's', 'ins', 'u', 'mark', 'code', 'pre', 'kbd', 'samp', 'var',
@@ -20,7 +21,7 @@ const ATTRS: Record<string, string[]> = {
   a: ['href', 'name'], img: ['src', 'alt', 'width', 'height'], source: ['srcset', 'media', 'type'], video: ['src', 'controls', 'muted', 'loop', 'poster', 'width', 'height'],
   input: ['type', 'checked', 'disabled'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan'], ol: ['start'], details: ['open'], 'g-emoji': ['alias'], pre: ['lang'],
 };
-const CLASS_OK = /^(pl-[\w-]+|highlight(-[\w-]+)?|user-mention|team-mention|issue-link|commit-link|task-list-item(-checkbox)?|contains-task-list|markdown-alert(-[\w-]+)?|octicon(-[\w-]+)?|color-fg-[\w-]+|anchor|heading-element|markdown-heading|snippet-clipboard-content|notranslate|position-relative|overflow-auto|js-suggested-changes-blob|suggested-change)$/;
+const CLASS_OK = /^(pl-[\w-]+|language-[\w+#.-]+|highlight(-[\w+#-]+)?|user-mention|team-mention|issue-link|commit-link|task-list-item(-checkbox)?|contains-task-list|markdown-alert(-[\w-]+)?|octicon(-[\w-]+)?|color-fg-[\w-]+|anchor|heading-element|markdown-heading|snippet-clipboard-content|notranslate|position-relative|overflow-auto|js-suggested-changes-blob|suggested-change)$/;
 
 export interface RenderBase { owner: string; repo: string; ref?: string; dir?: string }
 
@@ -143,6 +144,7 @@ export const Html = memo(function Html({ html, base, className, suggestion, empt
     const el = ref.current;
     if (!el) return;
     el.replaceChildren(sanitize(html ?? '', base, suggestion));
+    highlightBlocks(el);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, base?.owner, base?.repo, base?.ref, base?.dir, sugKey]);
   if (!html?.trim()) return <div className={`ghm ghm-empty ${className ?? ''}`}>{empty ?? 'No description provided.'}</div>;

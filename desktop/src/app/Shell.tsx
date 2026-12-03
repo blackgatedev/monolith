@@ -21,12 +21,16 @@ import { openNew } from './actions';
 import { TemplateGallery } from '@/templates';
 import { loadGoogle } from './external';
 import { OneDriveHost } from '@/integrations/onedrive/Host';
+import { FeatureGate } from './FeatureGate';
 import { installMarkdownDrop } from './dropImport';
+import { useDiscord } from '@/integrations/discord/state';
 
 const SpaceView = lazy(() => import('./SpaceView').then((m) => ({ default: m.SpaceView })));
 const SettingsModal = lazy(() => import('./Settings').then((m) => ({ default: m.SettingsModal })));
 const WorkspaceView = lazy(() => import('./workspace/WorkspaceView').then((m) => ({ default: m.WorkspaceView })));
 const GitHubView = lazy(() => import('@/integrations/github/GitHubView'));
+const DiscordView = lazy(() => import('@/integrations/discord/DiscordView'));
+const DiscordHost = lazy(() => import('@/integrations/discord/DiscordHost'));
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -85,6 +89,7 @@ export function Shell({ entering }: { entering?: boolean }) {
       <BrowseSpacesModal />
       <ContinueCard />
       <OneDriveHost />
+      <DiscordHostSlot />
       {settingsOpen && <Suspense fallback={null}><SettingsModal /></Suspense>}
     </motion.div>
   );
@@ -110,10 +115,17 @@ function Routed() {
         {route.name === 'space' && <Suspense fallback={null}><SpaceView id={route.id} tab={route.tab} /></Suspense>}
         {route.name === 'settings' && <SettingsRedirect tab={route.tab} />}
         {route.name === 'workspace' && <Suspense fallback={null}><WorkspaceView id={route.id} tab={route.tab} /></Suspense>}
-        {route.name === 'github' && <Suspense fallback={null}><GitHubView /></Suspense>}
+        {route.name === 'github' && <FeatureGate feature="github" title="GitHub"><Suspense fallback={null}><GitHubView /></Suspense></FeatureGate>}
+        {route.name === 'discord' && <Suspense fallback={null}><DiscordView /></Suspense>}
       </motion.div>
     </AnimatePresence>
   );
+}
+
+/** Discord's app-level pieces (task dialog) load only once the panel has been opened this session. */
+function DiscordHostSlot() {
+  const active = useDiscord((s) => s.status.created || !!s.task);
+  return active ? <Suspense fallback={null}><DiscordHost /></Suspense> : null;
 }
 
 function SettingsRedirect({ tab }: { tab?: string }) {

@@ -12,7 +12,8 @@ import { api, type Actor, type Comment, type ReviewThread, type TimelineItem } f
 import { Html, Composer } from '../markdown';
 import { goGh } from '../nav';
 import { CheckIcon, GhAvatar, LabelChip, RelTime } from '../ui';
-import { commentedLines, parsePatch } from '../diff';
+import { commentedLines, parsePatch, type DiffLine } from '../diff';
+import { tokenize, useHighlighter, type Tok } from '../highlight';
 import { attempt, Reactions } from './shared';
 
 export interface ConvCtx {
@@ -223,14 +224,24 @@ const TimelineEntry = memo(function TimelineEntry({ it, ctx, reviewThreads }: { 
 // ── Review threads ──────────────────────────────────────────────────────────
 
 export function HunkSnippet({ hunk, path, lines = 4 }: { hunk: string; path: string; lines?: number }) {
-  const all = parsePatch(hunk).flatMap((h) => h.lines);
+  const hl = useHighlighter();
+  const all = useMemo(() => parsePatch(hunk).flatMap((h) => h.lines), [hunk]);
   const shown = all.slice(-lines);
+  // highlight each side of the whole hunk (so strings/comments opened above the shown lines carry over)
+  const toks = useMemo(() => {
+    const m = new Map<DiffLine, Tok[]>();
+    const oldL = all.filter((l) => l.type !== 'add'), newL = all.filter((l) => l.type !== 'del');
+    const o = tokenize(hl, oldL.map((l) => l.text).join('\n'), path), n = tokenize(hl, newL.map((l) => l.text).join('\n'), path);
+    oldL.forEach((l, i) => { if (l.type === 'del' && o[i]) m.set(l, o[i]); });
+    newL.forEach((l, i) => { if (n[i]) m.set(l, n[i]); });
+    return m;
+  }, [all, hl, path]);
   return (
     <div className="ghx-snip">
       <div className="ghx-snip-path"><FileCode2 size={12} strokeWidth={1.7} />{path}</div>
       <div className="ghx-snip-code">
         {shown.map((l, i) => (
-          <div key={i} className={`ghx-snip-line ${l.type}`}><span className="ghx-snip-n">{l.new ?? l.old}</span><span className="ghx-snip-s">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span><code>{l.text || ' '}</code></div>
+          <div key={i} className={`ghx-snip-line ${l.type}`}><span className="ghx-snip-n">{l.new ?? l.old}</span><span className="ghx-snip-s">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span><code className="syn">{toks.get(l)?.length ? toks.get(l)!.map((t, k) => (t.c ? <span key={k} className={t.c}>{t.t}</span> : t.t)) : (l.text || ' ')}</code></div>
         ))}
       </div>
     </div>

@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import type { DatabaseSchema, DateValue, ID, PageRecord, PropertyDef, PropertyValue } from '@monolith/shared';
 import { buildDatabaseTemplate, getRoleProperty, isDateValue, keyBetween, newPage, SYSTEM_PROP_PREFIX } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
+import { FEATURE_DISABLED_HINT, featureAllowedIn } from '@/lib/features';
 import { mutateMany, selectChildren, selectSettings, updateSettings, useStore, type PatchInput } from '@/store';
 import { AuthError, isConnected, K } from './auth';
 import { deleteEvent, GoneError, insertEvent, listCalendars, listEvents, patchEvent, type GCalendar, type GEvent } from './api';
@@ -178,6 +179,7 @@ async function exportRows(target: PageRecord | undefined, counters: { pushed: nu
   const horizon = Date.now() - 30 * DAY;
   const dbs = [...st().records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && r.kind === 'database' && !!r.database);
   for (const db of dbs) {
+    if (!featureAllowedIn('calendarFeeds', db.spaceId)) continue; // workspace admin turned calendar sync off there
     const isTarget = db.id === target?.id;
     if (!isTarget && !pushTasks) continue;
     const dp = isTarget ? dateProp(db.database) : getRoleProperty(db.database, 'due');
@@ -249,6 +251,7 @@ export function runSync(): Promise<void> {
     try {
       if (!g.calendars.length) await refreshCalendars();
       const target = targetDatabase();
+      if (target && !featureAllowedIn('calendarFeeds', target.spaceId)) throw new Error(`Calendar sync: ${FEATURE_DISABLED_HINT.toLowerCase()} in this database's workspace`);
       if (target) for (const cal of settingsGoogle().calendarIds) await importCalendar(cal, target, counters);
       await exportRows(target, counters);
       await setGoogleState({ lastSync: Date.now(), lastError: null, imported: g.imported + counters.imported, pushed: g.pushed + counters.pushed, removed: g.removed + counters.removed });

@@ -9,6 +9,7 @@ import { bad, forbidden, notFound, parse } from './http.ts';
 import { sendToUsers } from './hub.ts';
 import { notifyAi } from './notify.ts';
 import { getRecord } from './records.ts';
+import { featureOn, featureSql } from './features.ts';
 
 export const AI_TTL_MS = Number(process.env.AI_PRESENCE_TTL_MS) || 600_000; // 10 min after the last write/update (MCP writes refresh it)
 const HISTORY_DAYS = Number(process.env.AI_HISTORY_DAYS) || 90;
@@ -56,6 +57,10 @@ function load(id: string): AiSession | null {
 const fresher = (s: AiSession) => live.get(s.id)?.session ?? s;
 
 // ── Visibility ──────────────────────────────────────────────────────────────
+// A workspace with the "aiPresence" feature off shows its AI sessions to their owner only, and doesn't count
+// as shared for 'all'-scope sessions.
+const PRESENCE_ON = (wsExpr: string) => featureSql('aiPresence', wsExpr);
+const presenceHidden = (s: Pick<AiSession, 'workspaceId'>) => !!s.workspaceId && !featureOn(s.workspaceId, 'aiPresence');
 // page/space -> its readers · 'workspace' -> members of workspaceId · 'all' -> everyone sharing a live
 // workspace with the owner · 'owner' -> the owner only. The owner always sees their sessions.
 
@@ -66,7 +71,7 @@ function coworkersOf(userId: string): Map<string, string[]> {
     `SELECT y.user_id AS u, x.workspace_id AS w FROM workspace_members x
        JOIN workspace_members y ON y.workspace_id = x.workspace_id
        JOIN workspaces ws ON ws.id = x.workspace_id AND ws.deleted = 0
-      WHERE x.user_id = ?`, userId,
+      WHERE x.user_id = ? AND ${PRESENCE_ON('x.workspace_id')}`, userId,
   )) (out.get(r.u) ?? out.set(r.u, []).get(r.u)!).push(r.w);
   return out;
 }
@@ -74,6 +79,7 @@ const isAllScope = (s: AiSession) => !s.spaceId && scopeOf(s) === 'all';
 
 /** Who sees a session live. */
 function audienceOf(s: AiSession): Set<string> {
+  if (presenceHidden(s)) return new Set([s.userId]);
   const scope = scopeOf(s);
   const set = s.spaceId ? readersOf(s.spaceId)
     : scope === 'all' ? new Set(coworkersOf(s.userId).keys())
@@ -84,6 +90,7 @@ function audienceOf(s: AiSession): Set<string> {
 
 function visibleTo(userId: string, s: AiSession): boolean {
   if (s.userId === userId) return true;
+  if (presenceHidden(s)) return false;
   if (s.spaceId) return canReadScope(userId, s.spaceId);
   const scope = scopeOf(s);
   if (scope === 'all') return coworkersOf(s.userId).has(userId);
@@ -99,13 +106,13 @@ function forViewer(viewer: string, s: AiSession, co?: Map<string, string[]>): Ai
 }
 
 /** SQL predicate (alias `a`) for sessions visible to ?1. Must be the first placeholder use in the statement. */
-const VISIBLE_SQL = `(a.user_id = ?1
-  OR a.space_id IN (${ACCESSIBLE_SPACES_SQL})
+const VISIBLE_SQL = `(a.user_id = ?1 OR ((a.workspace_id IS NULL OR ${PRESENCE_ON('a.workspace_id')}) AND (
+     a.space_id IN (${ACCESSIBLE_SPACES_SQL})
   OR (a.space_id IS NULL AND a.scope = 'workspace' AND a.workspace_id IN (
         SELECT wm.workspace_id FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id AND w.deleted = 0 WHERE wm.user_id = ?1))
   OR (a.space_id IS NULL AND a.scope = 'all' AND a.user_id IN (
         SELECT y.user_id FROM workspace_members x JOIN workspace_members y ON y.workspace_id = x.workspace_id
-          JOIN workspaces w ON w.id = x.workspace_id AND w.deleted = 0 WHERE x.user_id = ?1)))`;
+          JOIN workspaces w ON w.id = x.workspace_id AND w.deleted = 0 WHERE x.user_id = ?1 AND ${PRESENCE_ON('x.workspace_id')})))))`;
 
 /**
  * Workspace context filter (alias `a`, viewer = ?1): a workspace shows its own sessions plus the 'all' sessions
@@ -124,7 +131,7 @@ function wsFilterSql(wsId: string | null | undefined, params: (string | number |
 const COWORKERS_SQL = `
   SELECT ?1
   UNION SELECT y.user_id FROM workspace_members x JOIN workspace_members y ON x.workspace_id = y.workspace_id
-          JOIN workspaces w ON w.id = x.workspace_id AND w.deleted = 0 WHERE x.user_id = ?1
+          JOIN workspaces w ON w.id = x.workspace_id AND w.deleted = 0 WHERE x.user_id = ?1 AND ${PRESENCE_ON('x.workspace_id')}
   UNION SELECT m.user_id FROM members m WHERE m.space_id IN (${ACCESSIBLE_SPACES_SQL})`;
 
 // ── Broadcast (max 1 per 2 s per session; each broadcast persists) ─────────
@@ -284,7 +291,8 @@ export const aiPresence = {
     const rows = all<{ data: string }>(
       `SELECT data FROM (
          SELECT a.data, ROW_NUMBER() OVER (PARTITION BY a.user_id, a.agent ORDER BY a.updated_at DESC) AS rn
-           FROM ai_sessions a WHERE a.user_id IN (${COWORKERS_SQL}) AND (a.user_id = ?1 OR a.scope <> 'owner') ${wsSql ? `AND ${wsSql}` : ''}
+           FROM ai_sessions a WHERE a.user_id IN (${COWORKERS_SQL}) AND (a.user_id = ?1 OR (a.scope <> 'owner'
+             AND (a.workspace_id IS NULL OR ${PRESENCE_ON('a.workspace_id')}))) ${wsSql ? `AND ${wsSql}` : ''}
        ) WHERE rn = 1`,
       ...params,
     );

@@ -1,7 +1,8 @@
 // Generic record store with field-level last-writer-wins merge.
 import type { AnyRecord, Change, Mutation, MutationResult, PageRecord, RecordType, SpaceRecord } from '@monolith/shared';
-import { canon, inviteCode, merge3, MERGE_FIELDS, PROTECTED_FIELDS } from '@monolith/shared';
-import { atLeast, PULL_SCOPES_SQL, roleOf, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
+import { canon, inviteCode, merge3, MERGE_FIELDS, PROTECTED_FIELDS, sanitizeWorkspaceFeatures } from '@monolith/shared';
+import { atLeast, PULL_SCOPES_SQL, roleOf, spaceWorkspaceId, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
+import { featureAllows, requireFeature } from './features.ts';
 import { afterCommit, all, currentSeq, db, get, nextSeq, run, tx } from './db.ts';
 import { forbidden, HttpError } from './http.ts';
 
@@ -122,6 +123,8 @@ function patchableFields(type: RecordType, patch: Record<string, unknown>): [str
     if (type === 'space' && (SPACE_SERVER_FIELDS.has(k) || k === 'deleted')) continue;
     if (type === 'space' && k === 'visibility' && !(typeof v === 'string' && VISIBILITIES.has(v))) continue;
     if (type === 'workspace' && (WORKSPACE_SERVER_FIELDS.has(k) || k === 'deleted')) continue;
+    // Feature toggles: known ids with boolean values only.
+    if (type === 'workspace' && k === 'features') { out.push([k, sanitizeWorkspaceFeatures(v) ?? {}]); continue; }
     out.push([k, v]);
   }
   return out;
@@ -159,6 +162,7 @@ export function createSpace(userId: string, input: Record<string, unknown>, ts =
   const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId ? input.workspaceId : null;
   // Spaces in a workspace: creator must be a full member (not a guest). Such spaces are always cloud.
   if (workspaceId && !wsAtLeast(workspaceRoleOf(userId, workspaceId), 'member')) throw forbidden();
+  if (workspaceId) requireFeature(userId, workspaceId, 'memberSpaces');
   return tx(() => {
     const now = Date.now();
     const code = uniqueInviteCode();
@@ -219,6 +223,20 @@ function authorize(userId: string, m: Mutation, exists: boolean): Outcome | 'cre
   return atLeast(roleOf(userId, m.spaceId), 'editor') ? null : { ok: false, error: 'forbidden' };
 }
 
+/**
+ * Workspace feature gates on page writes (members/guests; owners and admins are exempt):
+ * memberDatabases = create / convert to / delete a database, memberTemplates = save a page as a template.
+ */
+function pageFeatureRefused(userId: string, m: Mutation, prev: PageRecord | null): boolean {
+  const p = m.patch as Record<string, unknown>;
+  const db = (p.kind === 'database' && prev?.kind !== 'database') || (prev?.kind === 'database' && !prev.deleted && p.deleted === true);
+  const tpl = p.isTemplate === true && !prev?.isTemplate;
+  if (!db && !tpl) return false;
+  const ws = spaceWorkspaceId(m.spaceId);
+  if (!ws) return false;
+  return (db && !featureAllows(userId, ws, 'memberDatabases')) || (tpl && !featureAllows(userId, ws, 'memberTemplates'));
+}
+
 function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Outcome {
   if (!RECORD_TYPES.includes(m.type) || typeof m.patch !== 'object' || m.patch === null || Array.isArray(m.patch)) {
     return { ok: false, error: 'invalid' };
@@ -235,6 +253,7 @@ function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Ou
     return { ok: true, record: rec, seq: rec.seq, emitted: true };
   }
   if (auth) return auth;
+  if (m.type === 'page' && pageFeatureRefused(userId, m, row ? (rowToRecord(row) as PageRecord) : null)) return { ok: false, error: 'forbidden' };
 
   const now = Date.now();
   const ts = Math.min(Number(m.ts) || now, now + MAX_FUTURE_MS);

@@ -1,7 +1,10 @@
 // Sidebar: brand, primary nav, pinned, spaces with page trees, user menu. Resizable + collapsible.
-import { memo, useCallback, useRef, useState } from 'react';
-import { motion } from 'motion/react';
-import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, KeyRound, Compass, Cloud } from 'lucide-react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, KeyRound, Compass, Cloud, Lock } from 'lucide-react';
+import type { WorkspaceFeature } from '@monolith/shared';
+import { FEATURE_DISABLED_HINT, useFeature } from '@/lib/features';
+import { toast } from '@/ui/Toast';
 import { navigate, openSettings, setUi, toggleSidebar, useActiveWorkspaceId, useRoute, useSession, useSettings, useStore, useUi, usePage, useWorkspaceSpaces, getState } from '@/store';
 import { logout } from '@/lib/api';
 import { IconView } from '@/ui/IconView';
@@ -17,6 +20,10 @@ import { inboxCount } from './tasks';
 import { confirm } from '@/ui/Modal';
 import { openOneDriveBrowser, useOneDrive } from '@/integrations/onedrive/state';
 import { GithubIcon } from '@/integrations/github/icon';
+import { DiscordIcon } from '@/integrations/discord/icon';
+import { loadDiscordPrefs, selectBadge, useDiscord } from '@/integrations/discord/state';
+
+const DiscordSidebar = lazy(() => import('@/integrations/discord/DiscordSidebar'));
 
 const MIN_W = 220, MAX_W = 360;
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -28,6 +35,11 @@ export function Sidebar() {
   const [dragW, setDragW] = useState<number | null>(null);
   const w = dragW ?? width;
   const shown = open && !focus;
+  // Discord mode: the whole sidebar swaps to Discord's navigation while the Discord route is open.
+  const discordRoute = useRoute().name === 'discord';
+  const discordAllowed = useFeature('discord');
+  const discordEnabled = useDiscord((s) => s.prefs.enabled);
+  const discordMode = discordRoute && discordAllowed && discordEnabled;
 
   return (
     <motion.aside
@@ -40,18 +52,28 @@ export function Sidebar() {
         className="sb-inner" style={{ width: w }}
         variants={{ hidden: { opacity: 0, x: -18 }, shown: { opacity: 1, x: 0, transition: { duration: 0.56, ease: EASE } } }}
       >
-        <div className="sb-top" data-tauri-drag-region>
-          <WorkspaceSwitcher />
-          <Tooltip content="Hide sidebar" shortcut="Ctrl \">
-            <button className="mono-iconbtn sb-collapse" onClick={toggleSidebar} aria-label="Hide sidebar"><PanelLeftClose size={16} strokeWidth={1.6} /></button>
-          </Tooltip>
-        </div>
-        <PrimaryNav />
-        <WorkspaceScoped>
-          <PinnedSection />
-          <SpacesSection />
-        </WorkspaceScoped>
-        <UserFooter />
+        <AnimatePresence initial={false} mode="popLayout">
+          {discordMode ? (
+            <motion.div key="discord" className="sb-mode" initial={{ x: 48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 48, opacity: 0 }} transition={{ duration: 0.32, ease: EASE }}>
+              <Suspense fallback={null}><DiscordSidebar /></Suspense>
+            </motion.div>
+          ) : (
+            <motion.div key="monolith" className="sb-mode" initial={{ x: -48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -48, opacity: 0 }} transition={{ duration: 0.32, ease: EASE }}>
+              <div className="sb-top" data-tauri-drag-region>
+                <WorkspaceSwitcher />
+                <Tooltip content="Hide sidebar" shortcut="Ctrl \">
+                  <button className="mono-iconbtn sb-collapse" onClick={toggleSidebar} aria-label="Hide sidebar"><PanelLeftClose size={16} strokeWidth={1.6} /></button>
+                </Tooltip>
+              </div>
+              <PrimaryNav />
+              <WorkspaceScoped>
+                <PinnedSection />
+                <SpacesSection />
+              </WorkspaceScoped>
+              <UserFooter />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.div>
       {shown && <ResizeHandle width={width} onDrag={setDragW} />}
     </motion.aside>
@@ -87,16 +109,53 @@ const PrimaryNav = memo(function PrimaryNav() {
       <NavItem icon={InboxIcon} label="Inbox" active={route.name === 'inbox'} onClick={() => navigate({ name: 'inbox' })} badge={unread + count || undefined} />
       <SearchTrigger />
       <OneDriveNav />
-      <NavItem icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
+      <GatedNavItem feature="github" icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
+      <DiscordNav />
     </nav>
   );
 });
 
+function DiscordNav() {
+  const enabled = useDiscord((s) => s.prefs.enabled);
+  const { mentions, unread } = useDiscord(useShallowBadge);
+  // Prefs are one kv read; deferred so they never sit on the startup path.
+  useEffect(() => { const t = setTimeout(() => void loadDiscordPrefs(), 400); return () => clearTimeout(t); }, []);
+  if (!enabled) return null;
+  return (
+    <GatedNavItem feature="discord" icon={DiscordIcon} label="Discord" onClick={() => navigate({ name: 'discord' })}
+      badge={mentions || undefined} hint={!mentions && unread ? <span className="sb-discord-dot" aria-label="Unread" /> : undefined} />
+  );
+}
+let badgeCache = { mentions: 0, unread: false };
+function useShallowBadge(s: Parameters<typeof selectBadge>[0]) {
+  const b = selectBadge(s);
+  if (b.mentions !== badgeCache.mentions || b.unread !== badgeCache.unread) badgeCache = b;
+  return badgeCache;
+}
+
 function OneDriveNav() {
   const open = useOneDrive((s) => s.browserOpen);
+  if (!useFeature('onedrive')) return <GatedNavItem feature="onedrive" icon={Cloud} label="OneDrive" onClick={() => {}} />;
   return (
     <Tooltip content="Open files from OneDrive and SharePoint" side="right">
       <span><NavItem icon={Cloud} label="OneDrive" active={open} onClick={() => openOneDriveBrowser()} /></span>
+    </Tooltip>
+  );
+}
+
+/**
+ * A primary-nav item for an integration the active workspace can switch off (WorkspaceRecord.features).
+ * Off: stays visible, dimmed with a lock and "Disabled by your workspace admin", instead of vanishing.
+ */
+export function GatedNavItem({ feature, ...p }: { feature: WorkspaceFeature } & React.ComponentProps<typeof NavItem>) {
+  const on = useFeature(feature);
+  if (on) return <NavItem {...p} />;
+  return (
+    <Tooltip content={FEATURE_DISABLED_HINT} side="right">
+      <span className="sb-item-off">
+        <NavItem {...p} active={false} hint={<Lock size={12} className="sb-item-lock" aria-label={FEATURE_DISABLED_HINT} />}
+          onClick={() => toast(`${p.label} is turned off in this workspace. ${FEATURE_DISABLED_HINT}.`)} />
+      </span>
     </Tooltip>
   );
 }

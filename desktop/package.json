@@ -1,6 +1,6 @@
 {
   "name": "@monolith/desktop",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "type": "module",
   "scripts": {
@@ -60,6 +60,7 @@
     "dexie": "^4.4.7",
     "docx": "^9.16.2",
     "fflate": "^0.8.3",
+    "highlight.js": "^11.12.0",
     "katex": "^0.18.10",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.86.0",

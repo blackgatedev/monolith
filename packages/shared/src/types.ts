@@ -102,6 +102,55 @@ export interface WorkspaceRecord extends RecordBase {
   defaultHome: HomeConfig | null;
   /** Role that workspace members get implicitly in 'open' spaces. */
   openSpaceRole: Exclude<Role, 'owner'>;
+  /** Feature toggles set by owners/admins. A missing key means the default in WORKSPACE_FEATURES. */
+  features?: WorkspaceFeatures;
+}
+
+/**
+ * Per-workspace feature toggles (owner/admin only). `admins: true` = owners and admins are exempt
+ * (the switch governs members and guests). Append-only: records reference these ids.
+ */
+export const WORKSPACE_FEATURES = [
+  { id: 'aiPresence', default: true, admins: false },     // AI agents' live activity is shown to the workspace (server: ai.ts)
+  { id: 'aiEdits', default: true, admins: true },         // members' AI tools (MCP) may write; off = read-only (server: mcp.ts, desktop: mcp-host)
+  { id: 'liveCursors', default: true, admins: false },    // collaborators' carets and "who's here" in page bodies (server: ydocs.ts)
+  { id: 'inviteCode', default: true, admins: false },     // joining with the workspace invite code (server: workspaces.join)
+  { id: 'memberInvites', default: false, admins: true },  // members may invite people (server: workspaces.invite)
+  { id: 'memberSpaces', default: true, admins: true },    // members may create spaces (server: createSpace)
+  { id: 'memberDatabases', default: true, admins: true }, // members may create/delete databases in workspace spaces (server: records)
+  { id: 'memberTemplates', default: true, admins: true }, // members may save workspace templates (server: records)
+  { id: 'export', default: true, admins: true },          // Markdown/Word/PDF export of workspace pages (desktop)
+  { id: 'github', default: true, admins: false },         // GitHub panel while this workspace is active (desktop)
+  { id: 'onedrive', default: true, admins: false },       // OneDrive / SharePoint browser (desktop)
+  { id: 'discord', default: true, admins: false },        // Discord panel (desktop)
+  { id: 'calendarFeeds', default: true, admins: false },  // Google Calendar / ICS feeds syncing into workspace databases (desktop)
+] as const;
+export type WorkspaceFeature = (typeof WORKSPACE_FEATURES)[number]['id'];
+export type WorkspaceFeatures = Partial<Record<WorkspaceFeature, boolean>>;
+export const WORKSPACE_FEATURE_IDS: readonly WorkspaceFeature[] = WORKSPACE_FEATURES.map((f) => f.id);
+
+/** Effective value of a feature (missing record/key = default). */
+export function workspaceFeatureOn(ws: { features?: WorkspaceFeatures | null } | null | undefined, f: WorkspaceFeature): boolean {
+  const v = ws?.features?.[f];
+  return typeof v === 'boolean' ? v : WORKSPACE_FEATURES.find((x) => x.id === f)!.default;
+}
+
+/** Whether `role` may use `f` in this workspace (owners/admins bypass member-scoped switches). */
+export function workspaceAllows(ws: { features?: WorkspaceFeatures | null } | null | undefined, f: WorkspaceFeature, role: WorkspaceRole | null | undefined): boolean {
+  if (workspaceFeatureOn(ws, f)) return true;
+  const def = WORKSPACE_FEATURES.find((x) => x.id === f)!;
+  return def.admins && (role === 'owner' || role === 'admin');
+}
+
+/** Keep only known feature ids with boolean values (null when nothing valid). */
+export function sanitizeWorkspaceFeatures(v: unknown): WorkspaceFeatures | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const out: WorkspaceFeatures = {};
+  for (const id of WORKSPACE_FEATURE_IDS) {
+    const x = (v as Record<string, unknown>)[id];
+    if (typeof x === 'boolean') out[id] = x;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 export interface WorkspaceMember {

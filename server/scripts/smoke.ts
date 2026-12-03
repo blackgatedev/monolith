@@ -538,6 +538,92 @@ async function main() {
     ok(!erow2.isError, 'MCP update_row resolves implicit members by name');
   }
 
+  // ── Workspace feature toggles (owner/admin-controlled, enforced server-side) ──
+  console.log('  -- workspace features');
+  {
+    const wsRec = async (tok = A) => (await api('POST', '/sync/lookup', { ids: [wsId] }, tok)).body.records[0];
+    const setFeatures = (tok: string, features: Record<string, unknown>, base?: Record<string, unknown>) =>
+      api('POST', '/sync/push', { mutations: [mut({ type: 'workspace', id: wsId, spaceId: `ws:${wsId}`, patch: { features }, ...(base ? { base: { features: base } } : {}) })] }, tok);
+    const r0 = await setFeatures(B, { memberSpaces: false });
+    ok(!r0.body.results[0].ok && r0.body.results[0].error === 'forbidden', 'member cannot toggle a workspace feature');
+    ok((await wsRec()).features?.memberSpaces === undefined, 'refused toggle left the record unchanged');
+
+    const r1 = await setFeatures(A, { memberSpaces: false, bogus: true, export: 'nope' });
+    const f1 = (await wsRec(B)).features;
+    ok(r1.body.results[0].ok && f1?.memberSpaces === false, 'owner toggles memberSpaces off; members see it');
+    ok(f1 && !('bogus' in f1) && !('export' in f1), 'unknown feature ids and non-boolean values are dropped');
+    ok((await wsB.wait((m) => m.t === 'membership' && m.scope === 'workspace' && m.event === 'featuresChanged' && m.spaceId === wsId)) !== null, 'members get a featuresChanged workspace event');
+
+    // memberSpaces: refused for members while off, allowed for the owner, allowed again when on
+    const bSp = () => ({ ...newSpace({ name: 'Bob side project', storage: 'cloud', userId: bobId }), workspaceId: wsId, visibility: 'open' });
+    const refused = await api('POST', '/spaces', { record: bSp() }, B);
+    ok(refused.status === 403 && refused.body.error === 'feature_disabled:memberSpaces', 'member create space refused while memberSpaces is off');
+    const viaPush = bSp();
+    ok((await api('POST', '/sync/push', { mutations: [mut({ type: 'space', id: viaPush.id, spaceId: viaPush.id, patch: viaPush })] }, B)).body.results[0].error === 'forbidden', 'same through the outbox (push)');
+    ok((await api('POST', '/spaces', { record: { ...newSpace({ name: 'Ops', storage: 'cloud', userId: aliceId }), workspaceId: wsId, visibility: 'private' } }, A)).status === 200, 'owner still creates spaces (admins exempt)');
+    // concurrent toggle by another admin: base-merge keeps memberSpaces=false while turning memberInvites on
+    await setFeatures(A, { memberInvites: true }, {});
+    const f2 = (await wsRec()).features;
+    ok(f2?.memberSpaces === false && f2?.memberInvites === true, 'toggles merge per key (stale writer does not undo other switches)');
+    await setFeatures(A, { ...f2, memberSpaces: true });
+    ok((await api('POST', '/spaces', { record: bSp() }, B)).status === 200, 'member create space allowed once memberSpaces is on');
+
+    // memberInvites (default off): on → members invite; off → refused
+    const frank = await reg('frank');
+    ok((await api('POST', `/workspaces/${wsId}/invites`, { login: `frank_${suffix}`, role: 'guest' }, B)).status === 200, 'member invites while memberInvites is on');
+    await setFeatures(A, { ...(await wsRec()).features, memberInvites: false });
+    const inv2 = await api('POST', `/workspaces/${wsId}/invites`, { login: `frank_${suffix}` }, B);
+    ok(inv2.status === 403 && inv2.body.error === 'feature_disabled:memberInvites', 'member invite refused when memberInvites is off');
+
+    // inviteCode: joining with the code is refused while off
+    const code = (await wsRec()).inviteCode;
+    await setFeatures(A, { ...(await wsRec()).features, inviteCode: false });
+    const jr = await api('POST', '/workspaces/join', { inviteCode: code }, frank.body.accessToken);
+    ok(jr.status === 403 && jr.body.error === 'feature_disabled:inviteCode', 'join by invite code refused while inviteCode is off');
+    await setFeatures(A, { ...(await wsRec()).features, inviteCode: true });
+    ok((await api('POST', '/workspaces/join', { inviteCode: code }, frank.body.accessToken)).body.status === 'pending', 'join by invite code works again when on');
+
+    // memberDatabases: a member's new database (and deleting one) is refused while off
+    await setFeatures(A, { ...(await wsRec()).features, memberDatabases: false });
+    const bdb = { ...newPage({ spaceId: openSp.id, userId: bobId, title: 'Bob DB' }), kind: 'database' };
+    ok((await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: bdb.id, spaceId: openSp.id, patch: bdb })] }, B)).body.results[0].error === 'forbidden', 'member database create refused while memberDatabases is off');
+    const bpg = newPage({ spaceId: openSp.id, userId: bobId, title: 'Bob page' });
+    ok((await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: bpg.id, spaceId: openSp.id, patch: bpg })] }, B)).body.results[0].ok, 'plain pages are unaffected');
+    await setFeatures(A, { ...(await wsRec()).features, memberDatabases: true });
+    ok((await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: bdb.id, spaceId: openSp.id, patch: bdb })] }, B)).body.results[0].ok, 'member database create allowed when on');
+
+    // aiEdits: members' MCP becomes read-only; the owner's AI tools keep writing
+    const bpat = await api('POST', '/me/tokens', { name: 'smoke-bob' }, B);
+    const bmcp = async (name: string, args: Record<string, unknown>) => {
+      const r = await api('POST', '/mcp', { jsonrpc: '2.0', id: rpcId++, method: 'tools/call', params: { name, arguments: args } }, bpat.body.token, { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18' });
+      return { isError: !!r.body?.result?.isError, text: String(r.body?.result?.content?.[0]?.text ?? '') };
+    };
+    const upd = await bmcp('update_workspace', { workspace: wsId, features: { aiEdits: false } });
+    ok(upd.isError, 'MCP: member cannot change workspace features');
+    const setAi = await tool('update_workspace', { workspace: wsId, features: { aiEdits: false } });
+    ok(!setAi.isError && (await wsRec()).features?.aiEdits === false, 'MCP: owner sets a feature with update_workspace');
+    const gw = await tool('get_workspace', { workspace: wsId });
+    ok(gw.data?.features?.aiEdits === false && gw.data?.features?.liveCursors === true, 'MCP get_workspace reports effective features');
+    const bw = await bmcp('create_page', { space_id: openSp.id, title: 'From Bob AI' });
+    ok(bw.isError && bw.text.includes('read-only'), 'MCP write by a member refused while aiEdits is off');
+    ok(!(await bmcp('search_pages', { query: 'Bob page' })).isError, 'MCP reads still work for members');
+    ok(!(await tool('create_page', { space_id: openSp.id, title: 'From Alice AI' })).isError, 'owner MCP writes still allowed (admins exempt)');
+    await tool('update_workspace', { workspace: wsId, features: { aiEdits: true } });
+    ok(!(await bmcp('create_page', { space_id: openSp.id, title: 'From Bob AI' })).isError, 'member MCP write allowed again when aiEdits is on');
+
+    // aiPresence: teammates' sessions in the workspace stop being visible
+    const sid = `smoke-${newId()}`;
+    await api('POST', '/ai/sessions', { session: { id: sid, agent: 'claude-code', task: 'Feature test', scope: 'workspace', workspaceId: wsId } }, B);
+    const seen = async () => ((await api('GET', `/ai/sessions?workspaceId=${wsId}`, undefined, A)).body as any[]).some((x) => x.id === sid);
+    ok(await seen(), 'teammate AI session visible while aiPresence is on');
+    await setFeatures(A, { ...(await wsRec()).features, aiPresence: false });
+    ok(!(await seen()), 'teammate AI session hidden while aiPresence is off');
+    ok(((await api('GET', `/ai/sessions?workspaceId=${wsId}`, undefined, B)).body as any[]).some((x) => x.id === sid), 'owner of the session still sees it');
+    await setFeatures(A, { ...(await wsRec()).features, aiPresence: true });
+    ok(await seen(), 'visible again when aiPresence is back on');
+    await api('POST', `/ai/sessions/${sid}/end`, { outcome: 'done' }, B);
+  }
+
   // ── Real-time page bodies (Yjs) ────────────────────────────────────────────
   console.log('  -- yjs collaboration');
   let collabPageId = '';

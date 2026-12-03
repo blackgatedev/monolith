@@ -232,8 +232,11 @@ const FileBlock = memo(function FileBlock({ file, owner, repo, headSha, mode, ro
         <button className="ghd-fh-toggle" onClick={() => onCollapse(!collapsed)} aria-label={collapsed ? 'Expand file' : 'Collapse file'}>{collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>
         <I size={14} strokeWidth={1.7} className={`ghd-fh-ic ${status}`} />
         <span className="ghd-fh-name" title={file.filename}>
-          {file.previous_filename && file.previous_filename !== file.filename && <><span className="ghx-dim">{file.previous_filename}</span> → </>}
-          {file.filename}
+          {/* rtl container keeps the ellipsis on the left; the ltr isolate keeps ".github/…" punctuation in place */}
+          <bdi dir="ltr">
+            {file.previous_filename && file.previous_filename !== file.filename && <><span className="ghx-dim">{file.previous_filename}</span> → </>}
+            {file.filename}
+          </bdi>
         </span>
         <Tooltip content="Copy path"><button className="ghx-icon sm" onClick={() => void navigator.clipboard.writeText(file.filename).then(() => toast.success('Path copied'))} aria-label="Copy path"><Copy size={12} /></button></Tooltip>
         {unresolved > 0 && <span className="ghd-fh-cmt"><MessageSquare size={11} />{unresolved}</span>}
@@ -433,7 +436,7 @@ function UnifiedLine({ l, cx }: { l: DiffLine; cx: RowCtx }) {
         <Gutter n={l.old} side="LEFT" cx={cx} l={l.type === 'del' ? l : undefined} />
         <Gutter n={l.new} side="RIGHT" cx={cx} l={l.type !== 'del' ? l : undefined} />
         <span className="ghd-s">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span>
-        <code className="ghd-c"><Code toks={cx.tokens.get(l)} text={l.text} />{l.noEol && <span className="ghd-noeol" title="No newline at end of file">⊘</span>}</code>
+        <code className="ghd-c syn"><Code toks={cx.tokens.get(l)} text={l.text} />{l.noEol && <span className="ghd-noeol" title="No newline at end of file">⊘</span>}</code>
       </div>
       {ts && cx.review && <div className="ghd-inline">{ts.map((t) => <ThreadCard key={t.id} thread={t} ctx={cx.review!} />)}</div>}
       {k && cx.draftKey === k && <DraftBox cx={cx} />}
@@ -452,11 +455,11 @@ function SplitLine({ p, cx }: { p: Extract<SplitRow, { kind: 'pair' }>; cx: RowC
       <div className="ghd-row s">
         <div className={`ghd-half ${L ? (same ? 'ctx' : L.type) : 'empty'} ${L?.expanded ? 'xp' : ''}`}>
           <Gutter n={L?.old} side="LEFT" cx={cx} l={L && !same ? L : undefined} />
-          <code className="ghd-c">{L && <Code toks={cx.tokens.get(L)} text={L.text} />}</code>
+          <code className="ghd-c syn">{L && <Code toks={cx.tokens.get(L)} text={L.text} />}</code>
         </div>
         <div className={`ghd-half ${R ? (same ? 'ctx' : R.type) : 'empty'} ${R?.expanded ? 'xp' : ''}`}>
           <Gutter n={R?.new} side="RIGHT" cx={cx} l={R} />
-          <code className="ghd-c">{R && <Code toks={cx.tokens.get(R)} text={R.text} />}</code>
+          <code className="ghd-c syn">{R && <Code toks={cx.tokens.get(R)} text={R.text} />}</code>
         </div>
       </div>
       {ts.length > 0 && cx.review && <div className="ghd-inline">{ts.map((t) => <ThreadCard key={t.id} thread={t} ctx={cx.review!} />)}</div>}

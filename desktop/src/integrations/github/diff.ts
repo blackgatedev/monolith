@@ -243,18 +243,35 @@ export function commentedLines(diffHunk: string, count = 1, side: 'LEFT' | 'RIGH
   return lines.slice(-Math.max(1, count)).map((l) => l.text);
 }
 
+/** Whole file names (lowercase) → lowlight language. */
+const LANG_BY_NAME: Record<string, string> = {
+  dockerfile: 'dockerfile', containerfile: 'dockerfile', makefile: 'makefile', gnumakefile: 'makefile', 'cmakelists.txt': 'cmake',
+  gemfile: 'ruby', rakefile: 'ruby', podfile: 'ruby', brewfile: 'ruby', vagrantfile: 'ruby', jenkinsfile: 'groovy',
+  'cargo.lock': 'ini', 'poetry.lock': 'ini', 'pipfile': 'ini', '.luaurc': 'json', '.babelrc': 'json', '.eslintrc': 'json', '.prettierrc': 'json',
+  '.gitignore': 'ini', '.gitattributes': 'ini', '.gitmodules': 'ini', '.dockerignore': 'ini', '.npmignore': 'ini', '.editorconfig': 'ini', '.npmrc': 'ini',
+  '.env': 'ini', '.bashrc': 'bash', '.zshrc': 'bash', '.profile': 'bash', '.bash_profile': 'bash', 'go.mod': 'go', 'go.sum': 'plaintext',
+};
+const LANG_BY_EXT: Record<string, string> = {
+  ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  luau: 'luau', lua: 'lua', rs: 'rust', py: 'python', pyi: 'python', pyw: 'python', go: 'go', rb: 'ruby', rake: 'ruby', gemspec: 'ruby',
+  java: 'java', kt: 'kotlin', kts: 'kotlin', swift: 'swift', c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp', hxx: 'cpp', ino: 'arduino',
+  cs: 'csharp', csx: 'csharp', vb: 'vbnet', php: 'php', sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell',
+  bat: 'dos', cmd: 'dos', json: 'json', jsonc: 'json', json5: 'json', webmanifest: 'json', yml: 'yaml', yaml: 'yaml', toml: 'ini', ini: 'ini', cfg: 'ini',
+  conf: 'ini', env: 'ini', properties: 'properties', md: 'markdown', mdx: 'markdown', markdown: 'markdown', css: 'css', scss: 'scss', less: 'less',
+  html: 'xml', htm: 'xml', xhtml: 'xml', xml: 'xml', svg: 'xml', vue: 'xml', svelte: 'xml', plist: 'xml', csproj: 'xml', rbxmx: 'xml', rbxlx: 'xml',
+  sql: 'sql', graphql: 'graphql', gql: 'graphql', r: 'r', pl: 'perl', pm: 'perl', diff: 'diff', patch: 'diff', m: 'objectivec', mm: 'objectivec',
+  scala: 'scala', sc: 'scala', dart: 'dart', proto: 'protobuf', ex: 'elixir', exs: 'elixir', erl: 'erlang', hs: 'haskell', ml: 'ocaml', fs: 'fsharp',
+  fsx: 'fsharp', clj: 'clojure', cljs: 'clojure', nix: 'nix', vim: 'vim', groovy: 'groovy', gradle: 'gradle', cmake: 'cmake', jl: 'julia', wat: 'wasm',
+  dockerfile: 'dockerfile', mk: 'makefile',
+};
+
+/** Lowlight language for a file path (by name, then extension), or null for unknown/plain files. */
 export function languageOf(path: string): string | null {
   const name = path.split('/').pop()?.toLowerCase() ?? '';
-  if (name === 'dockerfile') return 'dockerfile';
-  if (name === 'makefile') return 'makefile';
-  if (name === 'cargo.lock') return 'ini';
+  const byName = LANG_BY_NAME[name];
+  if (byName) return byName === 'plaintext' ? null : byName;
+  if (/^(?:docker|container)file[.-]/.test(name)) return 'dockerfile';
+  if (/^\.env\./.test(name)) return 'ini';
   const ext = name.includes('.') ? name.split('.').pop()! : '';
-  const map: Record<string, string> = {
-    ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-    rs: 'rust', py: 'python', go: 'go', rb: 'ruby', java: 'java', kt: 'kotlin', kts: 'kotlin', swift: 'swift', c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', hpp: 'cpp',
-    cs: 'csharp', php: 'php', sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell', json: 'json', jsonc: 'json', yml: 'yaml', yaml: 'yaml', toml: 'ini', ini: 'ini',
-    md: 'markdown', mdx: 'markdown', css: 'css', scss: 'scss', less: 'less', html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml', vue: 'xml', sql: 'sql',
-    graphql: 'graphql', gql: 'graphql', lua: 'lua', r: 'r', pl: 'perl', diff: 'diff', patch: 'diff', m: 'objectivec', scala: 'scala', dart: 'dart',
-  };
-  return map[ext] ?? null;
+  return LANG_BY_EXT[ext] ?? null;
 }

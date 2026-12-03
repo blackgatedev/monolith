@@ -9,6 +9,7 @@ import { getRoleProperty, redactUrlsIn } from '@monolith/shared';
 import { useSpaces, useStore } from '@/store';
 import { FEED_COLORS, type FeedPreview, type SyncResult } from './engine';
 import { feedsOf, importOnce, preview, subscribe } from './sync';
+import { featureAllowedIn } from '@/lib/features';
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 export function I({ name, size = 15, className }: { name: string; size?: number; className?: string }) {
@@ -21,6 +22,7 @@ export const REFRESH_CHOICES: [number, string][] = [[15, 'Every 15 min'], [30, '
 export function useTargetDatabases(mode: CalendarFeed['mode']) {
   const records = useStore((s) => s.records);
   return useMemo(() => [...records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && !r.isTemplate && r.kind === 'database' && !!r.database
+    && featureAllowedIn('calendarFeeds', r.spaceId) // workspaces that turned calendar feeds off aren't offered
     && (mode === 'tasks' ? !!getRoleProperty(r.database, 'status') || r.database.properties.some((p) => p.type === 'status') : r.database.properties.some((p) => p.type === 'date')))
     .sort((a, b) => (a.title || '').localeCompare(b.title || '')), [records, mode]);
 }

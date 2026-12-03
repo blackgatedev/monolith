@@ -13,6 +13,7 @@ import { IconPickerPopover } from '@/ui/IconPicker';
 import { BannerPickerPopover } from '@/ui/BannerPicker';
 import { toast } from '@/ui/Toast';
 import { createSpace } from './actions';
+import { FEATURE_DISABLED_HINT, useFeature } from '@/lib/features';
 import { setExpanded } from './treeState';
 
 export function CreateSpaceModal() {
@@ -24,6 +25,7 @@ export function CreateSpaceModal() {
   const [banner, setBanner] = useState<Banner>({ type: 'preset', name: 'aurora' });
   const [storage, setStorage] = useState<StorageMode>('local');
   const ws = useActiveWorkspace();
+  const allowed = useFeature('memberSpaces', ws?.id ?? null);
   const [visibility, setVisibility] = useState<SpaceVisibility>('open');
   const [iconA, setIconA] = useState<HTMLElement | null>(null);
   const [bannerA, setBannerA] = useState<HTMLElement | null>(null);
@@ -36,7 +38,7 @@ export function CreateSpaceModal() {
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || !allowed) return;
     setBusy(true);
     try {
       const sp = await createSpace({ name, icon, banner, storage: ws ? 'cloud' : storage, workspaceId: ws?.id ?? null, visibility });
@@ -90,9 +92,10 @@ export function CreateSpaceModal() {
             />
           </div>
           </>)}
+          {!allowed && <div className="form-note feature-off-note">{FEATURE_DISABLED_HINT}: only owners and admins can create spaces in {ws?.name}.</div>}
           <div className="mono-modal-actions">
             <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={busy} disabled={!name.trim()}>Create space</Button>
+            <Button type="submit" variant="primary" loading={busy} disabled={!name.trim() || !allowed}>Create space</Button>
           </div>
         </div>
       </form>
@@ -146,7 +149,7 @@ export function JoinSpaceModal() {
       } else setPending(true);
     } catch (e2) {
       const c = (e2 as { code?: string }).code;
-      setErr(c === 'not_found' || c === 'http_404' ? 'That invite code doesn’t match any space.' : c === 'network' ? 'Can’t reach the server.' : 'Couldn’t join. Check the code and try again.');
+      setErr(c === 'feature_disabled:inviteCode' ? 'This space’s workspace isn’t accepting invite codes right now. Ask an admin to invite you.' : c === 'not_found' || c === 'http_404' ? 'That invite code doesn’t match any space.' : c === 'network' ? 'Can’t reach the server.' : 'Couldn’t join. Check the code and try again.');
     } finally { setBusy(false); }
   };
 

@@ -331,8 +331,9 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   Create a workspace (organization). You become owner.  
   e.g. {"op":"create_workspace","args":{"name":"<name>"}}  
 
-- `update_workspace(workspace, name?, description?, icon?, banner?, require_approval?: bool, default_role?: member|guest, open_space_role?: admin|editor|viewer)`*  
-  Change workspace name, description, logo, banner or join rules (admin+).  
+- `update_workspace(workspace, name?, description?, icon?, banner?, require_approval?: bool, default_role?: member|guest, open_space_role?: admin|editor|viewer, features?: obj)`*  
+  Change workspace name, description, logo, banner, join rules or feature toggles (admin+).  
+  features: Feature toggles to change (see get_workspace)  
   e.g. {"op":"update_workspace","args":{"workspace":"Golf"}}  
 
 - `delete_workspace(workspace, confirm: bool)`*  

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, Wry};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Window, Wry};
 use tokio::sync::oneshot;
 
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -73,20 +73,24 @@ pub fn tray_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     kv_bool(app, KV_TRAY).unwrap_or(true)
 }
 
-fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
-    app.get_webview_window("main")
+/// The main window as a plain `Window`: `get_webview_window("main")` returns None while the window
+/// hosts a second (child) webview, e.g. the Discord panel.
+fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<Window<R>> {
+    app.get_window("main")
 }
 
 /// Tell WebView2 whether the page is on screen. A hidden *window* alone doesn't: the document
 /// stayed `visible` and requestAnimationFrame kept running at ~240 Hz (≈17 % of a core) while
 /// the app sat in the tray. With IsVisible=false Chromium reports `document.hidden`, stops rAF
 /// and throttles timers.
-pub fn set_webview_visible<R: Runtime>(w: &WebviewWindow<R>, on: bool) {
+pub fn set_webview_visible<R: Runtime>(w: &Window<R>, on: bool) {
     #[cfg(windows)]
     {
-        let _ = w.with_webview(move |pw| unsafe {
-            let _ = pw.controller().SetIsVisible(on);
-        });
+        if let Some(wv) = w.app_handle().get_webview("main") {
+            let _ = wv.with_webview(move |pw| unsafe {
+                let _ = pw.controller().SetIsVisible(on);
+            });
+        }
     }
     #[cfg(not(windows))]
     {
@@ -95,7 +99,7 @@ pub fn set_webview_visible<R: Runtime>(w: &WebviewWindow<R>, on: bool) {
 }
 
 /// Hide the main window to the background (tray) and suspend page rendering.
-pub fn hide_main<R: Runtime>(w: &WebviewWindow<R>) {
+pub fn hide_main<R: Runtime>(w: &Window<R>) {
     let _ = w.hide();
     set_webview_visible(w, false);
 }

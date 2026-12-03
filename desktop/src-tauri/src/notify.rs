@@ -299,7 +299,7 @@ pub fn suppression(f: &SysFocus, app_focused: bool, respect_focus: bool) -> Opti
 }
 
 fn main_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.get_webview_window("main")
+    app.get_window("main")
         .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
         .unwrap_or(false)
 }
@@ -354,12 +354,12 @@ impl NotifyState {
 fn work_area<R: Runtime>(app: &AppHandle<R>) -> Option<(Rect, f64)> {
     #[cfg(windows)]
     {
-        let anchor = app.get_webview_window("main").and_then(|m| m.hwnd().ok()).map(|h| h.0 as windows_sys::Win32::Foundation::HWND)?;
+        let anchor = app.get_window("main").and_then(|m| m.hwnd().ok()).map(|h| h.0 as windows_sys::Win32::Foundation::HWND)?;
         win::work_area(anchor)
     }
     #[cfg(not(windows))]
     {
-        let m = app.get_webview_window("main")?.current_monitor().ok().flatten()?;
+        let m = app.get_window("main")?.current_monitor().ok().flatten()?;
         let a = m.work_area();
         Some((Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 }, m.scale_factor()))
     }
@@ -663,7 +663,7 @@ pub async fn notify_clicked<R: Runtime>(app: AppHandle<R>, id: String, action: b
             relayout(&app);
         }
     }
-    if let Some(m) = app.get_webview_window("main") {
+    if let Some(m) = app.get_window("main") {
         let _ = m.unminimize();
         let _ = m.show();
         let _ = m.set_focus();

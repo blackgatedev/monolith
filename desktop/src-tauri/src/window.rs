@@ -23,7 +23,7 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if crate::shell::holding_hidden(app) {
         return;
     }
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         if !w.is_visible().unwrap_or(true) {
             let _ = w.show();
             let _ = w.set_focus();

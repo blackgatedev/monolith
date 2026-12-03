@@ -4,15 +4,17 @@ import { z } from 'zod';
 import type {
   JoinRequest, SpaceRecord, WorkspaceInvite, WorkspaceMember, WorkspaceRecord, WorkspaceRole,
 } from '@monolith/shared';
-import { inviteCode as genInviteCode } from '@monolith/shared';
+import { inviteCode as genInviteCode, sanitizeWorkspaceFeatures, workspaceFeatureOn } from '@monolith/shared';
 import { explicitRole, roleOf, workspaceAdminIds, workspaceRoleOf, wsAtLeast } from './access.ts';
 import { authenticate, getUserRow, publicUser, uid } from './auth.ts';
-import { all, get, memberCache, nextSeq, run, tx } from './db.ts';
+import { afterCommit, all, get, memberCache, nextSeq, run, tx } from './db.ts';
 import { bad, conflict, forbidden, notFound, parse } from './http.ts';
-import { notifyUser, notifyWorkspace } from './hub.ts';
+import { notifyUser, notifyWorkspace, sendToUsers } from './hub.ts';
+import { aiPresence } from './ai.ts';
+import { featureOn } from './features.ts';
 import { newId } from './ids.ts';
 import { actorOf, notify } from './notify.ts';
-import { broadcastChanges, getRecord, rowToRecord, serverWrite, WORKSPACE_SERVER_FIELDS } from './records.ts';
+import { broadcastChanges, getRecord, onClientWrite, rowToRecord, serverWrite, WORKSPACE_SERVER_FIELDS } from './records.ts';
 import { spaceService } from './spaces.ts';
 
 const WsRoleSchema = z.enum(['admin', 'member', 'guest']);
@@ -114,6 +116,7 @@ export const workspaceService = {
         data[k] = v;
       }
       if (!['member', 'guest'].includes(String(data.defaultRole))) data.defaultRole = 'member';
+      if ('features' in data) { const f = sanitizeWorkspaceFeatures(data.features); if (f) data.features = f; else delete data.features; }
       if (!['admin', 'editor', 'viewer'].includes(String(data.openSpaceRole))) data.openSpaceRole = 'editor';
       Object.assign(data, {
         id: input.id, type: 'workspace', spaceId: `ws:${input.id}`, createdAt: now, createdBy: me, updatedAt: now, updatedBy: me,
@@ -182,6 +185,7 @@ export const workspaceService = {
     const w = get<{ id: string }>(`SELECT id FROM workspaces WHERE invite_code = ? AND deleted = 0`, normalizeCode(code));
     if (!w) throw notFound('invalid_invite');
     if (wmRow(w.id, me)) return { status: 'joined', workspaceId: w.id };
+    if (!featureOn(w.id, 'inviteCode')) throw forbidden('feature_disabled:inviteCode');
     const ws = getWorkspace(w.id)!;
     if (ws.requireApproval === false) {
       addMember(w.id, me, ws.defaultRole ?? 'member');
@@ -272,7 +276,9 @@ export const workspaceService = {
 
   invite(me: string, id: string, login: string, roleIn: unknown): WorkspaceInvite {
     const role = assignable(roleIn ?? 'member');
-    const myRole = requireWsRole(me, id, 'admin');
+    // Admins invite; members too when the workspace turns on "memberInvites" (never as admin).
+    const myRole = requireWsRole(me, id, 'member');
+    if (!wsAtLeast(myRole, 'admin') && !featureOn(id, 'memberInvites')) throw forbidden('feature_disabled:memberInvites');
     if (role === 'admin' && myRole !== 'owner') throw forbidden('owner_only');
     const l = login.trim().toLowerCase().replace(/^@/, '');
     const target = get<{ id: string }>(`SELECT id FROM users WHERE username = ? OR email = ?`, l, l);
@@ -334,6 +340,21 @@ export const workspaceService = {
     return spaceService.requestAccess(me, spaceId, message);
   },
 };
+
+// Feature toggles changed: members re-evaluate gated UI, and AI presence is re-sent when its visibility flips.
+onClientWrite((prev, next) => {
+  if (next.type !== 'workspace' || !prev || prev.type !== 'workspace') return;
+  if (JSON.stringify(prev.features ?? {}) === JSON.stringify(next.features ?? {})) return;
+  const id = next.id;
+  afterCommit(() => {
+    notifyWorkspace(id, 'featuresChanged');
+    if (workspaceFeatureOn(prev, 'aiPresence') !== workspaceFeatureOn(next, 'aiPresence')) {
+      for (const u of all<{ user_id: string }>(`SELECT user_id FROM workspace_members WHERE workspace_id = ?`, id)) {
+        sendToUsers([u.user_id], aiPresence.snapshotMsg(u.user_id));
+      }
+    }
+  });
+});
 
 // ── REST ────────────────────────────────────────────────────────────────────
 type P = { Params: { id: string; userId: string } };

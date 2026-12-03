@@ -68,3 +68,20 @@
 .vis-opt.active { box-shadow: inset 0 0 0 1.5px var(--text); background: var(--surface-hover); }
 .vis-opt-head { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 500; }
 .vis-opt-body { font-size: 11.5px; color: var(--text-3); line-height: 1.45; }
+
+/* features (workspace feature toggles) */
+.wsf { display: flex; flex-direction: column; gap: 22px; }
+.wsf-banner { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 12px; font-size: 12.5px; color: var(--text-2); background: rgba(255, 255, 255, 0.02); box-shadow: inset 0 0 0 1px var(--line); }
+.wsf-banner svg { flex-shrink: 0; color: var(--text-3); }
+.wsf-banner.readonly { color: var(--text-3); }
+.wsf-group-title { font-size: 11.5px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); padding: 0 2px 8px; }
+.wsf-list { border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.wsf-row { display: flex; align-items: center; gap: 14px; padding: 13px 16px; border-bottom: 1px solid var(--line); transition: background-color var(--dur-1) var(--ease-out); }
+.wsf-row:last-child { border-bottom: 0; }
+.wsf-row:hover { background: var(--surface-hover); }
+.wsf-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; color: var(--text-2); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); transition: color var(--dur-2) var(--ease-out), opacity var(--dur-2); }
+.wsf-row.off .wsf-icon { color: var(--text-4); }
+.wsf-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wsf-title { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 500; }
+.wsf-body { font-size: 12px; color: var(--text-3); line-height: 1.45; }
+.wsf-tag { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 400; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--line); }

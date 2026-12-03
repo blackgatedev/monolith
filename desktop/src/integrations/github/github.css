@@ -279,13 +279,29 @@ button.ghx-label { cursor: pointer; }
 .ghm .markdown-alert-warning, .ghm .markdown-alert-caution { border-left-color: var(--warn); }
 .ghm .markdown-alert-important { border-left-color: var(--tag-purple-fg); }
 .ghm .markdown-alert-tip { border-left-color: var(--ok); }
-.ghm .pl-k, .ghm .pl-smi + .pl-k { color: var(--tag-purple-fg); }
-.ghm .pl-s, .ghm .pl-pds, .ghm .pl-sr { color: var(--tag-green-fg); }
-.ghm .pl-c { color: var(--text-3); font-style: italic; }
-.ghm .pl-en, .ghm .pl-e { color: var(--tag-blue-fg); }
-.ghm .pl-c1, .ghm .pl-v { color: var(--tag-orange-fg); }
-.ghm .pl-ent { color: var(--tag-green-fg); }
-.ghm .pl-mi1, .ghm .pl-md { color: var(--gh-add-fg); }
+/* GitHub's own highlighting in rendered markdown (pl-* = Primer "prettylights"), mapped to --syn-* */
+.ghm pre { color: var(--syn-fg); tab-size: 4; }
+.ghm .pl-c, .ghm .pl-c span { color: var(--syn-comment); font-style: italic; }
+.ghm .pl-k, .ghm .pl-smi + .pl-k { color: var(--syn-keyword); }
+.ghm .pl-s, .ghm .pl-pds, .ghm .pl-s .pl-pse .pl-s1, .ghm .pl-sr, .ghm .pl-sr .pl-cce, .ghm .pl-sr .pl-sre, .ghm .pl-sr .pl-sra { color: var(--syn-string); }
+.ghm .pl-s .pl-s1, .ghm .pl-smi, .ghm .pl-smi.pl-s, .ghm .pl-s1 { color: var(--syn-fg); }
+.ghm .pl-sr .pl-cce { color: var(--syn-regexp); font-weight: 600; }
+.ghm .pl-c1, .ghm .pl-s .pl-v, .ghm .pl-mi2 { color: var(--syn-constant); }
+.ghm .pl-e, .ghm .pl-en { color: var(--syn-function); }
+.ghm .pl-v, .ghm .pl-smw { color: var(--syn-variable); }
+.ghm .pl-ent, .ghm .pl-sg + .pl-ent { color: var(--syn-tag); }
+.ghm .pl-bu, .ghm .pl-ii { color: var(--syn-deleted); font-style: italic; }
+.ghm .pl-sg, .ghm .pl-ba { color: var(--syn-comment); }
+.ghm .pl-ml { color: var(--syn-bullet); }
+.ghm .pl-mh, .ghm .pl-mh .pl-en, .ghm .pl-ms { color: var(--syn-section); font-weight: 600; }
+.ghm .pl-mi { font-style: italic; }
+.ghm .pl-mb { font-weight: 700; }
+.ghm .pl-mq { color: var(--syn-comment); }
+.ghm .pl-corl { color: var(--syn-link); text-decoration: underline; }
+.ghm .pl-mi1 { color: var(--syn-inserted); background: var(--syn-inserted-bg); }
+.ghm .pl-md { color: var(--syn-deleted); background: var(--syn-deleted-bg); }
+.ghm .pl-mc { color: var(--syn-type); }
+.ghm .pl-mdr { color: var(--syn-function); font-weight: 600; }
 .ghm-suggest { border-radius: var(--r-md); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line-strong); margin: 0 0 12px; font-family: var(--font-mono); font-size: 12.5px; }
 .ghm-suggest-head { font-family: var(--font-sans); font-size: 11.5px; font-weight: 600; color: var(--text-2); padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--line); }
 .ghm-suggest-row { display: flex; gap: 8px; padding: 1px 12px; white-space: pre-wrap; }
@@ -562,19 +578,7 @@ button.ghx-label { cursor: pointer; }
 .ghd-row:hover .ghd-c { background: rgba(255, 255, 255, 0.015); }
 .ghd-inline, .ghd-draft { font-family: var(--font-sans); font-size: var(--fs-md); line-height: normal; padding: 10px 12px; background: var(--bg); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; white-space: normal; }
 .ghd-draft-head { font-size: 12px; color: var(--text-2); }
-/* syntax (lowlight / hljs classes) */
-.ghd-c .hljs-keyword, .ghx-line .hljs-keyword, .ghd-c .hljs-selector-tag, .ghx-line .hljs-selector-tag, .ghd-c .hljs-doctag, .ghx-line .hljs-doctag { color: var(--tag-purple-fg); }
-.ghd-c .hljs-string, .ghx-line .hljs-string, .ghd-c .hljs-regexp, .ghx-line .hljs-regexp, .ghd-c .hljs-template-tag, .ghx-line .hljs-template-tag { color: var(--tag-green-fg); }
-.ghd-c .hljs-comment, .ghx-line .hljs-comment, .ghd-c .hljs-quote, .ghx-line .hljs-quote { color: var(--text-3); font-style: italic; }
-.ghd-c .hljs-number, .ghx-line .hljs-number, .ghd-c .hljs-literal, .ghx-line .hljs-literal, .ghd-c .hljs-symbol, .ghx-line .hljs-symbol, .ghd-c .hljs-bullet, .ghx-line .hljs-bullet { color: var(--tag-orange-fg); }
-.ghd-c .hljs-title, .ghx-line .hljs-title, .ghd-c .hljs-section, .ghx-line .hljs-section, .ghd-c .hljs-function, .ghx-line .hljs-function { color: var(--tag-blue-fg); }
-.ghd-c .hljs-built_in, .ghx-line .hljs-built_in, .ghd-c .hljs-type, .ghx-line .hljs-type, .ghd-c .hljs-class, .ghx-line .hljs-class { color: var(--tag-yellow-fg); }
-.ghd-c .hljs-attr, .ghx-line .hljs-attr, .ghd-c .hljs-attribute, .ghx-line .hljs-attribute, .ghd-c .hljs-property, .ghx-line .hljs-property, .ghd-c .hljs-variable, .ghx-line .hljs-variable { color: var(--tag-blue-fg); }
-.ghd-c .hljs-tag, .ghx-line .hljs-tag, .ghd-c .hljs-name, .ghx-line .hljs-name, .ghd-c .hljs-meta, .ghx-line .hljs-meta { color: var(--tag-pink-fg); }
-.ghd-c .hljs-addition, .ghx-line .hljs-addition { color: var(--gh-add-fg); }
-.ghd-c .hljs-deletion, .ghx-line .hljs-deletion { color: var(--gh-del-fg); }
-.ghd-c .hljs-emphasis, .ghx-line .hljs-emphasis { font-style: italic; }
-.ghd-c .hljs-strong, .ghx-line .hljs-strong { font-weight: 700; }
+/* syntax: code cells carry `.syn`; colors come from styles/syntax.css (--syn-* in tokens.css) */
 
 /* ── code browser ── */
 .ghx-code { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }

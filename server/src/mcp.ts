@@ -21,6 +21,7 @@ import { all } from './db.ts';
 import { applyMutations, getRecord, rowToRecord } from './records.ts';
 import { flushDerived } from './ydocs.ts';
 import { movePages } from './moves.ts';
+import { featureAllows, workspaceOfScope } from './features.ts';
 
 /** Live scopes readable by ?1 (effective space access + own user scope + workspace scopes). Must appear first in a query. */
 const SCOPES = `(${ACCESSIBLE_SPACES_SQL}
@@ -97,6 +98,10 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
   // merged (3-way) with whatever people typed in between instead of overwriting it.
   const seen = new Map<string, unknown>();
   const remember = <T extends AnyRecord>(r: T): T => { if (r.type === 'page') seen.set(r.id, r.content); return r; };
+  // Workspace feature "aiEdits" off: members' AI tools are read-only there (owners/admins exempt).
+  const aiEditGate = (scope: string | null | undefined, wsId = scope ? workspaceOfScope(scope) : null) => {
+    if (wsId && !featureAllows(userId, wsId, 'aiEdits')) throw new Error('feature_disabled: a workspace admin made AI tools read-only in this workspace');
+  };
   return {
     userId,
     async listSpaces() {
@@ -123,6 +128,11 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
       return rec && canReadScope(userId, rec.spaceId) ? remember(rec) : null;
     },
     async write(items) {
+      for (const it of items) {
+        aiEditGate(it.spaceId);
+        const wsOfNewSpace = it.type === 'space' ? (it.patch as { workspaceId?: unknown }).workspaceId : null;
+        if (typeof wsOfNewSpace === 'string' && wsOfNewSpace) aiEditGate(null, wsOfNewSpace);
+      }
       const now = Date.now();
       const mutations: Mutation[] = items.map((it) => ({
         mid: newId(), type: it.type, id: it.id, spaceId: it.spaceId, patch: it.patch as Record<string, unknown>, ts: now, clientId,
@@ -254,6 +264,7 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
     // Same service functions as the REST routes, so permissions and WS broadcasts are identical.
     spaces: {
       async create(record: SpaceRecord) {
+        if (record.workspaceId) aiEditGate(null, record.workspaceId);
         return spaceService.create(userId, record as unknown as { id: string } & Record<string, unknown>);
       },
       async delete(spaceId: string) {
@@ -290,12 +301,16 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
     // Same transaction as POST /pages/move (the server only holds cloud spaces: always a true move).
     pages: {
       async move(req) {
+        const root = getRecord(req.rootId);
+        if (root) aiEditGate(root.spaceId);
+        aiEditGate(req.toSpaceId);
         const { records: _r, cursor: _c, ...res } = movePages(userId, req);
         return res;
       },
     },
     assets: {
       async upload(input: { spaceId: string; name: string; mime: string; bytes: Uint8Array }): Promise<AssetRecord> {
+        aiEditGate(input.spaceId);
         return storeAsset(userId, { id: newId(), spaceId: input.spaceId, name: input.name, mime: input.mime, body: input.bytes });
       },
     },

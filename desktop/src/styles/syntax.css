@@ -1,0 +1,48 @@
+/* ───────────────────────────────────────────────────────────────────────────
+   Syntax highlighting: highlight.js / lowlight classes → --syn-* tokens (tokens.css).
+   Scope: `hljs` (editor code blocks), `syn` (GitHub diffs, file viewer, markdown), `mx-code` (PDF export;
+   print.css swaps in a light-paper palette).
+   Every selector is wrapped in :where() (zero specificity), so SOURCE ORDER decides and any view can still
+   override a role locally. The GitHub viewer flattens nested tokens, so one span can carry a container class
+   and a leaf class ("hljs-string hljs-subst hljs-keyword", "hljs-tag hljs-attr"): containers come first,
+   leaves after, combinations last.
+   ─────────────────────────────────────────────────────────────────────────── */
+:where(.hljs, .syn, .mx-code) { color: var(--syn-fg); }
+
+/* containers */
+:where(.hljs, .syn, .mx-code) :where(.hljs-function, .hljs-class, .hljs-params, .hljs-template-tag) { color: var(--syn-fg); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-tag) { color: var(--syn-punct); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-meta) { color: var(--syn-meta); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-string, .hljs-code) { color: var(--syn-string); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-subst) { color: var(--syn-fg); } /* `${…}` resets to plain code */
+:where(.hljs, .syn, .mx-code) :where(.hljs-comment, .hljs-quote) { color: var(--syn-comment); font-style: italic; }
+
+/* leaves */
+:where(.hljs, .syn, .mx-code) :where(.hljs-keyword, .hljs-selector-tag, .hljs-meta-keyword, .hljs-doctag) { color: var(--syn-keyword); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-doctag) { font-style: normal; }
+:where(.hljs, .syn, .mx-code) :where(.hljs-number) { color: var(--syn-number); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-regexp, .hljs-char) { color: var(--syn-regexp); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-title) { color: var(--syn-function); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-type, .hljs-title.class_) { color: var(--syn-type); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-built_in) { color: var(--syn-builtin); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-variable, .hljs-template-variable) { color: var(--syn-variable); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-literal, .hljs-symbol, .hljs-variable.constant_, .hljs-variable.language_) { color: var(--syn-constant); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-property, .hljs-attribute) { color: var(--syn-property); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-attr) { color: var(--syn-attr); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-name, .hljs-selector-pseudo) { color: var(--syn-tag); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-selector-class, .hljs-selector-id, .hljs-selector-attr) { color: var(--syn-function); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-operator, .hljs-punctuation) { color: var(--syn-punct); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-section) { color: var(--syn-section); font-weight: 600; }
+:where(.hljs, .syn, .mx-code) :where(.hljs-bullet) { color: var(--syn-bullet); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-link) { color: var(--syn-link); text-decoration: underline; text-underline-offset: 2px; }
+:where(.hljs, .syn, .mx-code) :where(.hljs-addition) { color: var(--syn-inserted); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-deletion) { color: var(--syn-deleted); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-emphasis) { font-style: italic; }
+:where(.hljs, .syn, .mx-code) :where(.hljs-strong) { font-weight: 700; }
+
+/* combinations */
+:where(.hljs, .syn, .mx-code) :where(.hljs-tag .hljs-attr, .hljs-tag.hljs-attr) { color: var(--syn-function); } /* <a href> */
+:where(.hljs, .syn, .mx-code) :where(.hljs-tag .hljs-string, .hljs-tag.hljs-string) { color: var(--syn-string); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-meta .hljs-keyword, .hljs-meta.hljs-keyword) { color: var(--syn-keyword); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-meta .hljs-string, .hljs-meta.hljs-string) { color: var(--syn-string); }
+:where(.hljs, .syn, .mx-code) :where(.hljs-section .hljs-title, .hljs-section.hljs-title) { color: var(--syn-section); }

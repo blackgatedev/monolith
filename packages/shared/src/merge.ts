@@ -123,6 +123,7 @@ export function merge3(base: unknown, cur: unknown, next: unknown, preferNext: b
  */
 export const MERGE_FIELDS: Readonly<Record<string, readonly string[]>> = {
   page: ['props', 'database'],
+  workspace: ['features'],
   settings: ['home', 'workspaceHomes', 'pinned', 'recent', 'theme', 'notifications', 'google', 'calendarFeeds'],
 };
 

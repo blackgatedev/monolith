@@ -175,6 +175,7 @@ eq(commentedLines('@@ -1,3 +1,3 @@\n a\n-b\n+B\n c', 2, 'RIGHT'), ['B', 'c'], 'c
 eq(commentedLines('@@ -1,3 +1,3 @@\n a\n-b\n+B\n c', 1, 'LEFT'), ['c'], 'commented lines left');
 check(languageOf('src/a.tsx') === 'typescript' && languageOf('Dockerfile') === 'dockerfile' && languageOf('Makefile') === 'makefile' && languageOf('a.rs') === 'rust', 'languageOf known');
 check(languageOf('x.unknown') === null && languageOf('LICENSE') === null, 'languageOf unknown');
+check(languageOf('game/src/Sprint.server.luau') === 'luau' && languageOf('x.jsx') === 'javascript' && languageOf('tools/publish.ps1') === 'powershell' && languageOf('Dockerfile.dev') === 'dockerfile' && languageOf('.gitignore') === 'ini' && languageOf('a.jsonc') === 'json', 'languageOf extended');
 
 // ── logs.ts ──
 {

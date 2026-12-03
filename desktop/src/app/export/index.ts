@@ -178,7 +178,12 @@ async function printHtml(page: PageRecord): Promise<string> {
   const needsCode = JSON.stringify(body ?? '').includes('"codeBlock"');
   const [katex, hl] = await Promise.all([
     needsMath ? Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([k]) => k.default).catch(() => null) : null,
-    needsCode ? import('lowlight').then((m) => m.createLowlight(m.common)).catch(() => null) : null,
+    needsCode ? Promise.all([import('lowlight'), import('@/lib/syntax')]).then(async ([m, syn]) => {
+      const ll = m.createLowlight(m.common);
+      syn.registerSyntax(ll); // luau, tsx/jsx aliases…
+      await syn.loadExtraGrammars(ll); // powershell, dockerfile…
+      return ll;
+    }).catch(() => null) : null,
   ]);
   const databases = await embeddedTables(body);
   const html = pmToHtml(body, {

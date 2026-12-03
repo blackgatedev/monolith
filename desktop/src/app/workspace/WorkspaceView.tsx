@@ -2,9 +2,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  LayoutDashboard, Users, Inbox as InboxIcon, Send, LayoutGrid, Settings2, ImageIcon, Copy, RefreshCw, UserMinus, LogOut, Check, X, Plus, Crown, Trash2, Home as HomeIcon, Building2,
+  LayoutDashboard, Users, Inbox as InboxIcon, Send, LayoutGrid, Settings2, ToggleRight, Lock, ImageIcon, Copy, RefreshCw, UserMinus, LogOut, Check, X, Plus, Crown, Trash2, Home as HomeIcon, Building2,
 } from 'lucide-react';
 import type { ID, JoinRequest, WorkspaceInvite, WorkspaceMember, WorkspaceRecord, WorkspaceRole } from '@monolith/shared';
+import { workspaceAllows, workspaceFeatureOn } from '@monolith/shared';
+import { FEATURE_DISABLED_HINT } from '@/lib/features';
+import { Tooltip } from '@/ui/Tooltip';
 import { workspacesApi } from '@/lib/api';
 import { bridge } from '@/lib/bridge';
 import { useSyncStore } from '@/lib/sync';
@@ -23,6 +26,7 @@ import { Row } from '../SpaceView';
 import { copyText } from '../actions';
 import { relTime } from '../format';
 import { VISIBILITY } from './WorkspaceModals';
+import { WorkspaceFeatures } from './WorkspaceFeatures';
 import './workspace.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -38,6 +42,7 @@ export function WorkspaceView({ id, tab = 'overview' }: { id: ID; tab?: Workspac
   const [bannerA, setBannerA] = useState<HTMLElement | null>(null);
   const [reqCount, setReqCount] = useState(0);
   const admin = role === 'owner' || role === 'admin';
+  const canInvite = admin || (role === 'member' && workspaceFeatureOn(ws, 'memberInvites'));
   useEffect(() => { if (admin) void workspacesApi.requests(id).then((r) => setReqCount(r.length)).catch(() => {}); }, [id, admin]);
   if (!ws || ws.deleted) return <div className="page-missing"><h2>This workspace isn’t available</h2><Button onClick={() => navigate({ name: 'home' })}>Go home</Button></div>;
 
@@ -45,8 +50,9 @@ export function WorkspaceView({ id, tab = 'overview' }: { id: ID; tab?: Workspac
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, show: true },
     { id: 'members', label: 'Members', icon: Users, show: true },
     { id: 'requests', label: 'Requests', icon: InboxIcon, show: admin, count: reqCount },
-    { id: 'invites', label: 'Invite', icon: Send, show: admin },
+    { id: 'invites', label: 'Invite', icon: Send, show: canInvite },
     { id: 'spaces', label: 'Spaces', icon: LayoutGrid, show: true },
+    { id: 'features', label: 'Features', icon: ToggleRight, show: true },
     { id: 'settings', label: 'Settings', icon: Settings2, show: admin },
   ];
   return (
@@ -76,8 +82,9 @@ export function WorkspaceView({ id, tab = 'overview' }: { id: ID; tab?: Workspac
           {tab === 'overview' && <Overview ws={ws} role={role} />}
           {tab === 'members' && <Members ws={ws} role={role} />}
           {tab === 'requests' && admin && <Requests ws={ws} onCount={setReqCount} />}
-          {tab === 'invites' && admin && <Invites ws={ws} role={role} />}
-          {tab === 'spaces' && <Spaces ws={ws} />}
+          {tab === 'invites' && canInvite && <Invites ws={ws} role={role} />}
+          {tab === 'spaces' && <Spaces ws={ws} role={role} />}
+          {tab === 'features' && <WorkspaceFeatures ws={ws} role={role} />}
           {tab === 'settings' && admin && <WsSettings ws={ws} role={role} />}
         </div>
       </div>
@@ -149,7 +156,7 @@ function Members({ ws, role }: { ws: WorkspaceRecord; role: WorkspaceRole }) {
       <div className="ws-toolbar">
         <input className="mono-input" placeholder="Search people" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 280 }} />
         <span style={{ flex: 1 }} />
-        {admin && <Button size="sm" variant="secondary" icon={Plus} onClick={() => navigate({ name: 'workspace', id: ws.id, tab: 'invites' })}>Invite people</Button>}
+        {(admin || (role === 'member' && workspaceFeatureOn(ws, 'memberInvites'))) && <Button size="sm" variant="secondary" icon={Plus} onClick={() => navigate({ name: 'workspace', id: ws.id, tab: 'invites' })}>Invite people</Button>}
       </div>
       <div className="member-list">
         {members === null && <div className="form-note">Loading members…</div>}
@@ -238,22 +245,31 @@ function Invites({ ws, role }: { ws: WorkspaceRecord; role: WorkspaceRole }) {
           </motion.div>
         ))}
       </AnimatePresence>
-      <Row title="Invite code" body="Anyone with this code can join (or ask to, when approval is on).">
-        <code className="invite-code">{ws.inviteCode ?? '—'}</code>
-        <button className="mono-iconbtn" aria-label="Copy invite code" onClick={() => ws.inviteCode && void copyText(ws.inviteCode, 'Invite code copied')}><Copy size={15} /></button>
-      </Row>
+      {workspaceFeatureOn(ws, 'inviteCode') ? (
+        <Row title="Invite code" body="Anyone with this code can join (or ask to, when approval is on).">
+          <code className="invite-code">{ws.inviteCode ?? '—'}</code>
+          <button className="mono-iconbtn" aria-label="Copy invite code" onClick={() => ws.inviteCode && void copyText(ws.inviteCode, 'Invite code copied')}><Copy size={15} /></button>
+        </Row>
+      ) : (
+        <Row title="Invite code" body={`${FEATURE_DISABLED_HINT}. People join by invite only.`}><span className="feature-off-chip"><Lock size={11} />Off</span></Row>
+      )}
     </div>
   );
 }
 
-function Spaces({ ws }: { ws: WorkspaceRecord }) {
+function Spaces({ ws, role }: { ws: WorkspaceRecord; role: WorkspaceRole }) {
+  const canCreate = workspaceAllows(ws, 'memberSpaces', role) && role !== 'guest';
   const [data, setData] = useState<{ spaces: import('@monolith/shared').SpaceRecord[]; memberOf: string[] } | null>(null);
   useEffect(() => { void workspacesApi.spaces(ws.id).then(setData).catch(() => setData(null)); }, [ws.id]);
   const local = useWorkspaceSpaces(ws.id);
   const spaces = data?.spaces ?? local;
   return (
     <div className="browse-list">
-      <div className="ws-toolbar"><span style={{ flex: 1 }} /><Button size="sm" variant="secondary" icon={Plus} onClick={() => { switchWorkspace(ws.id, { silent: true }); setUi({ createSpaceOpen: true }); }}>New space</Button></div>
+      <div className="ws-toolbar"><span style={{ flex: 1 }} />
+        {canCreate
+          ? <Button size="sm" variant="secondary" icon={Plus} onClick={() => { switchWorkspace(ws.id, { silent: true }); setUi({ createSpaceOpen: true }); }}>New space</Button>
+          : role !== 'guest' && <Tooltip content={FEATURE_DISABLED_HINT}><span><Button size="sm" variant="secondary" icon={Lock} disabled>New space</Button></span></Tooltip>}
+      </div>
       {spaces.map((sp) => {
         const V = VISIBILITY[sp.visibility ?? 'private'];
         const mine = getState().records.has(sp.id);
@@ -296,7 +312,7 @@ function WsSettings({ ws, role }: { ws: WorkspaceRecord; role: WorkspaceRole }) 
         <label><span className="mono-label">Name</span><input className="mono-input" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== ws.name && void updateWs(ws, { name: name.trim() })} /></label>
         <label><span className="mono-label">Description</span><input className="mono-input" value={desc} placeholder="What this workspace is for" onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== ws.description && void updateWs(ws, { description: desc })} /></label>
       </div>
-      <Row title="Invite code" body="Share it with people you want to bring in.">
+      <Row title="Invite code" body={workspaceFeatureOn(ws, 'inviteCode') ? 'Share it with people you want to bring in.' : 'Turned off in Features: the code doesn’t work until you turn it back on.'}>
         <code className="invite-code">{ws.inviteCode ?? '—'}</code>
         <button className="mono-iconbtn" aria-label="Copy invite code" onClick={() => ws.inviteCode && void copyText(ws.inviteCode, 'Invite code copied')}><Copy size={15} /></button>
         <button className="mono-iconbtn" aria-label="Rotate invite code" onClick={() => void rotate()}><RefreshCw size={15} /></button>

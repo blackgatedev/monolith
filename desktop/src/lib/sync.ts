@@ -586,11 +586,13 @@ async function onWsMessage(msg: ServerWsMsg) {
     case 'devices': setActivities(msg.activities as DeviceActivity[]); break;
     case 'membership': {
       const st = useSyncStore.getState();
+      // Feature toggles: the workspace record itself arrives through normal sync; just let views re-evaluate.
+      if (msg.event === 'featuresChanged') { setS({ membershipRev: st.membershipRev + 1 }); break; }
       const name = msg.spaceName ?? (getStore().records.get(msg.spaceId) as SpaceRecord | WorkspaceRecord | undefined)?.name ?? (msg.scope === 'workspace' ? 'a workspace' : 'a space');
       const text = {
         joined: `Someone joined ${name}`, removed: `Membership changed in ${name}`, requested: `New request to join ${name}`,
         approved: `You were approved to join ${name}`, roleChanged: `Your role changed in ${name}`,
-      }[msg.event];
+      }[msg.event as Exclude<typeof msg.event, 'featuresChanged'>];
       setS({ membershipRev: st.membershipRev + 1, notifications: [{ id: `${Date.now()}-${Math.random()}`, spaceId: msg.spaceId, text, at: Date.now() }, ...st.notifications].slice(0, 50) });
       if (msg.event === 'removed') {
         await refreshSpaces().catch(() => {});

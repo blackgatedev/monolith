@@ -7,6 +7,12 @@ import { agentLabelOf, localNotification, markRead, useNotifications } from '@/s
 import { bridge } from '@/lib/bridge';
 import { getState, mutateMany, selectSpaces, softDelete } from '@/store';
 import { applyPageContent } from '@/lib/collab';
+import { featureAllowed, workspaceOfScope } from '@/lib/features';
+
+/** Workspace feature "aiEdits" off: members' AI tools are read-only there (same check as the server's MCP). */
+function aiEditGate(scope: string | null, wsId: ID | null = scope ? workspaceOfScope(scope) : null) {
+  if (wsId && !featureAllowed('aiEdits', wsId)) throw new Error('feature_disabled: a workspace admin made AI tools read-only in this workspace');
+}
 
 type RunFn = (name: string, args: unknown, source: RecordSource) => Promise<unknown>;
 
@@ -89,8 +95,17 @@ export function storeSource(client: { name: string; version: string } | null = n
     async get(id) { return remember(getState().records.get(id) ?? (await bridge.db.get(id))); },
     async write(items) {
       const s = getState();
-      const roles = (await sync()).useSyncStore.getState().roles;
+      const { roles, wsRoles } = (await sync()).useSyncStore.getState();
       for (const it of items) {
+        aiEditGate(it.spaceId);
+        const newSpaceWs = it.type === 'space' ? (it.patch as { workspaceId?: unknown }).workspaceId : null;
+        if (typeof newSpaceWs === 'string' && newSpaceWs) aiEditGate(null, newSpaceWs);
+        // Workspace record (settings, feature toggles): owners/admins only, as on the server.
+        if (it.spaceId.startsWith('ws:')) {
+          const r = wsRoles[it.spaceId.slice(3)];
+          if (it.type !== 'workspace' || it.spaceId !== `ws:${it.id}` || (r !== 'owner' && r !== 'admin')) throw new Error('forbidden');
+          continue;
+        }
         if (it.spaceId.startsWith('user:')) { if (it.spaceId !== `user:${s.session?.user.id}`) throw new Error('forbidden'); continue; }
         const sp = s.records.get(it.spaceId) as SpaceRecord | undefined;
         const creatingSpace = it.type === 'space' && it.id === it.spaceId && !sp;
@@ -126,6 +141,8 @@ export function storeSource(client: { name: string; version: string } | null = n
       async move(req) {
         const page = getState().records.get(req.rootId);
         if (!page || page.type !== 'page' || page.deleted) throw new Error('not_found');
+        aiEditGate(page.spaceId);
+        aiEditGate(req.toSpaceId);
         const [{ createAppMoveHost }, { movePageTree }] = await Promise.all([import('@/lib/moveHost'), import('@/lib/move')]);
         const res = await movePageTree(await createAppMoveHost(), page, req.toSpaceId, req.parentId, req.sortKey);
         noteActivity([getState().records.get(res.idMap[page.id] ?? page.id) ?? page]);
@@ -134,7 +151,7 @@ export function storeSource(client: { name: string; version: string } | null = n
     },
 
     assets: {
-      async upload(input) { return bridge.assets.put(input); },
+      async upload(input) { aiEditGate(input.spaceId); return bridge.assets.put(input); },
     },
 
     profile: {
@@ -313,7 +330,7 @@ export function storeSource(client: { name: string; version: string } | null = n
       activity: async () => (await api()).devicesApi.activity(),
     };
     src.spaces = {
-      async create(record) { return (await sync()).createCloudSpace(record); },
+      async create(record) { aiEditGate(null, record.workspaceId ?? null); return (await sync()).createCloudSpace(record); },
       async delete(spaceId) {
         await (await api()).apiJson(`/spaces/${spaceId}`, { method: 'DELETE' });
         const sp = getState().records.get(spaceId);

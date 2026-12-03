@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JoinRequest, Member, Role, SpaceRecord, WorkspaceRole } from '@monolith/shared';
 import { inviteCode as genInviteCode } from '@monolith/shared';
-import { accessibleSpaceIds, atLeast, implicitRole, maxRole, roleOf, spaceAdminIds } from './access.ts';
+import { accessibleSpaceIds, atLeast, implicitRole, maxRole, roleOf, spaceAdminIds, spaceWorkspaceId } from './access.ts';
+import { featureOn } from './features.ts';
 import { authenticate, publicUser, uid } from './auth.ts';
 import { afterCommit, all, get, memberCache, run, tx } from './db.ts';
 
@@ -126,6 +127,7 @@ export const spaceService = {
     const space = get<{ id: string }>(`SELECT id FROM spaces WHERE invite_code = ? AND deleted = 0`, normalizeCode(code));
     if (!space) throw notFound('invalid_invite');
     if (memberRow(space.id, me)) return { status: 'joined', spaceId: space.id };
+    if (!featureOn(spaceWorkspaceId(space.id), 'inviteCode')) throw forbidden('feature_disabled:inviteCode');
     const rec = getRecord(space.id) as SpaceRecord | null;
     if (rec && rec.requireApproval === false) {
       addMember(space.id, me, 'editor');

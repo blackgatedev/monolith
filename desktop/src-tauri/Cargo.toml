@@ -1,6 +1,6 @@
 [package]
 name = "monolith"
-version = "0.2.7"
+version = "0.2.8"
 description = "Monolith: local-first notes and workspace"
 authors = ["Monolith"]
 edition = "2021"
@@ -18,7 +18,8 @@ qa = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+# "unstable": Window::add_child (the Discord panel is a child webview of the main window).
+tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"

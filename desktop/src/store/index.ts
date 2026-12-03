@@ -17,9 +17,11 @@ export type Route =
   | { name: 'space'; id: ID; tab?: 'overview' | 'members' | 'requests' | 'settings' }
   | { name: 'workspace'; id: ID; tab?: WorkspaceTab }
   /** GitHub viewer; `path` is a github.com path ("owner/repo/pull/12/files"), '' = dashboard. */
-  | { name: 'github'; path?: string };
+  | { name: 'github'; path?: string }
+  /** Discord panel (desktop): the native Discord webview; the sidebar switches into Discord mode. */
+  | { name: 'discord' };
 
-export type WorkspaceTab = 'overview' | 'members' | 'requests' | 'invites' | 'spaces' | 'settings';
+export type WorkspaceTab = 'overview' | 'members' | 'requests' | 'invites' | 'spaces' | 'features' | 'settings';
 
 interface State {
   ready: boolean;
@@ -155,7 +157,14 @@ export async function mutateMany(items: PatchInput[], source: 'local' | 'mcp' = 
   return writeMany(rest, source);
 }
 
+/** Workspace feature pre-check (registered by `@/lib/features`): rejects writes the server would refuse. */
+type WriteGuard = (items: PatchInput[]) => Error | null;
+let writeGuard: WriteGuard | null = null;
+export function setWriteGuard(g: WriteGuard) { writeGuard = g; }
+
 function writeMany(items: PatchInput[], source: 'local' | 'mcp'): Promise<AnyRecord[]> {
+  const refused = writeGuard?.(items);
+  if (refused) return Promise.reject(refused);
   const { clientId, session } = get();
   const ts = Date.now();
   const by = session?.user.id ?? 'local';

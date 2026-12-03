@@ -10,6 +10,7 @@ import {
   FileUp, FolderUp, Cloud, GitPullRequest, Bell, Eye,
 } from 'lucide-react';
 import { GithubIcon } from '@/integrations/github/icon';
+import { DiscordIcon } from '@/integrations/discord/icon';
 import { getState, navigate, openSettings, selectSettings, selectSpaces, selectWorkspaces, setUi, switchWorkspace, toggleSidebar, createPage } from '@/store';
 import { useMembership } from '@/app/members';
 import { useAiStore } from '@/store/ai';
@@ -43,6 +44,7 @@ export function commands(): CommandDef[] {
     { id: 'import-md', label: 'Import Markdown files', icon: FileUp, keywords: 'md obsidian notion upload open', group: 'command', run: () => void import('@/app/importers').then((m) => m.pickAndImportMarkdown()) },
     { id: 'onedrive', label: 'Open from OneDrive', icon: Cloud, keywords: 'onedrive microsoft sharepoint cloud files docx word markdown open browse', group: 'command', run: () => void import('@/integrations/onedrive/state').then((m) => m.openOneDriveBrowser()) },
     { id: 'github', label: 'Open GitHub', icon: GithubIcon, keywords: 'git pull requests issues repositories code review dashboard', group: 'command', run: () => navigate({ name: 'github', path: '' }) },
+    { id: 'discord', label: 'Open Discord', icon: DiscordIcon, keywords: 'chat messages servers dm voice call', group: 'command', run: () => navigate({ name: 'discord' }) },
     { id: 'github-reviews', label: 'GitHub: Review requests', icon: Eye, keywords: 'git pull request pr approve review waiting', group: 'command', run: () => navigate({ name: 'github', path: `pulls?q=${encodeURIComponent('is:open review-requested:@me')}` }) },
     { id: 'github-prs', label: 'GitHub: My pull requests', icon: GitPullRequest, keywords: 'git pr authored open', group: 'command', run: () => navigate({ name: 'github', path: 'pulls' }) },
     { id: 'github-inbox', label: 'GitHub: Notifications', icon: Bell, keywords: 'git inbox mentions unread', group: 'command', run: () => navigate({ name: 'github', path: 'notifications' }) },

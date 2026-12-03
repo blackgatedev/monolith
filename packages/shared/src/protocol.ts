@@ -211,7 +211,7 @@ export type ServerWsMsg =
   | { t: 'changes'; changes: Change[]; cursor: number }
   | { t: 'pushResult'; results: MutationResult[]; cursor: number }
   | { t: 'presence'; spaceId: ID; users: { userId: ID; name: string; pageId: ID | null; color: string }[] }
-  | { t: 'membership'; scope?: 'space' | 'workspace'; spaceId: ID; spaceName?: string; event: 'joined' | 'removed' | 'requested' | 'approved' | 'roleChanged' }
+  | { t: 'membership'; scope?: 'space' | 'workspace'; spaceId: ID; spaceName?: string; event: 'joined' | 'removed' | 'requested' | 'approved' | 'roleChanged' | 'featuresChanged' }
   | { t: 'aiPresence'; sessions: AiSession[]; lastActive: AiLastActive[] } // snapshot on connect (active sessions + last-active per AI)
   | { t: 'aiPresenceUpdate'; session: AiSession } // endedAt set when finished
   | { t: 'notification'; notification: AppNotification }

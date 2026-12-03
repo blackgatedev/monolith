@@ -221,7 +221,7 @@ export function CodeLines({ lines, path }: { lines: string[]; path: string }) {
             return (
               <div key={i} className={`ghx-line ${sel === i ? 'sel' : ''}`}>
                 <span className="ghx-ln" onClick={() => setSel(sel === i ? null : i)}>{i + 1}</span>
-                <code>{t && t.length ? t.map((x, k) => (x.c ? <span key={k} className={x.c}>{x.t}</span> : x.t)) : (l || ' ')}</code>
+                <code className="syn">{t && t.length ? t.map((x, k) => (x.c ? <span key={k} className={x.c}>{x.t}</span> : x.t)) : (l || ' ')}</code>
               </div>
             );
           })}

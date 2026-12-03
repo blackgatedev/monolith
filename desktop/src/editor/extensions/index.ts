@@ -8,6 +8,7 @@ import Typography from '@tiptap/extension-typography';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import { createLowlight, common } from 'lowlight';
+import { loadExtraGrammars, registerSyntax } from '@/lib/syntax';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import type * as Y from 'yjs';
@@ -22,6 +23,9 @@ import { EmojiSuggest, Mentions, SlashCommand } from '../menus/suggestions';
 import { MonolithContext } from '../lib/context';
 
 export const lowlight = createLowlight(common);
+// Luau (Roblox) + tsx/jsx/… aliases now (tiny); PowerShell, Dockerfile & co. shortly after (lazy chunks).
+registerSyntax(lowlight);
+void loadExtraGrammars(lowlight);
 
 export interface CollabOptions {
   doc: Y.Doc;

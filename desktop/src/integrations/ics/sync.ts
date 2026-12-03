@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import type { CalendarFeed, ID, PageRecord } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
+import { FEATURE_DISABLED_HINT, featureAllowedIn } from '@/lib/features';
 import { getState, mutateMany, selectActiveWorkspaceId, selectSettings, selectSpaces, updateSettings } from '@/store';
 import {
   addFeed, isStale, previewFeed, removeFeed, syncFeed, updateFeed, newFeed, type FeedPreview, type IcsHost, type NewFeedInput, type SyncResult,
@@ -27,7 +28,11 @@ export const icsHost: IcsHost = {
     const mem = getState().records;
     return recs.map((r) => (mem.get(r.id) as PageRecord | undefined) ?? r).filter((r): r is PageRecord => r.type === 'page');
   },
-  async write(items) { await mutateMany(items); },
+  async write(items) {
+    // Workspace admins can turn calendar feeds off: the sync stops with a visible reason instead of writing.
+    if (items.some((i) => !featureAllowedIn('calendarFeeds', i.spaceId))) throw new Error(`${FEATURE_DISABLED_HINT} (calendar feeds in this workspace)`);
+    await mutateMany(items);
+  },
   fetchIcs: (req) => bridge.calendar.fetchIcs(req),
   feeds: feedsOf,
   async saveFeeds(next) {

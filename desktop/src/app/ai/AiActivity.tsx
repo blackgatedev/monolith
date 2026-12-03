@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight } from 'lucide-react';
 import type { AiSession, ID } from '@monolith/shared';
 import { navigate, useActiveWorkspaceId, getState } from '@/store';
+import { useFeature } from '@/lib/features';
 import { formatElapsed, modelLabel, useAiLastActive, useAiOnPage, useAiSessions, useEndedAiSessions, useLastAiOnPage, useLastEndedOnPage, OUTCOME_LABEL } from '@/store/ai';
 import { AiHistoryTimeline, AiTeamRow, LastWorkedLine } from '@/ui/AiHistory';
 import { History } from 'lucide-react';
@@ -64,6 +65,7 @@ export function AiPill() {
 }
 
 function AiPanel({ active, ended, onPick, team }: { active: AiSession[]; ended: AiSession[]; onPick: (s: AiSession) => void; team?: React.ReactNode }) {
+  const presenceOn = useFeature('aiPresence');
   const [showEnded, setShowEnded] = useState(active.length === 0);
   return (
     <div className="ai-panel">
@@ -72,7 +74,7 @@ function AiPanel({ active, ended, onPick, team }: { active: AiSession[]; ended: 
         <span className="ai-panel-title">AI activity</span>
         <span className="ai-panel-count">{active.length ? `${active.length} working` : 'All quiet'}</span>
       </div>
-      {active.length === 0 && <div className="ai-panel-empty">No agents are working right now.</div>}
+      {active.length === 0 && <div className="ai-panel-empty">{presenceOn ? 'No agents are working right now.' : 'Teammates’ AI activity is hidden in this workspace by an admin.'}</div>}
       <div className="ai-panel-list">
         <AnimatePresence initial={false}>
           {active.map((s) => (
@@ -182,6 +184,7 @@ function AiTeam({ ws, onPick }: { ws: ID | null; onPick: () => void }) {
 /** Home widget body: live sessions + today summary. */
 export function AiActivityWidget() {
   const ws = useActiveWorkspaceId();
+  const presenceOn = useFeature('aiPresence', ws);
   const active = useAiSessions({ workspaceId: ws });
   const ended = useEndedAiSessions({ workspaceId: ws });
   const today = useMemo(() => {
@@ -197,7 +200,7 @@ export function AiActivityWidget() {
       {active.length ? (
         <div className="ai-widget-list">{active.slice(0, 4).map((s) => <SessionCard key={s.id} s={s} compact onOpen={s.pageId ? () => openSession(s) : undefined} />)}</div>
       ) : (
-        <div className="ai-widget-quiet"><Spark size={14} /> No agents working right now</div>
+        <div className="ai-widget-quiet"><Spark size={14} /> {presenceOn ? 'No agents working right now' : 'Teammates’ AI activity is hidden here by an admin'}</div>
       )}
       <AiWidgetTeam ws={ws} />
       <div className="ai-widget-today">

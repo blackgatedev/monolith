@@ -305,6 +305,11 @@ fn serve(store: &Store, assets: &AssetStore, req: &Request<Vec<u8>>) -> Response
 }
 
 pub fn protocol<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>, responder: UriSchemeResponder) {
+    // Custom protocols are registered on every webview; the remote Discord panel gets no assets.
+    if ctx.webview_label() == crate::discord::LABEL {
+        responder.respond(text_response(StatusCode::FORBIDDEN, "forbidden"));
+        return;
+    }
     let app = ctx.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.try_state::<Arc<Store>>();

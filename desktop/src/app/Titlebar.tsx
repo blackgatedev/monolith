@@ -16,6 +16,8 @@ import { PageMenuButton } from './PageMenu';
 import { AiPill } from './ai/AiActivity';
 import { DevicesButton } from './Handoff';
 import { UpdateChip } from './UpdateChip';
+import { useDiscord } from '@/integrations/discord/state';
+import { DiscordIcon } from '@/integrations/discord/icon';
 
 export function Titlebar() {
   const sidebarOpen = useUi((u) => u.sidebarOpen);
@@ -60,9 +62,41 @@ const Breadcrumb = memo(function Breadcrumb() {
   if (route.name === 'page') return <PageCrumb id={route.id} />;
   if (route.name === 'space') return <SpaceCrumb id={route.id} />;
   if (route.name === 'workspace') return <WsCrumb id={route.id} />;
+  if (route.name === 'discord') return <DiscordCrumb />;
   const label = route.name === 'home' ? 'Home' : route.name === 'inbox' ? 'Inbox' : route.name === 'github' ? 'GitHub' : 'Settings';
   return <nav className="crumbs"><span className="crumb current">{label}</span></nav>;
 });
+
+/** Discord › Server › #channel (from the page snapshot). */
+function DiscordCrumb() {
+  const snap = useDiscord((d) => d.snap);
+  const dms = useDiscord((d) => d.dms);
+  const cats = useDiscord((d) => (d.snap?.guildId ? d.channels[d.snap.guildId] : undefined));
+  const parts: string[] = ['Discord'];
+  if (snap?.loggedIn && snap.guildId) {
+    if (snap.guildId === '@me') {
+      parts.push('Direct messages');
+      const dm = snap.channelId ? dms.find((d) => d.id === snap.channelId) : null;
+      if (dm) parts.push(dm.name);
+    } else {
+      const g = snap.guilds.find((x) => x.id === snap.guildId);
+      if (g) parts.push(g.name);
+      const list = snap.categories.length ? snap.categories : cats ?? [];
+      const ch = snap.channelId ? list.flatMap((c) => c.channels).find((c) => c.id === snap.channelId) : null;
+      if (ch) parts.push(ch.kind === 'voice' || ch.kind === 'stage' ? ch.name : `#${ch.name}`);
+    }
+  }
+  return (
+    <nav className="crumbs">
+      {parts.map((p, i) => (
+        <span key={i} className="crumb-wrap">
+          <span className={`crumb ${i === parts.length - 1 ? 'current' : ''}`}>{i === 0 && <DiscordIcon size={13} />}{p}</span>
+          {i < parts.length - 1 && <ChevronRight size={12} className="crumb-sep" />}
+        </span>
+      ))}
+    </nav>
+  );
+}
 
 function WsCrumb({ id }: { id: string }) {
   const ws = useStore((s) => s.records.get(id));

@@ -3,6 +3,7 @@ import { MoreHorizontal, Maximize2, Type, Pin, PinOff, CopyPlus, FolderInput, Fi
 import type { PageRecord } from '@monolith/shared';
 import { getState, selectSettings, selectSpaces, updatePage, usePage } from '@/store';
 import { useSyncStore } from '@/lib/sync';
+import { featureAllowedIn } from '@/lib/features';
 import { useMenu, type MenuItem } from '@/ui/Popover';
 import { Tooltip } from '@/ui/Tooltip';
 import { copyText, deletePage, duplicatePage, exportMarkdown, movePage, openNew, togglePin } from './actions';
@@ -13,6 +14,9 @@ export function pageMenuItems(page: PageRecord, opts: { inSidebar?: boolean } = 
   const pinned = selectSettings(s)?.pinned.includes(page.id) ?? false;
   const spaces = selectSpaces(s);
   const items: MenuItem[] = [];
+  // Workspace feature toggles (owner/admin-controlled): shown disabled with the reason, never silently missing.
+  const canExport = featureAllowedIn('export', page.spaceId);
+  const canTemplate = featureAllowedIn('memberTemplates', page.spaceId) && (page.kind !== 'database' || featureAllowedIn('memberDatabases', page.spaceId));
   if (opts.inSidebar) {
     items.push({ id: 'rename', label: 'Rename', icon: PencilLine, onSelect: () => startRename(page.id) });
     if (page.kind === 'page') items.push({ id: 'sub', label: 'Add subpage', icon: FilePlus, onSelect: () => void openNew({ spaceId: page.spaceId, parentId: page.id }) });
@@ -48,14 +52,14 @@ export function pageMenuItems(page: PageRecord, opts: { inSidebar?: boolean } = 
       }),
     },
     { id: 'link', label: 'Copy page ID', icon: Link2, onSelect: () => void copyText(`monolith://page/${page.id}`, 'Page link copied') },
-    {
+    !canExport ? { id: 'export', label: 'Export', icon: FileDown, disabled: true, hint: 'Disabled by admin', onSelect: () => {} } : {
       id: 'export', label: 'Export', icon: FileDown, submenu: [
         { id: 'md', label: 'Markdown (.md)', icon: FileText, onSelect: () => void exportMarkdown(page) },
         { id: 'docx', label: 'Word (.docx)', icon: FileType, onSelect: () => void import('./export').then((m) => m.exportDocx(page)) },
         { id: 'pdf', label: 'PDF', icon: Printer, onSelect: () => void import('./export').then((m) => m.exportPdf(page)) },
       ],
     },
-    { id: 'tpl', label: 'Save as template', icon: LayoutTemplate, onSelect: () => void import('@/templates').then((m) => m.openSaveAsTemplate(page)) },
+    { id: 'tpl', label: 'Save as template', icon: LayoutTemplate, disabled: !canTemplate, hint: canTemplate ? undefined : 'Disabled by admin', onSelect: () => void import('@/templates').then((m) => m.openSaveAsTemplate(page)) },
     { id: 'del', label: 'Delete', icon: Trash2, danger: true, separatorBefore: true, onSelect: () => void deletePage(page) },
   );
   return items;

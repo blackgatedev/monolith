@@ -13,6 +13,7 @@ import {
 } from './sources';
 import * as devices from '@/store/devices';
 import { useGitHubSearch } from '@/integrations/github/search';
+import { useDiscordSearch } from '@/integrations/discord/search';
 
 export type TabKey = 'all' | 'pages' | 'tasks' | 'databases' | 'people' | 'files' | 'commands';
 export const TABS: { key: TabKey; label: string }[] = [
@@ -20,10 +21,10 @@ export const TABS: { key: TabKey; label: string }[] = [
   { key: 'people', label: 'People' }, { key: 'files', label: 'Files' }, { key: 'commands', label: 'Commands' },
 ];
 
-export type GroupKey = 'top' | 'continue' | 'ai' | 'recent' | 'page' | 'task' | 'database' | 'space' | 'person' | 'file' | 'command' | 'setting' | 'actions' | 'github';
+export type GroupKey = 'top' | 'continue' | 'ai' | 'recent' | 'page' | 'task' | 'database' | 'space' | 'person' | 'file' | 'command' | 'setting' | 'actions' | 'github' | 'discord';
 const GROUP_LABEL: Record<GroupKey, string> = {
   top: 'Top hit', continue: 'Continue', ai: 'AI working now', recent: 'Recent', page: 'Pages', task: 'Tasks', database: 'Databases',
-  space: 'Spaces', person: 'People', file: 'Files', command: 'Commands', setting: 'Settings', actions: 'Quick actions', github: 'GitHub',
+  space: 'Spaces', person: 'People', file: 'Files', command: 'Commands', setting: 'Settings', actions: 'Quick actions', github: 'GitHub', discord: 'Discord',
 };
 const KIND_GROUP: Record<ResultKind, GroupKey> = {
   page: 'page', row: 'page', task: 'task', database: 'database', space: 'space', workspace: 'space', file: 'file', person: 'person', command: 'command', setting: 'setting',
@@ -111,6 +112,7 @@ export function useSearch(text: string, chipRaws: string[], tab: TabKey, open: b
   const aiSessions = useAiStore((s) => s.sessions);
   // GitHub PRs / issues / repos (only when signed in; debounced, cached) and pasted github.com links
   const gh = useGitHubSearch(chipRaws.length ? '' : text, open && (tab === 'all' || tab === 'commands'));
+  const dc = useDiscordSearch(chipRaws.length ? '' : text, open && (tab === 'all' || tab === 'commands'));
 
   const result = useMemo(() => {
     const s = getState();
@@ -242,12 +244,16 @@ export function useSearch(text: string, chipRaws: string[], tab: TabKey, open: b
       if (ghItems[0]?.key === 'gh:link') groups.unshift({ key: 'github', label: GROUP_LABEL.github, items: ghItems, total: ghItems.length });
       else groups.push({ key: 'github', label: GROUP_LABEL.github, items: ghItems, total: ghItems.length });
     }
+    if (dc.length && (tab === 'all' || tab === 'commands')) {
+      const dcItems: Item[] = dc.map((d) => ({ key: d.key, kind: 'command', title: d.title, titleRanges: [], crumbs: d.crumbs, command: { id: d.key, label: d.title, icon: d.icon, group: 'command', run: d.run } }));
+      groups.push({ key: 'discord', label: GROUP_LABEL.discord, items: dcItems, total: dcItems.length });
+    }
     if (parsed.text && !parsed.hasFilters && (tab === 'all' || tab === 'pages') && !(items[0]?.tier === 'exact')) {
       const c = createPageCommand(parsed.text);
       groups.push({ key: 'actions', label: 'Create', items: [cmdItem(c, [])], total: 1 });
     }
     return { groups, counts, capped: hits.length >= LIMIT };
-  }, [empty, native, reqKey, loading, parsed, people, tab, version, aiSessions, gh.items]);
+  }, [empty, native, reqKey, loading, parsed, people, tab, version, aiSessions, gh.items, dc]);
 
   return { parsed, chipsParsed, ...result, loading, ms: native.key === reqKey ? native.ms : null, empty, suggestions, people };
 }

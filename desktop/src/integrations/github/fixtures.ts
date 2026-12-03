@@ -3,6 +3,7 @@
 // Everything here is fictional (generic first names, the public example org `blackgatedev`). No network.
 import type { GhRawRequest, GhRawResponse } from './transport';
 import { parsePatch } from './diff';
+import { POLY_BODY_HTML, POLY_FILES } from './fixtures-polyglot';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type J = any;
@@ -197,6 +198,12 @@ add({
   timeline: [commitItem('Nightly compaction job', 'mika', 60 * 9)],
 });
 add({
+  kind: 'pr', repo: MAIN, number: 49, title: 'Lobby: sprint + dash (Luau) and Rojo tooling', body: 'Adds sprint + dash for the lobby.', bodyHTML: POLY_BODY_HTML,
+  state: 'OPEN', isDraft: false, author: 'noor', labels: ['enhancement'], assignees: ['noor'], milestone: null, createdAt: ago(60 * 3), updatedAt: ago(30),
+  comments: 0, head: 'feat/lobby-dash', base: 'main', additions: 240, deletions: 6, changedFiles: 11, reviewers: [ME], reviews: [], checks: 'ok',
+  timeline: [commitItem('Sprint + dash with server stamina', 'noor', 60 * 3), commitItem('Rojo build + publish script', 'noor', 60 * 2)],
+});
+add({
   kind: 'issue', repo: MAIN, number: 41, title: 'Files tab freezes on large pull requests', body: 'Opening a PR with ~4k changed lines freezes the app for seconds.',
   bodyHTML: `<p>Opening a PR with ~4k changed lines freezes the app for a few seconds.</p><h3>Steps</h3><ol><li>Open any big PR</li><li>Click <strong>Files changed</strong></li></ol><p>Expected: instant. Actual: ~3 s of jank.</p>`,
   state: 'OPEN', author: 'noor', labels: ['bug', 'editor', 'performance'], assignees: [ME], milestone: MILESTONES[0], createdAt: ago(60 * 24 * 3), updatedAt: ago(60 * 20), comments: 2,
@@ -385,7 +392,8 @@ const PR_FILES: J[] = [
    "private": true,
    "type": "module",` },
 ].map((f) => ({ sha: sha(f.filename), changes: f.additions + f.deletions, ...f }));
-const filesFor = (t: Thing) => (t.number === 42 && t.repo === MAIN ? PR_FILES : PR_FILES.filter((f) => !f.filename.includes('generated')).slice(0, Math.max(1, Math.min(3, t.changedFiles ?? 2))));
+const POLY: J[] = POLY_FILES.map((f) => ({ sha: sha(f.filename), changes: f.additions + f.deletions, ...f }));
+const filesFor = (t: Thing) => (t.number === 42 && t.repo === MAIN ? PR_FILES : t.number === 49 && t.repo === MAIN ? POLY : PR_FILES.filter((f) => !f.filename.includes('generated')).slice(0, Math.max(1, Math.min(3, t.changedFiles ?? 2))));
 
 // ── Builders ────────────────────────────────────────────────────────────────
 const withReactions = (n: J): J => (n.__typename === 'IssueComment' || n.__typename === 'PullRequestReview' ? { ...n, reactionGroups: reactionGroups(n.id) } : n);
@@ -558,7 +566,7 @@ export function byTag${i}(items: Item[]): Item[] {
 }
 /** New-side file text consistent with the PR patch (so "expand context" lines up). */
 function fileFromPatch(path: string): string | null {
-  const f = PR_FILES.find((x) => x.filename === path && x.patch);
+  const f = [...PR_FILES, ...POLY].find((x) => x.filename === path && x.patch);
   if (!f) return null;
   const hunks = parsePatch(f.patch);
   const known = new Map<number, string>();

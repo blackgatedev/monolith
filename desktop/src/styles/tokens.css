@@ -6,6 +6,7 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 @import '@fontsource-variable/fraunces';
+@import './syntax.css'; /* hljs → --syn-* mapping (editor code blocks, GitHub viewer) */
 
 :root {
   color-scheme: dark;
@@ -53,6 +54,32 @@
   --tag-purple-bg: rgba(160, 110, 255, 0.18);  --tag-purple-fg: #bfa1ff;
   --tag-pink-bg: rgba(240, 100, 180, 0.17);    --tag-pink-fg: #f29ccb;
   --tag-red-bg: rgba(255, 85, 85, 0.17);       --tag-red-fg: #ff9a9a;
+
+  /* syntax highlighting — vivid but calm on near-black (GitHub Dark lineage). Shared by editor code blocks,
+     the GitHub viewer and future views via styles/syntax.css. Contrast vs --surface-1/2 ≥ 6:1 (comment) … 12:1. */
+  --syn-fg: #e6edf3;        /* plain code */
+  --syn-punct: #b6c0cb;     /* operators, punctuation */
+  --syn-comment: #8b949e;   /* comments (italic) */
+  --syn-keyword: #ff7b72;   /* if, return, local, import, const */
+  --syn-string: #a5d6ff;    /* "strings", `templates` */
+  --syn-regexp: #7ee787;    /* regexps, escapes */
+  --syn-number: #79c0ff;    /* numbers */
+  --syn-constant: #79c0ff;  /* true/false/nil, CONSTANTS, self/this */
+  --syn-function: #d2a8ff;  /* function names and calls, decorators */
+  --syn-type: #ffa657;      /* types, classes, interfaces */
+  --syn-builtin: #56d4dd;   /* print, console, game, Vector3, std builtins */
+  --syn-variable: #ffa657;  /* $vars, template variables */
+  --syn-property: #79c0ff;  /* obj.prop, CSS properties */
+  --syn-attr: #79c0ff;      /* JSON/YAML keys, object keys */
+  --syn-tag: #7ee787;       /* <tag> names, CSS element selectors */
+  --syn-meta: #d2a8ff;      /* preprocessor, attributes, @@ hunk headers */
+  --syn-section: #79c0ff;   /* markdown headings */
+  --syn-bullet: #ffa657;    /* list bullets */
+  --syn-link: #a5d6ff;
+  --syn-inserted: #7ee787;
+  --syn-inserted-bg: rgba(46, 160, 67, 0.15);
+  --syn-deleted: #ffa198;
+  --syn-deleted-bg: rgba(248, 81, 73, 0.15);
 
   /* type */
   --font-sans: 'Geist Variable', 'Inter Variable', system-ui, sans-serif;

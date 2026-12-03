@@ -177,7 +177,7 @@ impl Default for PdfPage {
 #[tauri::command]
 pub async fn win_print_pdf<R: Runtime>(
     app: AppHandle<R>,
-    window: tauri::WebviewWindow<R>,
+    window: tauri::Webview<R>,
     name: String,
     page: Option<PdfPage>,
 ) -> AppResult<Option<String>> {
@@ -190,7 +190,7 @@ pub async fn win_print_pdf<R: Runtime>(
 }
 
 #[cfg(windows)]
-async fn print_to_pdf<R: Runtime>(w: &tauri::WebviewWindow<R>, path: &Path, page: PdfPage) -> AppResult<()> {
+async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
     use std::sync::Arc;
     type Tx = tokio::sync::oneshot::Sender<Result<bool, String>>;
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<bool, String>>();
@@ -250,7 +250,7 @@ async fn print_to_pdf<R: Runtime>(w: &tauri::WebviewWindow<R>, path: &Path, page
 }
 
 #[cfg(not(windows))]
-async fn print_to_pdf<R: Runtime>(_w: &tauri::WebviewWindow<R>, _path: &Path, _page: PdfPage) -> AppResult<()> {
+async fn print_to_pdf<R: Runtime>(_w: &tauri::Webview<R>, _path: &Path, _page: PdfPage) -> AppResult<()> {
     Err("Direct PDF export is only available on Windows".into())
 }
 

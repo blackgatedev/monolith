@@ -4,6 +4,7 @@ pub mod aitools;
 pub mod assets;
 pub mod backup;
 pub mod db;
+pub mod discord;
 pub mod files;
 pub mod github;
 pub mod hook;
@@ -94,6 +95,7 @@ pub fn run() {
             app.manage(Arc::new(window::PickedFiles::default()));
             app.manage(Arc::new(notify::NotifyState::default()));
             app.manage(Arc::new(onedrive::OneDrive::default()));
+            app.manage(Arc::new(discord::DiscordState::default()));
             // Tray, autostart refresh, `--hidden` background mode.
             if let Err(e) = shell::setup(app.handle()) {
                 tracing::error!("tray setup failed: {e}");
@@ -146,7 +148,11 @@ pub fn run() {
             match event {
                 // Close-to-tray: hide instead of exiting (tray Quit is the real exit).
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if shell::on_close_requested(window) {
+                    if window.label() == discord::POPOUT {
+                        // Closing the pop-out puts Discord back into the main window (session kept).
+                        api.prevent_close();
+                        discord::on_popout_close(window.app_handle());
+                    } else if shell::on_close_requested(window) {
                         api.prevent_close();
                     }
                 }
@@ -232,6 +238,19 @@ pub fn run() {
             github::github_gh_available,
             github::github_device_start,
             github::github_device_poll,
+            discord::discord_status,
+            discord::discord_open,
+            discord::discord_bounds,
+            discord::discord_hide,
+            discord::discord_action,
+            discord::discord_nav,
+            discord::discord_control,
+            discord::discord_resync,
+            discord::discord_config,
+            discord::discord_logout,
+            discord::discord_notification_clicked,
+            discord::discord_popout,
+            discord::discord_popin,
             onedrive::onedrive_roots,
             onedrive::onedrive_list,
             onedrive::onedrive_stat,
@@ -250,6 +269,12 @@ pub fn run() {
             shell::app_quit,
         ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                // Defense in depth: the remote Discord page never reaches app commands (Tauri's ACL
+                // already rejects remote origins; this also covers a future capability mistake).
+                if invoke.message.webview_ref().label() == discord::LABEL {
+                    invoke.resolver.reject("not allowed");
+                    return true;
+                }
                 trace::ipc(invoke.message.command());
                 handler(invoke)
             }

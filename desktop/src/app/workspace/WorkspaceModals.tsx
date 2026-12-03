@@ -111,7 +111,7 @@ export function JoinWorkspaceModal() {
       if (r.status === 'joined') await done(r.workspaceId); else setPending(true);
     } catch (e2) {
       const c = (e2 as { code?: string }).code;
-      setErr(c === 'not_found' || c === 'http_404' ? 'That code doesn’t match any workspace.' : c === 'network' ? 'Can’t reach the server.' : 'Couldn’t join. Check the code and try again.');
+      setErr(c === 'feature_disabled:inviteCode' ? 'This workspace isn’t accepting invite codes right now. Ask an admin to invite you.' : c === 'not_found' || c === 'http_404' ? 'That code doesn’t match any workspace.' : c === 'network' ? 'Can’t reach the server.' : 'Couldn’t join. Check the code and try again.');
     } finally { setBusy(false); }
   };
   return (

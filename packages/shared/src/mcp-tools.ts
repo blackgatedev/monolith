@@ -10,7 +10,7 @@ import type {
   PropertyDef, PropertyType, PropertyValue, QuickAction, Role, SelectOption, SettingsRecord, SortRule, SpaceRecord, ViewDef,
   ViewType, WidgetType,
 } from './types';
-import { BANNER_PRESET_NAMES } from './types';
+import { BANNER_PRESET_NAMES, sanitizeWorkspaceFeatures, WORKSPACE_FEATURE_IDS, workspaceFeatureOn } from './types';
 import type { McpOpName, McpToolDef, RecordSource } from './protocol';
 import { defaultSettings, keyBetween, newId, newPage, newSpace } from './util';
 import { markdownToPm, pmToMarkdown, pmToPlainText, walkPm, type PMDoc, type PMNode } from './markdown';
@@ -1924,7 +1924,7 @@ const DEFS_WAVE2: McpToolDef[] = [
   D('list_workspaces', 'Workspaces (organizations like "Blackgate") you belong to, your role in each, and which one is active.'),
   D('get_workspace', 'Workspace details: settings, member count, spaces you can see.', { workspace: wsArg }, ['workspace']),
   D('create_workspace', 'Create a workspace (organization). You become owner.', { name: S('Name'), description: S('Description'), icon: iconArg, require_approval: B('Joining needs admin approval', true), default_role: E(['member', 'guest'], 'Role for new joiners', 'member') }, ['name']),
-  D('update_workspace', 'Change workspace name, description, logo, banner or join rules (admin+).', { workspace: wsArg, name: S('Name'), description: S('Description'), icon: iconArg, banner: S('Preset, gradient, image URL or ""'), require_approval: B('Joining needs approval'), default_role: E(['member', 'guest'], 'Role for joiners'), open_space_role: E(['admin', 'editor', 'viewer'], 'Role members get in open spaces') }, ['workspace']),
+  D('update_workspace', 'Change workspace name, description, logo, banner, join rules or feature toggles (admin+).', { workspace: wsArg, name: S('Name'), description: S('Description'), icon: iconArg, banner: S('Preset, gradient, image URL or ""'), require_approval: B('Joining needs approval'), default_role: E(['member', 'guest'], 'Role for joiners'), open_space_role: E(['admin', 'editor', 'viewer'], 'Role members get in open spaces'), features: obj(Object.fromEntries(WORKSPACE_FEATURE_IDS.map((f) => [f, { type: 'boolean' }])), [], 'Feature toggles to change (see get_workspace)') }, ['workspace']),
   D('delete_workspace', 'Delete a workspace and all its spaces (owner). Requires confirm: true.', { workspace: wsArg, confirm: B('Must be true') }, ['workspace', 'confirm']),
   D('join_workspace', 'Join a workspace with an invite code.', { invite_code: S('Invite code'), message: S('Note to admins') }, ['invite_code']),
   D('leave_workspace', 'Leave a workspace.', { workspace: wsArg }, ['workspace']),
@@ -2398,7 +2398,7 @@ const TOOLS_WAVE2 = {
   async get_workspace(a, s) {
     const { ws, role } = await resolveWorkspace(s, reqStr(a.workspace, 'workspace'));
     const cap = s.workspaces!;
-    const out: Record<string, unknown> = { ...wsOut(ws, role), open_space_role: ws.openSpaceRole };
+    const out: Record<string, unknown> = { ...wsOut(ws, role), open_space_role: ws.openSpaceRole, features: Object.fromEntries(WORKSPACE_FEATURE_IDS.map((f) => [f, workspaceFeatureOn(ws, f)])) };
     try { out.members = (await cap.members(ws.id)).length; } catch { /* guests */ }
     try { const r = await cap.spaces(ws.id); out.spaces = r.spaces.map((x) => ({ id: x.id, name: x.name, visibility: x.visibility ?? 'private', member: r.memberOf.includes(x.id) })); } catch { /* ignore */ }
     return out;
@@ -2416,7 +2416,8 @@ const TOOLS_WAVE2 = {
     return { created: wsOut(await cap.create(rec), 'owner') };
   },
   async update_workspace(a, s) {
-    const { ws } = await resolveWorkspace(s, reqStr(a.workspace, 'workspace'));
+    const { ws, role } = await resolveWorkspace(s, reqStr(a.workspace, 'workspace'));
+    if (role !== 'owner' && role !== 'admin') throw new McpToolError('Only workspace owners and admins can change workspace settings.', 'forbidden');
     const patch: Record<string, unknown> = {};
     if (typeof a.name === 'string') patch.name = a.name;
     if (typeof a.description === 'string') patch.description = a.description;
@@ -2425,6 +2426,11 @@ const TOOLS_WAVE2 = {
     if (typeof a.require_approval === 'boolean') patch.requireApproval = a.require_approval;
     if (a.default_role === 'member' || a.default_role === 'guest') patch.defaultRole = a.default_role;
     if (typeof a.open_space_role === 'string' && ['admin', 'editor', 'viewer'].includes(a.open_space_role)) patch.openSpaceRole = a.open_space_role;
+    if (a.features !== undefined) {
+      const f = sanitizeWorkspaceFeatures(a.features);
+      if (!f) throw new McpToolError(`features: an object of booleans keyed by ${WORKSPACE_FEATURE_IDS.join(', ')}.`);
+      patch.features = { ...(ws.features ?? {}), ...f };
+    }
     if (!Object.keys(patch).length) throw new McpToolError('Nothing to update.');
     await s.write([{ type: 'workspace', id: ws.id, spaceId: ws.spaceId, patch }]);
     return { updated: { id: ws.id, changed: Object.keys(patch) } };

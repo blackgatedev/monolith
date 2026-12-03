@@ -12,6 +12,19 @@ import { atLeast, canReadScope, roleOf, userScopeOf } from './access.ts';
 import { db, get, memberCache, q, tx } from './db.ts';
 import type { Conn } from './hub.ts';
 import { getRecord, serverWriteAs, setContentInterceptor } from './records.ts';
+import { featureOn, workspaceOfScope } from './features.ts';
+
+/** Live cursors / "who's here" (awareness) are off in workspaces that disable "liveCursors". Cached briefly: awareness is chatty. */
+const cursorsCache = new Map<string, { at: number; off: boolean }>();
+function cursorsOff(pageId: string): boolean {
+  const hit = cursorsCache.get(pageId);
+  if (hit && Date.now() - hit.at < 3_000) return hit.off;
+  const sp = get<{ space_id: string }>(`SELECT space_id FROM records WHERE id = ?`, pageId)?.space_id;
+  const off = !!sp && !featureOn(workspaceOfScope(sp), 'liveCursors');
+  if (cursorsCache.size > 5000) cursorsCache.clear();
+  cursorsCache.set(pageId, { at: Date.now(), off });
+  return off;
+}
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS ydoc_updates (
@@ -245,7 +258,7 @@ export function subscribe(c: Conn, pageId: string, svB64: string) {
   try { update = Y.encodeStateAsUpdate(e.doc, isEmptySv(sv) ? undefined : sv!); } catch { update = Y.encodeStateAsUpdate(e.doc); }
   send(c, { t: 'ysync', pageId, update: toB64(update), sv: toB64(Y.encodeStateVector(e.doc)), role, ...(pending ? { pending } : {}) });
   const others = [...e.aw.getStates().keys()];
-  if (others.length) send(c, { t: 'yaware', pageId, update: toB64(awarenessProtocol.encodeAwarenessUpdate(e.aw, others)) });
+  if (others.length && !cursorsOff(pageId)) send(c, { t: 'yaware', pageId, update: toB64(awarenessProtocol.encodeAwarenessUpdate(e.aw, others)) });
 }
 
 export function unsubscribe(c: Conn, pageId: string) {
@@ -283,6 +296,7 @@ export function update(c: Conn, pageId: string, b64: string, ref: number) {
 export function awareness(c: Conn, pageId: string, b64: string) {
   const e = live.get(pageId);
   if (!e || !e.subs.has(c)) return;
+  if (cursorsOff(pageId)) return;
   try { awarenessProtocol.applyAwarenessUpdate(e.aw, fromB64(b64), c); } catch { /* malformed */ }
 }
 

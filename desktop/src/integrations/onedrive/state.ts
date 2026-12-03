@@ -2,6 +2,8 @@
 import { create } from 'zustand';
 import type { ID } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
+import { FEATURE_DISABLED_HINT, featureAllowed } from '@/lib/features';
+import { getState, selectActiveWorkspaceId } from '@/store';
 import type { SyncState } from './logic';
 
 export const KV_PREFS = 'onedrive.prefs';
@@ -32,6 +34,11 @@ export const useOneDrive = create<OdState>(() => ({
 }));
 
 export function openOneDriveBrowser(target: OdState['target'] = null) {
+  // Workspace admins can switch OneDrive off for the active workspace.
+  if (!featureAllowed('onedrive', selectActiveWorkspaceId(getState()))) {
+    void import('@/ui/Toast').then((m) => m.toast(`OneDrive is turned off in this workspace. ${FEATURE_DISABLED_HINT}.`));
+    return;
+  }
   useOneDrive.setState({ browserOpen: true, target });
 }
 export function closeOneDriveBrowser() {

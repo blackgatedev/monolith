@@ -85,7 +85,7 @@ export const KIND_GROUP: Record<NotificationKind, 'ai' | 'tasks' | 'mentions' | 
   'space.joinRequest': 'requests', 'space.approved': 'requests', 'workspace.joinRequest': 'requests', 'workspace.invite': 'requests', 'workspace.approved': 'requests',
 };
 
-function inQuietHours(q: NotificationPrefs['quietHours'], d = new Date()): boolean {
+export function inQuietHours(q: NotificationPrefs['quietHours'], d = new Date()): boolean {
   if (!q.enabled) return false;
   const toMin = (s: string) => { const [h, m] = s.split(':').map(Number); return (h ?? 0) * 60 + (m ?? 0); };
   const now = d.getHours() * 60 + d.getMinutes();
@@ -154,7 +154,10 @@ export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'ta
 
 /** Wire desktop popup clicks to navigation. Call once from the shell. */
 export function listenNotifyClicks() {
-  return bridge.notify.onClick((e) => { void openNotificationTarget({ id: e.id, target: e.target, kind: 'mention' }); });
+  return bridge.notify.onClick((e) => {
+    if (e.id.startsWith('discord-')) { void import('@/integrations/discord/controller').then((m) => m.openNotification(e.id)); return; }
+    void openNotificationTarget({ id: e.id, target: e.target, kind: 'mention' });
+  });
 }
 
 export async function sendTestNotification() {
