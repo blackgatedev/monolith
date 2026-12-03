@@ -2413,10 +2413,11 @@ dependencies = [
 
 [[package]]
 name = "monolith"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "axum",
  "chrono",
+ "flate2",
  "hex",
  "keyring",
  "mime_guess",

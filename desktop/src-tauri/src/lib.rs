@@ -148,11 +148,7 @@ pub fn run() {
             match event {
                 // Close-to-tray: hide instead of exiting (tray Quit is the real exit).
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if window.label() == discord::POPOUT {
-                        // Closing the pop-out puts Discord back into the main window (session kept).
-                        api.prevent_close();
-                        discord::on_popout_close(window.app_handle());
-                    } else if shell::on_close_requested(window) {
+                    if shell::on_close_requested(window) {
                         api.prevent_close();
                     }
                 }
@@ -239,18 +235,17 @@ pub fn run() {
             github::github_device_start,
             github::github_device_poll,
             discord::discord_status,
-            discord::discord_open,
-            discord::discord_bounds,
+            discord::discord_start,
+            discord::discord_stop,
+            discord::discord_show,
             discord::discord_hide,
-            discord::discord_action,
-            discord::discord_nav,
-            discord::discord_control,
-            discord::discord_resync,
-            discord::discord_config,
+            discord::discord_snapshot,
+            discord::discord_messages,
+            discord::discord_act,
+            discord::discord_attach,
             discord::discord_logout,
             discord::discord_notification_clicked,
-            discord::discord_popout,
-            discord::discord_popin,
+            discord::discord_devtools,
             onedrive::onedrive_roots,
             onedrive::onedrive_list,
             onedrive::onedrive_stat,
@@ -269,7 +264,7 @@ pub fn run() {
             shell::app_quit,
         ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
-                // Defense in depth: the remote Discord page never reaches app commands (Tauri's ACL
+                // Defense in depth: the remote Discord app never reaches app commands (Tauri's ACL
                 // already rejects remote origins; this also covers a future capability mistake).
                 if invoke.message.webview_ref().label() == discord::LABEL {
                     invoke.resolver.reject("not allowed");

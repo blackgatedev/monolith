@@ -1,6 +1,6 @@
 [package]
 name = "monolith"
-version = "0.2.10"
+version = "0.2.11"
 description = "Monolith: local-first notes and workspace"
 authors = ["Monolith"]
 edition = "2021"
@@ -50,6 +50,8 @@ toml_edit = "0.23"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 url = "2"
+# Discord gateway frames observed over CDP: zlib-stream (flate2) / zstd-stream (zstd, above).
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Same version tauri/wry use: lets us flip ICoreWebView2Controller::IsVisible for hidden mode.

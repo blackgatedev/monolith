@@ -12,19 +12,23 @@ import './discord.css';
 
 export function DiscordPanel() {
   const prefs = useDiscord((s) => s.prefs);
-  const loggedIn = useDiscord((s) => !!s.snap?.loggedIn);
+  const signedIn = useDiscord((s) => s.signedIn);
   const allowed = useFeature('discord');
   const [busy, setBusy] = useState(false);
+  const [me, setMe] = useState<string | null>(null);
   useEffect(() => { void loadDiscordPrefs(); }, []);
+  useEffect(() => {
+    if (!useDiscord.getState().clientLoaded) return;
+    void import('./client/store').then((m) => { const u = m.useDc.getState().me; setMe(u ? (u.global_name || u.username) : null); });
+  }, [signedIn]);
 
   const logout = async () => {
-    if (!(await confirm({ title: 'Log out of Discord?', body: 'Clears Discord’s cookies and site data in Monolith. Your notes aren’t affected.', confirm: 'Log out', danger: true }))) return;
+    if (!(await confirm({ title: 'Log out of Discord?', body: 'Signs out of Discord in Monolith and clears its cookies and site data. Your notes aren’t affected.', confirm: 'Log out', danger: true }))) return;
     setBusy(true);
     try {
-      if (isTauri) {
-        const { discordLogout } = await import('./controller');
-        await discordLogout();
-      }
+      const { discordLogout } = await import('./controller');
+      await discordLogout();
+      setMe(null);
     } finally { setBusy(false); }
   };
 
@@ -34,29 +38,23 @@ export function DiscordPanel() {
         <div className="dsp-logo"><DiscordIcon size={18} /></div>
         <div className="dsp-text">
           <h2>Discord</h2>
-          <p>Your own Discord account inside Monolith: the official Discord web app with its own sign-in. Monolith never sees your password or token.</p>
+          <p>Monolith shows your Discord in its own interface by reading what the official Discord app loads. You sign in to Discord itself; Monolith never sees your password.</p>
         </div>
         {allowed && prefs.enabled && <button className="dsc-btn sm" onClick={() => { setUi({ settingsOpen: false }); openDiscord(); }}>Open</button>}
       </header>
       {!allowed && <p className="form-note">Turned off for the active workspace by an owner or admin.</p>}
-      <Row title="Show Discord in the sidebar" sub="The panel loads the first time you open it, so startup stays fast.">
+      <Row title="Show Discord in the sidebar" sub="Nothing loads until you open it (or at startup if background notifications are on and you’re signed in).">
         <Switch checked={prefs.enabled} onChange={(v) => void setDiscordPref('enabled', v)} label="Show Discord in the sidebar" />
       </Row>
-      <Row title="Monolith layout" sub="Servers, DMs and channels move into Monolith’s sidebar and the panel shows just the conversation. Off: classic Discord layout.">
-        <Switch checked={prefs.layout === 'monolith'} onChange={(v) => void setDiscordPref('layout', v ? 'monolith' : 'classic')} label="Monolith layout" />
+      <Row title="Stay connected in the background" sub="Keeps Discord running after you leave the Discord view and after restarts, so mentions, DMs and calls keep working.">
+        <Switch checked={prefs.background} onChange={(v) => void setDiscordPref('background', v)} label="Stay connected in the background" />
       </Row>
-      <Row title="Monolith theme for Discord" sub="Near-black surfaces, hairlines, Geist and quieter chrome. Off: stock Discord. Applies instantly.">
-        <Switch checked={prefs.theme} onChange={(v) => void setDiscordPref('theme', v)} label="Monolith theme for Discord" />
-      </Row>
-      <Row title="Keep Discord running in the background" sub="Calls, voice and notifications continue when you leave the Discord view. Off: Discord unloads when you leave.">
-        <Switch checked={prefs.keepAlive} onChange={(v) => void setDiscordPref('keepAlive', v)} label="Keep Discord running in the background" />
-      </Row>
-      <Row title="Show Discord notifications as Monolith popups" sub="Respects Focus Assist and your notification settings. Off: Windows’ default notifications.">
+      <Row title="Show Discord notifications as Monolith popups" sub="Discord decides what notifies you (your Discord notification settings); Monolith shows it and respects Focus Assist.">
         <Switch checked={prefs.notify} onChange={(v) => void setDiscordPref('notify', v)} label="Route Discord notifications through Monolith" />
       </Row>
       {isTauri && (
         <div className="dsp-foot">
-          <span className="form-note">{loggedIn ? 'Signed in to Discord in this app.' : 'Log out clears Discord’s site data in this app.'}</span>
+          <span className="form-note">{signedIn ? (me ? `Signed in as ${me}.` : 'Signed in to Discord in this app.') : 'Not signed in.'}</span>
           <button className="dsc-btn sm ghost danger" disabled={busy} onClick={() => void logout()}><LogOut size={13} />Log out of Discord</button>
         </div>
       )}
@@ -72,4 +70,3 @@ function Row({ title, sub, children }: { title: string; sub: string; children: R
     </div>
   );
 }
-

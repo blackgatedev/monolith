@@ -67,25 +67,9 @@ const Breadcrumb = memo(function Breadcrumb() {
   return <nav className="crumbs"><span className="crumb current">{label}</span></nav>;
 });
 
-/** Discord › Server › #channel (from the page snapshot). */
+/** Discord › Server › #channel (from the Discord client's state). */
 function DiscordCrumb() {
-  const snap = useDiscord((d) => d.snap);
-  const dms = useDiscord((d) => d.dms);
-  const cats = useDiscord((d) => (d.snap?.guildId ? d.channels[d.snap.guildId] : undefined));
-  const parts: string[] = ['Discord'];
-  if (snap?.loggedIn && snap.guildId) {
-    if (snap.guildId === '@me') {
-      parts.push('Direct messages');
-      const dm = snap.channelId ? dms.find((d) => d.id === snap.channelId) : null;
-      if (dm) parts.push(dm.name);
-    } else {
-      const g = snap.guilds.find((x) => x.id === snap.guildId);
-      if (g) parts.push(g.name);
-      const list = snap.categories.length ? snap.categories : cats ?? [];
-      const ch = snap.channelId ? list.flatMap((c) => c.channels).find((c) => c.id === snap.channelId) : null;
-      if (ch) parts.push(ch.kind === 'voice' || ch.kind === 'stage' ? ch.name : `#${ch.name}`);
-    }
-  }
+  const parts = useDiscord((d) => d.crumb);
   return (
     <nav className="crumbs">
       {parts.map((p, i) => (

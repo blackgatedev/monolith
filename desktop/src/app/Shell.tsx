@@ -124,7 +124,7 @@ function Routed() {
 
 /** Discord's app-level pieces (task dialog) load only once the panel has been opened this session. */
 function DiscordHostSlot() {
-  const active = useDiscord((s) => s.status.created || !!s.task);
+  const active = useDiscord((s) => s.clientLoaded || !!s.task);
   return active ? <Suspense fallback={null}><DiscordHost /></Suspense> : null;
 }
 

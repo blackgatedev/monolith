@@ -14,7 +14,7 @@ function showError(where: string, e: unknown) {
 
 // Preview harnesses exist only in dev builds; `?notify` (the desktop popup window) is permanent.
 const devHarness = import.meta.env.DEV
-  ? (q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : q.has('github') ? 'github' : null)
+  ? (q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : q.has('github') ? 'github' : q.has('discord') ? 'discord' : null)
   : null;
 const harness = q.has('notify') ? 'notify' : devHarness;
 
@@ -45,3 +45,6 @@ if (harness === 'notify') import('./notify').then((m) => m.mountNotify()).catch(
 
 // ── templates agent: TEMP harness (?templates | &cat=career | &closed). Remove before ship. ──
 if (import.meta.env.DEV && harness === 'templates') import('./templates/Harness').then((m) => m.mountTemplatesHarness()).catch((e) => showError('templates harness', e));
+
+// ── discord agent: TEMP harness (?discord | &ch=<channelId> | &pane=home | &panel=members). Remove before ship. ──
+if (import.meta.env.DEV && harness === 'discord') import('./integrations/discord/Harness').then((m) => m.mountDiscordHarness()).catch((e) => showError('discord harness', e));

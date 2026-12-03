@@ -1,55 +1,34 @@
-// Discord panel state. Eager-safe and tiny: the sidebar item, breadcrumb and search read from here.
-// The heavy parts (webview controller, views) live in './controller' and the lazy views.
+// Discord: eager-safe, tiny state read by the sidebar item, breadcrumb, Ctrl+Space search and the shell.
+// The client (store, views, controller) is a lazy chunk: './controller', './client/*'.
 import { create } from 'zustand';
 import { bridge, isTauri } from '@/lib/bridge';
-import { getState, navigate, type Route } from '@/store';
+import { getState, navigate, selectActiveWorkspaceId, type Route } from '@/store';
 
-export interface DiscordStatus { created: boolean; popped: boolean; loading: boolean; url: string; title: string; unread: boolean; mentions: number }
-export interface DGuild { id: string; name: string; icon: string | null; unread: boolean; mentions: number; dm: boolean }
-export interface DDm { id: string; name: string; icon: string | null; unread: boolean; mentions: number }
-export interface DVoiceUser { name: string; avatar: string | null }
-export type DChannelKind = 'text' | 'voice' | 'stage' | 'forum' | 'announce' | 'thread';
-export interface DChannel { id: string; name: string; kind: DChannelKind; unread: boolean; mentions: number; muted: boolean; voice: DVoiceUser[] }
-export interface DCategory { id: string; name: string; collapsed: boolean; channels: DChannel[] }
-export interface DHeaderButton { index: number; label: string; pressed: boolean }
-export interface DSnapshot {
-  v: 1; loggedIn: boolean; hooks: boolean; compact: boolean; path: string;
-  guildId: string | null; channelId: string | null;
-  guilds: DGuild[]; dms: DDm[]; guild: { id: string; name: string } | null; categories: DCategory[];
-  header: { name: string; topic: string; buttons: DHeaderButton[]; search: boolean };
-  me: { name: string; avatar: string | null; muted: boolean; deafened: boolean } | null;
-  voice: { connected: boolean; label: string; canDisconnect: boolean } | null;
-}
-export interface DiscordPrefs { enabled: boolean; keepAlive: boolean; notify: boolean; theme: boolean; layout: 'monolith' | 'classic' }
+export interface DiscordPrefs { enabled: boolean; notify: boolean; background: boolean }
 export interface DiscordTask { text: string; author: string; url: string }
-/** Discord sidebar drill-down: servers list, DM list, or one server's channels. */
-export type DiscordPane = { kind: 'home' } | { kind: 'dms' } | { kind: 'guild'; id: string };
+/** One searchable server / channel / DM (built by the client from its in-memory state). */
+export interface DiscordIndexItem { kind: 'guild' | 'channel' | 'voice' | 'dm'; id: string; guildId: string; title: string; crumbs: string[] }
 
-export const DEFAULT_PREFS: DiscordPrefs = { enabled: true, keepAlive: true, notify: true, theme: true, layout: 'monolith' };
-const KV: Record<keyof DiscordPrefs, string> = {
-  enabled: 'discord.enabled', keepAlive: 'discord.keepAlive', notify: 'discord.notify', theme: 'discord.theme', layout: 'discord.layout',
-};
+export const DEFAULT_PREFS: DiscordPrefs = { enabled: true, notify: true, background: true };
+const KV: Record<keyof DiscordPrefs, string> = { enabled: 'discord.enabled', notify: 'discord.notify', background: 'discord.background' };
+/** Set once the official app reached READY in this profile; cleared on log out / when it shows its login page. */
+export const KV_SIGNED_IN = 'discord.signedIn';
 
 interface DiscordState {
-  status: DiscordStatus;
-  snap: DSnapshot | null;
-  /** Last DM list seen (Discord only renders DMs while its Home is open). */
-  dms: DDm[];
-  /** Last channel list per server (only the open server's channels are rendered by Discord). */
-  channels: Record<string, DCategory[]>;
-  pane: DiscordPane;
   prefs: DiscordPrefs;
   prefsLoaded: boolean;
-  /** A Monolith overlay (palette, modal, menu) is covering the panel area. */
-  covered: boolean;
+  signedIn: boolean;
+  /** The client chunk has been loaded this session. */
+  clientLoaded: boolean;
+  badge: { mentions: number; unread: boolean };
+  crumb: string[];
+  index: DiscordIndexItem[];
   task: DiscordTask | null;
-  hintDismissed: boolean;
 }
 
 export const useDiscord = create<DiscordState>(() => ({
-  status: { created: false, popped: false, loading: false, url: '', title: '', unread: false, mentions: 0 },
-  snap: null, dms: [], channels: {}, pane: { kind: 'home' },
-  prefs: DEFAULT_PREFS, prefsLoaded: false, covered: false, task: null, hintDismissed: false,
+  prefs: DEFAULT_PREFS, prefsLoaded: false, signedIn: false, clientLoaded: false,
+  badge: { mentions: 0, unread: false }, crumb: ['Discord'], index: [], task: null,
 }));
 
 export async function dinvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -58,15 +37,19 @@ export async function dinvoke<T>(cmd: string, args?: Record<string, unknown>): P
 }
 
 let prefsP: Promise<void> | null = null;
+/** One kv read per pref (deferred off the startup path by the sidebar). Starts the hidden Discord app in the
+ *  background only when it was signed in before and "background notifications" is on. */
 export function loadDiscordPrefs(): Promise<void> {
   prefsP ??= (async () => {
     const entries = await Promise.all((Object.keys(KV) as (keyof DiscordPrefs)[]).map(async (k) => [k, await bridge.kv.get(KV[k]).catch(() => null)] as const));
     const prefs = { ...DEFAULT_PREFS };
-    for (const [k, v] of entries) {
-      if (k === 'layout') prefs.layout = v === 'classic' ? 'classic' : 'monolith';
-      else if (typeof v === 'boolean') (prefs as Record<string, unknown>)[k] = v;
+    for (const [k, v] of entries) if (typeof v === 'boolean') prefs[k] = v;
+    const signedIn = (await bridge.kv.get(KV_SIGNED_IN).catch(() => null)) === true;
+    useDiscord.setState({ prefs, prefsLoaded: true, signedIn });
+    if (isTauri && prefs.enabled && prefs.background && signedIn) {
+      const { featureAllowed } = await import('@/lib/features');
+      if (featureAllowed('discord', selectActiveWorkspaceId(getState()))) void import('./controller').then((c) => c.startDiscord());
     }
-    useDiscord.setState({ prefs, prefsLoaded: true });
   })();
   return prefsP;
 }
@@ -74,11 +57,13 @@ export function loadDiscordPrefs(): Promise<void> {
 export async function setDiscordPref<K extends keyof DiscordPrefs>(k: K, v: DiscordPrefs[K]) {
   useDiscord.setState((s) => ({ prefs: { ...s.prefs, [k]: v } }));
   await bridge.kv.set(KV[k], v);
-  if (isTauri && (k === 'theme' || k === 'layout')) await dinvoke('discord_config').catch(() => {});
   if (k === 'enabled' && !v && getState().route.name === 'discord') leaveDiscord();
+  if (isTauri && (k === 'enabled' || k === 'background') && !v && getState().route.name !== 'discord' && useDiscord.getState().clientLoaded) {
+    void import('./controller').then((c) => c.stopDiscord());
+  }
 }
 
-/** "Back to Monolith": the last non-Discord route (Discord keeps running per the setting). */
+/** "← Monolith": the last non-Discord route. */
 export function leaveDiscord() {
   const back = getState().back;
   let prev: Route = { name: 'home' };
@@ -91,8 +76,6 @@ export function leaveDiscord() {
 
 export function openDiscord() { navigate({ name: 'discord' }); }
 
-/** Mention count for badges (title-based, with the snapshot as a fallback). */
 export function selectBadge(s: DiscordState): { mentions: number; unread: boolean } {
-  const m = s.status.mentions || (s.snap?.guilds.reduce((n, g) => n + g.mentions, 0) ?? 0);
-  return { mentions: m, unread: s.status.unread || m > 0 };
+  return s.badge;
 }

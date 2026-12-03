@@ -1,69 +1,77 @@
-//! Discord panel: the official Discord web app (https://discord.com/app) in a native child webview of
-//! the main window, laid over the Discord route's content area.
+//! Discord in Monolith's own interface, by observing and driving the official web app.
 //!
-//! * The user signs in to Discord normally (QR code or password). Monolith never sees, extracts or uses
-//!   tokens and never calls Discord's API: `inject.js` only themes the page, reads what Discord already
-//!   renders (server list, channels, unread badges) and clicks Discord's own elements on request.
-//! * Isolation: the webview has its own WebView2 profile (persistent cookies/localStorage, separate from
-//!   Monolith's), loads a remote origin (Tauri's ACL rejects every command from remote origins, and the
-//!   invoke handler in lib.rs additionally rejects this label), and the asset protocol refuses it.
-//! * Page → Rust: `chrome.webview.postMessage(object)` → WebMessageReceived, strictly validated
-//!   (schema with unknown fields rejected, length limits, discord.com origin, permalinks only), then
-//!   forwarded to the main webview as `discord://snapshot` / `discord://task` events.
-//! * Rust → page: `eval` of a fixed `__monolithCmd(<json>)` call built from validated input.
-//! * Created lazily on the first visit (startup cost stays zero); hidden (or unloaded, per setting)
-//!   when the route changes; can pop out into its own window.
+//! * The official Discord web app (`https://discord.com/app`, the user's normal login) runs unmodified in
+//!   a child webview with its own WebView2 profile. It is visible only for login, challenges (captcha,
+//!   verification) and "show in Discord"; otherwise it stays alive offscreen at a real size.
+//! * **Observe** (host-level CDP via `CallDevToolsProtocolMethod` / `GetDevToolsProtocolEventReceiver`,
+//!   invisible to the page): `Network.webSocketFrameReceived` on the gateway socket (server → client only,
+//!   inflated with one persistent zlib/zstd context per socket, see `codec.rs`) and the bodies of the REST
+//!   responses the app fetched (`routes.rs`). Request data (which carries the Authorization header) is never
+//!   subscribed to, read, stored or forwarded. Events are trimmed (`trim.rs`), reduced into `store.rs` and
+//!   forwarded to the main webview as `discord://event`.
+//! * **Act** by driving the real app's UI (`actions.rs`): routing, genuine CDP key/mouse input, the app's own
+//!   file input. Monolith never calls Discord's API and never handles the token.
+//! * The remote page gets no Tauri IPC (ACL + the label guard in lib.rs). Nothing here logs message content.
+
+pub mod actions;
+pub mod codec;
+pub mod routes;
+pub mod store;
+pub mod trim;
 
 use crate::store::Store;
 use crate::util::{now_ms, AppResult, S};
+use actions::{Action, Expect, Keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
+use std::time::Duration;
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, Webview, WebviewUrl};
+use tokio::sync::{mpsc, oneshot};
 
 pub const LABEL: &str = "discord";
-pub const POPOUT: &str = "discord-popout";
 const HOME: &str = "https://discord.com/app";
-const LOGIN: &str = "https://discord.com/login";
 /// WebView2 profile name (hex of these bytes) inside Monolith's user data folder.
 const PROFILE: [u8; 16] = *b"monolith-discord";
-const THEME_CSS: &str = include_str!("theme.css");
-const INJECT_JS: &str = include_str!("inject.js");
-/// Geist (OFL-1.1), latin subset. Loaded with the FontFace API from bytes, so Discord's CSP font-src
-/// doesn't apply.
-const FONT: &[u8] = include_bytes!("geist-latin-wght-normal.woff2");
 
-pub const KV_KEEP_ALIVE: &str = "discord.keepAlive";
 pub const KV_NOTIFY: &str = "discord.notify";
-pub const KV_THEME: &str = "discord.theme";
-pub const KV_LAYOUT: &str = "discord.layout";
 
-const MAX_MSG: usize = 512 * 1024;
-const MAX_TASK_TEXT: usize = 4000;
-
-#[derive(Default)]
-pub struct DiscordState {
-    popped: AtomicBool,
-    status: parking_lot::Mutex<Status>,
-    /// Id of the document-created script that carries the current theme/layout config.
-    cfg_script: Arc<parking_lot::Mutex<Option<String>>>,
-    last_task_ms: AtomicI64,
-    last_snap_ms: AtomicI64,
-    seq: std::sync::atomic::AtomicU64,
-}
+/// CDP events we subscribe to. Deliberately NOT `Network.requestWillBeSent*` / `webSocketFrameSent`
+/// (they carry the Authorization header / IDENTIFY token).
+pub const CDP_EVENTS: &[&str] = &[
+    "Network.webSocketCreated", "Network.webSocketFrameReceived", "Network.webSocketClosed", "Network.responseReceived", "Network.loadingFinished",
+    "Page.frameNavigated", "Page.navigatedWithinDocument",
+];
 
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub created: bool,
-    pub popped: bool,
-    pub loading: bool,
-    pub url: String,
-    pub title: String,
+    pub visible: bool,
+    /// READY observed: the native client can render.
+    pub logged_in: bool,
+    /// The app is on its login/register page.
+    pub needs_login: bool,
+    pub path: String,
     pub unread: bool,
     pub mentions: u32,
+    /// Our own voice state (channel id, self mute/deaf), for the call bar.
+    pub voice: Option<Value>,
+}
+
+#[derive(Default)]
+pub struct DiscordState {
+    status: parking_lot::Mutex<Status>,
+    store: parking_lot::Mutex<store::DcStore>,
+    obs: parking_lot::Mutex<Option<mpsc::UnboundedSender<(&'static str, String)>>>,
+    waiters: parking_lot::Mutex<Vec<(u64, Expect, oneshot::Sender<()>)>>,
+    wid: AtomicU64,
+    seq: AtomicU64,
+    act: tokio::sync::Mutex<()>,
+    size: parking_lot::Mutex<Option<(u32, u32)>>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -89,17 +97,8 @@ fn webview<R: Runtime>(app: &AppHandle<R>) -> Option<Webview<R>> {
     app.get_webview(LABEL)
 }
 
-fn kv<R: Runtime>(app: &AppHandle<R>, key: &str) -> Option<Value> {
-    app.try_state::<Arc<Store>>()?.kv_get(key).ok().flatten()
-}
-
 pub fn kv_bool<R: Runtime>(app: &AppHandle<R>, key: &str, default: bool) -> bool {
-    kv(app, key).and_then(|v| v.as_bool()).unwrap_or(default)
-}
-
-fn page_cfg<R: Runtime>(app: &AppHandle<R>) -> Value {
-    let classic = kv(app, KV_LAYOUT).and_then(|v| v.as_str().map(|s| s == "classic")).unwrap_or(false);
-    json!({ "theme": kv_bool(app, KV_THEME, true), "layout": if classic { "classic" } else { "compact" } })
+    app.try_state::<Arc<Store>>().and_then(|s| s.kv_get(key).ok().flatten()).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
 fn emit_status<R: Runtime>(app: &AppHandle<R>) {
@@ -107,7 +106,6 @@ fn emit_status<R: Runtime>(app: &AppHandle<R>) {
     let s = {
         let mut s = st.status.lock();
         s.created = webview(app).is_some();
-        s.popped = st.popped.load(Ordering::SeqCst);
         s.clone()
     };
     let _ = app.emit_to("main", "discord://status", s);
@@ -115,40 +113,12 @@ fn emit_status<R: Runtime>(app: &AppHandle<R>) {
 
 // ── Pure helpers (unit-tested) ─────────────────────────────────────────────
 
-fn b64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-fn init_script(cfg: &Value) -> String {
-    format!(
-        "(function(){{'use strict';if(window.top!==window)return;if(window.__monolithCmd)return;\nconst CSS={css};\nconst FONT={font};\nconst CFG={cfg};\n{js}\n}})();",
-        css = serde_json::to_string(THEME_CSS).unwrap_or_default(),
-        font = serde_json::to_string(&b64(FONT)).unwrap_or_default(),
-        cfg = cfg,
-        js = INJECT_JS,
-    )
-}
-
-/// Hosts the panel may navigate to (login needs hCaptcha and Cloudflare challenges).
+/// Hosts the app may navigate to in its own webview (login needs hCaptcha and Cloudflare challenges).
 pub fn allowed_host(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     let is = |d: &str| h == d || h.ends_with(&format!(".{d}"));
     is("discord.com") || is("discordapp.com") || is("discordapp.net") || h == "discord.gg" || h == "discord.new"
         || is("discord.media") || is("hcaptcha.com") || h == "challenges.cloudflare.com"
-}
-
-/// The page that may talk to Monolith: the Discord app itself (stable, PTB, Canary).
-fn is_app_origin(u: &url::Url) -> bool {
-    u.scheme() == "https" && matches!(u.host_str(), Some("discord.com" | "ptb.discord.com" | "canary.discord.com"))
 }
 
 /// "(3) Discord | #general | Server" → mentions 3; "• Discord | …" → unread.
@@ -162,10 +132,6 @@ pub fn parse_title(t: &str) -> (bool, u32) {
         }
     }
     (t.starts_with('•') || t.starts_with('●'), 0)
-}
-
-fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn cut(s: &mut String, n: usize) {
@@ -189,256 +155,471 @@ fn clean_img(u: &mut Option<String>) {
     }
 }
 
-// ── Page → Rust messages ───────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Guild {
-    pub id: String,
-    pub name: String,
-    pub icon: Option<String>,
-    pub unread: bool,
-    pub mentions: u32,
-    pub dm: bool,
+/// What a navigation tells us: login page, or the channel route `/channels/<g>/<c>`.
+#[derive(Debug, PartialEq)]
+pub enum Route {
+    Login,
+    Channel { guild: String, channel: Option<String> },
+    Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Dm {
-    pub id: String,
-    pub name: String,
-    pub icon: Option<String>,
-    pub unread: bool,
-    pub mentions: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct GuildInfo {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct VoiceUser {
-    pub name: String,
-    pub avatar: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Channel {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub unread: bool,
-    pub mentions: u32,
-    pub muted: bool,
-    pub voice: Vec<VoiceUser>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Category {
-    pub id: String,
-    pub name: String,
-    pub collapsed: bool,
-    pub channels: Vec<Channel>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct HeaderButton {
-    pub index: u32,
-    pub label: String,
-    pub pressed: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Header {
-    pub name: String,
-    pub topic: String,
-    pub buttons: Vec<HeaderButton>,
-    pub search: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Me {
-    pub name: String,
-    pub avatar: Option<String>,
-    pub muted: bool,
-    pub deafened: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Voice {
-    pub connected: bool,
-    pub label: String,
-    pub can_disconnect: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Snapshot {
-    pub v: u32,
-    pub logged_in: bool,
-    pub hooks: bool,
-    pub compact: bool,
-    pub path: String,
-    pub guild_id: Option<String>,
-    pub channel_id: Option<String>,
-    pub guilds: Vec<Guild>,
-    pub dms: Vec<Dm>,
-    pub guild: Option<GuildInfo>,
-    pub categories: Vec<Category>,
-    pub header: Header,
-    pub me: Option<Me>,
-    pub voice: Option<Voice>,
-}
-
-const CHANNEL_KINDS: [&str; 6] = ["text", "voice", "stage", "forum", "announce", "thread"];
-
-/// Schema-check (unknown fields rejected by serde) and clamp a snapshot from the page.
-pub fn parse_snapshot(v: Value) -> Result<Snapshot, String> {
-    let mut s: Snapshot = serde_json::from_value(v).map_err(|e| e.to_string())?;
-    if s.v != 1 {
-        return Err("unsupported snapshot version".into());
+pub fn classify_url(u: &str) -> Route {
+    let Ok(p) = url::Url::parse(u) else { return Route::Other };
+    if p.scheme() != "https" || !p.host_str().is_some_and(|h| h == "discord.com" || h.ends_with(".discord.com")) {
+        return Route::Other;
     }
-    cut(&mut s.path, 200);
-    if !s.path.starts_with('/') {
-        s.path = "/".into();
-    }
-    s.guild_id = s.guild_id.filter(|g| g == "@me" || valid_id(g));
-    s.channel_id = s.channel_id.filter(|c| valid_id(c));
-    s.guilds.retain(|g| valid_id(&g.id));
-    s.guilds.truncate(200);
-    for g in &mut s.guilds {
-        cut(&mut g.name, 100);
-        clean_img(&mut g.icon);
-        g.mentions = g.mentions.min(9999);
-    }
-    s.dms.retain(|d| valid_id(&d.id));
-    s.dms.truncate(60);
-    for d in &mut s.dms {
-        cut(&mut d.name, 100);
-        clean_img(&mut d.icon);
-        d.mentions = d.mentions.min(9999);
-    }
-    s.guild = s.guild.filter(|g| valid_id(&g.id)).map(|mut g| {
-        cut(&mut g.name, 100);
-        g
-    });
-    s.categories.truncate(80);
-    let mut total = 0usize;
-    for c in &mut s.categories {
-        cut(&mut c.id, 80);
-        cut(&mut c.name, 100);
-        c.channels.retain(|ch| valid_id(&ch.id));
-        c.channels.truncate(200usize.min(500 - total.min(500)));
-        total += c.channels.len();
-        for ch in &mut c.channels {
-            cut(&mut ch.name, 100);
-            if !CHANNEL_KINDS.contains(&ch.kind.as_str()) {
-                ch.kind = "text".into();
-            }
-            ch.mentions = ch.mentions.min(9999);
-            ch.voice.truncate(25);
-            for u in &mut ch.voice {
-                cut(&mut u.name, 60);
-                clean_img(&mut u.avatar);
-            }
+    let seg: Vec<&str> = p.path().trim_matches('/').split('/').collect();
+    match seg.as_slice() {
+        ["login", ..] | ["register", ..] | ["reset", ..] => Route::Login,
+        ["channels", g, rest @ ..] if *g == "@me" || actions::snowflake(g) => {
+            Route::Channel { guild: g.to_string(), channel: rest.first().filter(|c| actions::snowflake(c)).map(|c| c.to_string()) }
         }
+        _ => Route::Other,
     }
-    cut(&mut s.header.name, 100);
-    cut(&mut s.header.topic, 300);
-    s.header.buttons.truncate(16);
-    for b in &mut s.header.buttons {
-        cut(&mut b.label, 80);
-    }
-    if let Some(m) = s.me.as_mut() {
-        cut(&mut m.name, 60);
-        clean_img(&mut m.avatar);
-    }
-    if let Some(v) = s.voice.as_mut() {
-        cut(&mut v.label, 100);
-    }
-    Ok(s)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TaskMsg {
-    pub t: String,
-    pub text: String,
-    pub author: String,
-    pub url: String,
+/// Upload file names: keep a safe basename (the app shows it and Discord stores it).
+pub fn safe_name(n: &str) -> String {
+    let base = n.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut s: String = base.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')).collect();
+    s = s.trim().trim_matches('.').to_string();
+    cut(&mut s, 120);
+    if s.is_empty() {
+        "file".into()
+    } else {
+        s
+    }
 }
 
-/// One message type, length limits, discord.com message permalinks only.
-pub fn parse_task(v: Value) -> Result<TaskMsg, String> {
-    let m: TaskMsg = serde_json::from_value(v).map_err(|e| e.to_string())?;
-    if m.t != "task" {
-        return Err("wrong type".into());
-    }
-    if m.text.chars().count() > MAX_TASK_TEXT || m.author.chars().count() > 100 || m.url.len() > 120 {
-        return Err("too long".into());
-    }
-    let u = url::Url::parse(&m.url).map_err(|e| e.to_string())?;
-    if u.scheme() != "https" || u.host_str() != Some("discord.com") || u.query().is_some() || u.fragment().is_some() || !u.username().is_empty() || u.port().is_some() {
-        return Err("not a discord.com permalink".into());
-    }
-    let seg: Vec<&str> = u.path().trim_start_matches('/').split('/').collect();
-    let ok = seg.len() == 4 && seg[0] == "channels" && (seg[1] == "@me" || valid_id(seg[1])) && valid_id(seg[2]) && valid_id(seg[3]);
-    if !ok {
-        return Err("not a message permalink".into());
-    }
-    Ok(TaskMsg { t: m.t, text: m.text.trim().to_string(), author: m.author.trim().to_string(), url: u.to_string() })
+// ── Observation pipeline ───────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct WsCreated {
+    #[serde(rename = "requestId")]
+    id: String,
+    url: String,
+}
+#[derive(Deserialize)]
+struct WsFrame {
+    #[serde(rename = "requestId")]
+    id: String,
+    response: WsPayload,
+}
+#[derive(Deserialize)]
+struct WsPayload {
+    opcode: u8,
+    #[serde(rename = "payloadData")]
+    data: String,
+}
+#[derive(Deserialize)]
+struct ReqId {
+    #[serde(rename = "requestId")]
+    id: String,
+}
+/// Only url + status are read from `Network.responseReceived` (its headers are ignored).
+#[derive(Deserialize)]
+struct RespReceived {
+    #[serde(rename = "requestId")]
+    id: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    response: RespMeta,
+}
+#[derive(Deserialize)]
+struct RespMeta {
+    url: String,
+    status: u16,
+}
+#[derive(Deserialize)]
+struct Navigated {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameMeta>,
+    #[serde(rename = "frameId", default)]
+    frame_id: Option<String>,
+}
+#[derive(Deserialize)]
+struct FrameMeta {
+    url: String,
+    #[serde(rename = "parentId", default)]
+    parent_id: Option<String>,
 }
 
-fn on_page_message<R: Runtime>(app: &AppHandle<R>, source: &str, raw: &str) {
-    if raw.len() > MAX_MSG {
-        return;
+/// Called on the UI thread for every subscribed CDP event: hand off to the observer task.
+fn observe<R: Runtime>(app: &AppHandle<R>, name: &'static str, params: String) {
+    if let Some(tx) = state(app).obs.lock().as_ref() {
+        let _ = tx.send((name, params));
     }
-    let Ok(src) = url::Url::parse(source) else { return };
-    if !is_app_origin(&src) {
-        return;
-    }
-    let Ok(v) = serde_json::from_str::<Value>(raw) else { return };
+}
+
+fn start_observer<R: Runtime>(app: &AppHandle<R>) {
     let st = state(app);
-    match v.get("t").and_then(|t| t.as_str()) {
-        Some("snap") => {
-            // The page throttles to ~2/s; this only caps a misbehaving page.
-            let now = now_ms();
-            if now - st.last_snap_ms.load(Ordering::SeqCst) < 100 {
-                return;
-            }
-            st.last_snap_ms.store(now, Ordering::SeqCst);
-            let Some(s) = v.get("s").cloned() else { return };
-            match parse_snapshot(s) {
-                Ok(s) => {
-                    let _ = app.emit_to("main", "discord://snapshot", s);
+    let (tx, mut rx) = mpsc::unbounded_channel::<(&'static str, String)>();
+    *st.obs.lock() = Some(tx);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut sockets: HashMap<String, (codec::SocketKind, codec::Inflater)> = HashMap::new();
+        let mut bodies: HashMap<String, routes::Observed> = HashMap::new();
+        while let Some((name, params)) = rx.recv().await {
+            match name {
+                "Network.webSocketCreated" => {
+                    let Ok(c) = serde_json::from_str::<WsCreated>(&params) else { continue };
+                    if let Some(kind) = codec::gateway_socket(&c.url) {
+                        if !kind.json {
+                            tracing::warn!("discord: gateway uses a non-JSON encoding; not decoded");
+                            continue;
+                        }
+                        match codec::Inflater::new(kind.compress) {
+                            Ok(inf) => {
+                                sockets.retain(|_, _| false); // one gateway at a time
+                                sockets.insert(c.id, (kind, inf));
+                            }
+                            Err(e) => tracing::warn!("discord: inflater: {e}"),
+                        }
+                    }
                 }
-                Err(e) => tracing::debug!("discord snapshot rejected: {e}"),
+                "Network.webSocketFrameReceived" => {
+                    let Ok(f) = serde_json::from_str::<WsFrame>(&params) else { continue };
+                    let Some((_, inf)) = sockets.get_mut(&f.id) else { continue };
+                    let bytes = match f.response.opcode {
+                        2 => match codec::b64_decode(&f.response.data) {
+                            Some(b) => b,
+                            None => continue,
+                        },
+                        1 => f.response.data.into_bytes(),
+                        _ => continue,
+                    };
+                    match inf.push(&bytes) {
+                        Ok(Some(text)) => {
+                            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                            if v.get("op").and_then(|o| o.as_u64()) == Some(0) {
+                                if let (Some(t), Some(d)) = (v.get("t").and_then(|t| t.as_str()), v.get("d")) {
+                                    if let Some(td) = trim::event(t, d) {
+                                        on_event(&app, t, td);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            tracing::warn!("discord: gateway frame decode failed: {e}");
+                            sockets.remove(&f.id);
+                        }
+                    }
+                }
+                "Network.webSocketClosed" => {
+                    if let Ok(r) = serde_json::from_str::<ReqId>(&params) {
+                        sockets.remove(&r.id);
+                    }
+                }
+                "Network.responseReceived" => {
+                    let Ok(r) = serde_json::from_str::<RespReceived>(&params) else { continue };
+                    if r.kind != "XHR" && r.kind != "Fetch" {
+                        continue;
+                    }
+                    // Method isn't in this event; non-GET bodies of the same paths fail to parse as pages.
+                    if let Some(o) = routes::route("GET", r.response.status, &r.response.url) {
+                        if bodies.len() > 256 {
+                            bodies.clear();
+                        }
+                        bodies.insert(r.id, o);
+                    }
+                }
+                "Network.loadingFinished" => {
+                    let Ok(r) = serde_json::from_str::<ReqId>(&params) else { continue };
+                    let Some(o) = bodies.remove(&r.id) else { continue };
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let Ok(res) = cdp(&app, "Network.getResponseBody", json!({ "requestId": r.id })).await else { return };
+                        let raw = res.get("body").and_then(|b| b.as_str()).unwrap_or("");
+                        let text = if res.get("base64Encoded").and_then(|b| b.as_bool()).unwrap_or(false) {
+                            codec::b64_decode(raw).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+                        } else {
+                            raw.to_string()
+                        };
+                        if text.len() > 16 * 1024 * 1024 {
+                            return;
+                        }
+                        let Ok(body) = serde_json::from_str::<Value>(&text) else { return };
+                        if let Some((t, d)) = routes::to_event(&o, &body) {
+                            on_event(&app, &t, d);
+                        }
+                    });
+                }
+                "Page.frameNavigated" | "Page.navigatedWithinDocument" => {
+                    let Ok(n) = serde_json::from_str::<Navigated>(&params) else { continue };
+                    let url = match (&n.frame, &n.url) {
+                        (Some(f), _) if f.parent_id.is_none() => f.url.clone(),
+                        (None, Some(u)) if n.frame_id.is_some() => u.clone(),
+                        _ => continue,
+                    };
+                    on_navigated(&app, &url);
+                }
+                _ => {}
             }
         }
-        Some("task") => {
-            let now = now_ms();
-            if now - st.last_task_ms.load(Ordering::SeqCst) < 400 {
-                return;
+    });
+}
+
+fn on_navigated<R: Runtime>(app: &AppHandle<R>, url: &str) {
+    let st = state(app);
+    let route = classify_url(url);
+    {
+        let mut s = st.status.lock();
+        s.path = url::Url::parse(url).map(|u| u.path().chars().take(120).collect()).unwrap_or_default();
+        match &route {
+            Route::Login => {
+                s.needs_login = true;
+                s.logged_in = false;
             }
-            st.last_task_ms.store(now, Ordering::SeqCst);
-            match parse_task(v) {
-                Ok(t) => {
-                    let _ = app.emit_to("main", "discord://task", json!({ "text": t.text, "author": t.author, "url": t.url }));
-                }
-                Err(e) => tracing::warn!("discord task message rejected: {e}"),
+            Route::Channel { .. } => s.needs_login = false,
+            Route::Other => {}
+        }
+    }
+    if route == Route::Login {
+        st.store.lock().clear();
+    }
+    if let Route::Channel { guild, channel } = route {
+        let _ = app.emit_to("main", "discord://route", json!({ "guildId": guild, "channelId": channel }));
+    }
+    emit_status(app);
+}
+
+/// A trimmed event: reduce, resolve action waiters, forward to the UI.
+fn on_event<R: Runtime>(app: &AppHandle<R>, t: &str, d: Value) {
+    let st = state(app);
+    let me = {
+        let mut store = st.store.lock();
+        store.apply(t, &d);
+        store.me_id()
+    };
+    if t == "READY" {
+        let mut s = st.status.lock();
+        s.logged_in = true;
+        s.needs_login = false;
+    }
+    if t == "READY" || t == "VOICE_STATE_UPDATE" || t == "READY_SUPPLEMENTAL" {
+        let v = st.store.lock().my_voice().cloned();
+        st.status.lock().voice = v;
+        emit_status(app);
+    }
+    {
+        let mut w = st.waiters.lock();
+        let mut i = 0;
+        while i < w.len() {
+            if w[i].1.matches(t, &d, me.as_deref()) {
+                let (_, _, tx) = w.remove(i);
+                let _ = tx.send(());
+            } else {
+                i += 1;
             }
         }
-        _ => {}
+    }
+    let _ = app.emit_to("main", "discord://event", json!({ "t": t, "d": d }));
+}
+
+// ── CDP plumbing ───────────────────────────────────────────────────────────
+
+/// Call a CDP method on the Discord webview and return its result object.
+pub async fn cdp<R: Runtime>(app: &AppHandle<R>, method: &str, params: Value) -> AppResult<Value> {
+    let w = webview(app).ok_or("Discord isn't running")?;
+    let (tx, rx) = oneshot::channel::<Result<String, String>>();
+    #[cfg(windows)]
+    win::call(&w, method.to_string(), params.to_string(), tx);
+    #[cfg(not(windows))]
+    {
+        let _ = (w, params);
+        let _ = tx.send(Err("not supported on this platform".into()));
+    }
+    let res = tokio::time::timeout(Duration::from_secs(15), rx).await.map_err(|_| format!("{method} timed out"))?.map_err(|_| "cdp dropped".to_string())??;
+    serde_json::from_str(&res).map_err(|_| format!("{method}: bad result"))
+}
+
+/// `Runtime.evaluate` in the page, returning the value (scripts come from `actions.rs`).
+async fn eval<R: Runtime>(app: &AppHandle<R>, expr: String) -> AppResult<Value> {
+    let r = cdp(app, "Runtime.evaluate", json!({ "expression": expr, "returnByValue": true, "awaitPromise": true, "userGesture": true })).await?;
+    if r.get("exceptionDetails").is_some() {
+        return Err("page script failed".into());
+    }
+    Ok(r.pointer("/result/value").cloned().unwrap_or(Value::Null))
+}
+
+async fn wait_until<R: Runtime>(app: &AppHandle<R>, expr: &str, ms: u64) -> bool {
+    let end = now_ms() + ms as i64;
+    loop {
+        if eval(app, expr.to_string()).await.ok().and_then(|v| v.as_bool()).unwrap_or(false) {
+            return true;
+        }
+        if now_ms() > end {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+}
+
+async fn wait_value<R: Runtime>(app: &AppHandle<R>, expr: &str, ms: u64) -> Option<Value> {
+    let end = now_ms() + ms as i64;
+    loop {
+        if let Ok(v) = eval(app, expr.to_string()).await {
+            if !v.is_null() && v != Value::Bool(false) {
+                return Some(v);
+            }
+        }
+        if now_ms() > end {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+}
+
+async fn mouse<R: Runtime>(app: &AppHandle<R>, at: &Value, button: &str, hover_only: bool) -> AppResult<()> {
+    let (x, y) = (at.get("x").and_then(|v| v.as_f64()).ok_or("no target")?, at.get("y").and_then(|v| v.as_f64()).ok_or("no target")?);
+    cdp(app, "Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
+    if hover_only {
+        return Ok(());
+    }
+    cdp(app, "Input.dispatchMouseEvent", json!({ "type": "mousePressed", "x": x, "y": y, "button": button, "buttons": if button == "right" { 2 } else { 1 }, "clickCount": 1 })).await?;
+    cdp(app, "Input.dispatchMouseEvent", json!({ "type": "mouseReleased", "x": x, "y": y, "button": button, "buttons": 0, "clickCount": 1 })).await?;
+    Ok(())
+}
+
+async fn keys<R: Runtime>(app: &AppHandle<R>, plan: &[Keys]) -> AppResult<()> {
+    for k in plan {
+        match k {
+            Keys::Text(t) => {
+                cdp(app, "Input.insertText", json!({ "text": t })).await?;
+            }
+            other => {
+                for ev in actions::key_events(other) {
+                    cdp(app, "Input.dispatchKeyEvent", ev).await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn register(st: &DiscordState, e: Expect) -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    let id = st.wid.fetch_add(1, Ordering::SeqCst);
+    let mut w = st.waiters.lock();
+    w.retain(|(_, _, tx)| !tx.is_closed());
+    w.push((id, e, tx));
+    rx
+}
+
+/// Make the app show channel `c` of guild `g` (its own router), then scroll to the bottom so it treats
+/// the channel as viewed and acks it like the official client.
+async fn go<R: Runtime>(app: &AppHandle<R>, g: &str, c: Option<&str>, m: Option<&str>, composer: bool) -> AppResult<()> {
+    let path = actions::channel_path(g, c, m);
+    let target = actions::channel_path(g, c, None);
+    let here = eval(app, actions::path_script()).await?.as_str().unwrap_or("").to_string();
+    if here != path && !(m.is_none() && here.starts_with(&target)) {
+        if eval(app, actions::overlay_open_script()).await?.as_bool() == Some(true) {
+            keys(app, &[Keys::Escape]).await?;
+        }
+        eval(app, actions::nav_script(g, c, m)).await?;
+    }
+    let at = actions::at_script(&if m.is_some() { path.clone() } else { target.clone() }, composer && c.is_some());
+    if !wait_until(app, &at, 8000).await {
+        return Err("Discord didn't open that channel".into());
+    }
+    if m.is_none() && c.is_some() {
+        let _ = eval(app, actions::scroll_bottom_script()).await;
+    }
+    Ok(())
+}
+
+async fn focus<R: Runtime>(app: &AppHandle<R>, name: &str) -> AppResult<()> {
+    let at = wait_value(app, &actions::center_named(name), 3000).await.ok_or("Discord's text box isn't available")?;
+    mouse(app, &at, "left", false).await?;
+    if eval(app, actions::focus_script(name)).await?.as_bool() != Some(true) {
+        return Err("couldn't focus Discord's text box".into());
+    }
+    Ok(())
+}
+
+async fn context_menu<R: Runtime>(app: &AppHandle<R>, c: &str, m: &str, item: &str) -> AppResult<()> {
+    let at = wait_value(app, &actions::center_script(&actions::message_selectors(c, m)), 3000).await.ok_or("message not loaded in Discord")?;
+    mouse(app, &at, "right", false).await?;
+    let item_at = wait_value(app, &actions::center_named(item), 2000).await.ok_or("Discord's message menu didn't offer that")?;
+    mouse(app, &item_at, "left", false).await
+}
+
+async fn perform<R: Runtime>(app: &AppHandle<R>, a: &Action) -> AppResult<()> {
+    match a {
+        Action::Navigate { guild_id, channel_id, message_id } => go(app, guild_id, channel_id.as_deref(), message_id.as_deref(), false).await,
+        Action::Draft { guild_id, channel_id, text } => {
+            go(app, guild_id, Some(channel_id), None, true).await?;
+            focus(app, "composer").await?;
+            keys(app, &actions::type_plan(text, false)).await
+        }
+        Action::Send { guild_id, channel_id, text, reply_to } => {
+            go(app, guild_id, Some(channel_id), None, true).await?;
+            if let Some(r) = reply_to {
+                context_menu(app, channel_id, r, "menuReply").await?;
+            }
+            focus(app, "composer").await?;
+            keys(app, &actions::type_plan(text, true)).await
+        }
+        Action::Edit { guild_id, channel_id, message_id, text } => {
+            go(app, guild_id, Some(channel_id), None, true).await?;
+            context_menu(app, channel_id, message_id, "menuEdit").await?;
+            focus(app, "editBox").await?;
+            keys(app, &actions::type_plan(text, true)).await
+        }
+        Action::Delete { guild_id, channel_id, message_id } => {
+            go(app, guild_id, Some(channel_id), None, true).await?;
+            context_menu(app, channel_id, message_id, "menuDelete").await?;
+            let at = wait_value(app, &actions::center_named("confirm"), 2000).await.ok_or("Discord didn't ask to confirm")?;
+            mouse(app, &at, "left", false).await
+        }
+        Action::React { guild_id, channel_id, message_id, emoji, name } => {
+            go(app, guild_id, Some(channel_id), None, true).await?;
+            if let Ok(at) = eval(app, actions::reaction_script(channel_id, message_id, emoji)).await {
+                if !at.is_null() {
+                    return mouse(app, &at, "left", false).await;
+                }
+            }
+            let msg = wait_value(app, &actions::center_script(&actions::message_selectors(channel_id, message_id)), 3000).await.ok_or("message not loaded in Discord")?;
+            mouse(app, &msg, "left", true).await?;
+            let add = wait_value(app, &actions::center_named("addReaction"), 2000).await.ok_or("Discord's reaction button isn't available")?;
+            mouse(app, &add, "left", false).await?;
+            focus(app, "emojiSearch").await?;
+            keys(app, &[Keys::Text(name.clone().unwrap_or_else(|| emoji.clone())), Keys::Enter]).await
+        }
+        Action::LoadOlder { guild_id, channel_id } => {
+            go(app, guild_id, Some(channel_id), None, false).await?;
+            if eval(app, actions::scroll_up_script()).await?.as_bool() != Some(true) {
+                return Err("Discord's message list isn't available".into());
+            }
+            Ok(())
+        }
+        Action::Pins { guild_id, channel_id } => {
+            go(app, guild_id, Some(channel_id), None, false).await?;
+            let at = wait_value(app, &actions::center_named("pinsButton"), 3000).await.ok_or("Discord's pins button isn't available")?;
+            mouse(app, &at, "left", false).await
+        }
+        Action::Search { guild_id, channel_id, query } => {
+            go(app, guild_id, Some(channel_id), None, false).await?;
+            focus(app, "searchBox").await?;
+            keys(app, &[Keys::SelectAll, Keys::Backspace, Keys::Text(query.clone()), Keys::Enter]).await
+        }
+        Action::VoiceJoin { guild_id, channel_id } => {
+            go(app, guild_id, None, None, false).await?;
+            let at = wait_value(app, &actions::center_script(&actions::channel_selectors(guild_id, channel_id)), 4000).await.ok_or("voice channel not found in Discord")?;
+            mouse(app, &at, "left", false).await
+        }
+        Action::VoiceMute | Action::VoiceDeafen | Action::VoiceLeave => {
+            let name = match a {
+                Action::VoiceMute => "mute",
+                Action::VoiceDeafen => "deafen",
+                _ => "disconnect",
+            };
+            let at = wait_value(app, &actions::center_named(name), 2000).await.ok_or("Discord's voice controls aren't available")?;
+            mouse(app, &at, "left", false).await
+        }
     }
 }
 
@@ -459,6 +640,7 @@ fn open_external<R: Runtime>(app: &AppHandle<R>, url: &url::Url) {
 
 fn permission(kind: PermissionKind) -> PermissionResponse {
     match kind {
+        // Voice/video run in the real app.
         PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::Notifications | PermissionKind::Autoplay | PermissionKind::ClipboardRead => {
             PermissionResponse::Allow
         }
@@ -469,6 +651,15 @@ fn permission(kind: PermissionKind) -> PermissionResponse {
     }
 }
 
+const DEFAULT_SIZE: (u32, u32) = (1280, 820);
+
+/// Offscreen placement at a real size: the page keeps a normal layout (actions need coordinates) and
+/// stays "visible" to WebView2, so the app behaves like a foreground tab.
+fn offscreen<R: Runtime>(app: &AppHandle<R>) -> tauri::Rect {
+    let (w, h) = state(app).size.lock().unwrap_or(DEFAULT_SIZE);
+    tauri::Rect { position: PhysicalPosition::new(-(w as i32) - 64, 0).into(), size: PhysicalSize::new(w, h).into() }
+}
+
 fn rect(b: Bounds) -> tauri::Rect {
     tauri::Rect {
         position: PhysicalPosition::new(b.x.round() as i32, b.y.round() as i32).into(),
@@ -476,14 +667,14 @@ fn rect(b: Bounds) -> tauri::Rect {
     }
 }
 
-fn ensure<R: Runtime>(app: &AppHandle<R>, b: Bounds) -> AppResult<Webview<R>> {
+fn ensure<R: Runtime>(app: &AppHandle<R>) -> AppResult<Webview<R>> {
     if let Some(w) = webview(app) {
         return Ok(w);
     }
     let main = app.get_window("main").ok_or("main window missing")?;
-    let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
-    let builder = tauri::webview::WebviewBuilder::new(LABEL, WebviewUrl::External(HOME.parse().s()?))
-        .initialization_script(init_script(&page_cfg(app)))
+    start_observer(app);
+    let (a1, a2, a3) = (app.clone(), app.clone(), app.clone());
+    let builder = tauri::webview::WebviewBuilder::new(LABEL, WebviewUrl::External("about:blank".parse().s()?))
         // Same WebView2 environment as the main window (args must match), separate profile.
         .additional_browser_args(crate::notify::BROWSER_ARGS)
         .profile_identifier(PROFILE)
@@ -508,30 +699,37 @@ fn ensure<R: Runtime>(app: &AppHandle<R>, b: Bounds) -> AppResult<Webview<R>> {
             {
                 let st = state(&a3);
                 let mut s = st.status.lock();
-                s.title = title;
                 s.unread = unread;
                 s.mentions = mentions;
             }
             emit_status(&a3);
         })
-        .on_page_load(move |w, p| {
-            {
-                let st = state(&a4);
-                let mut s = st.status.lock();
-                s.loading = p.event() == PageLoadEvent::Started;
-                s.url = w.url().map(|u| u.to_string()).unwrap_or_default();
-            }
-            emit_status(&a4);
-        })
         .on_permission_request(|_, kind| permission(kind));
-    let w = main.add_child(builder, PhysicalPosition::new(b.x.round() as i32, b.y.round() as i32), PhysicalSize::new(b.width.round().max(1.0) as u32, b.height.round().max(1.0) as u32)).s()?;
+    let r = offscreen(app);
+    let (pos, size): (PhysicalPosition<i32>, PhysicalSize<u32>) = match (r.position, r.size) {
+        (tauri::Position::Physical(p), tauri::Size::Physical(s)) => (p, s),
+        _ => (PhysicalPosition::new(-2000, 0), PhysicalSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1)),
+    };
+    let w = main.add_child(builder, pos, size).s()?;
     #[cfg(windows)]
     win::install(app, &w);
-    {
-        let st = state(app);
-        let mut s = st.status.lock();
-        s.loading = true;
-    }
+    // Attach CDP before the app loads so READY and the first REST pages are observed, keep the page
+    // "focused" and lifecycle-active, then load the app.
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for (m, p) in [
+            ("Network.enable", json!({ "maxTotalBufferSize": 64_000_000, "maxResourceBufferSize": 16_000_000 })),
+            ("Page.enable", json!({})),
+            ("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })),
+            ("Page.setWebLifecycleState", json!({ "state": "active" })),
+            ("Page.navigate", json!({ "url": HOME })),
+        ] {
+            if let Err(e) = cdp(&app2, m, p).await {
+                tracing::warn!("discord: {m}: {e}");
+            }
+        }
+    });
+    emit_status(app);
     Ok(w)
 }
 
@@ -539,12 +737,14 @@ fn ensure<R: Runtime>(app: &AppHandle<R>, b: Bounds) -> AppResult<Webview<R>> {
 mod win {
     use super::*;
     use std::cell::RefCell;
-    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Notification, ICoreWebView2_24};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Notification, ICoreWebView2_24};
     use windows_core::{Interface, HSTRING, PWSTR};
 
     thread_local! {
-        /// Shown Discord notifications (UI thread only), so a click can be reported back to the page.
+        /// Shown Discord notifications (UI thread only), so a click can be reported back to the app.
         static NOTES: RefCell<Vec<(String, ICoreWebView2Notification)>> = const { RefCell::new(Vec::new()) };
+        /// CDP event receivers, kept alive for the webview's lifetime.
+        static RECEIVERS: RefCell<Vec<ICoreWebView2DevToolsProtocolEventReceiver>> = const { RefCell::new(Vec::new()) };
     }
 
     unsafe fn pw(f: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> String {
@@ -556,29 +756,67 @@ mod win {
         }
     }
 
+    pub fn call<R: Runtime>(w: &Webview<R>, method: String, params: String, tx: oneshot::Sender<Result<String, String>>) {
+        let tx = Arc::new(parking_lot::Mutex::new(Some(tx)));
+        let t1 = tx.clone();
+        let r = w.with_webview(move |pv| unsafe {
+            let fail = |m: &str| {
+                if let Some(tx) = t1.lock().take() {
+                    let _ = tx.send(Err(m.to_string()));
+                }
+            };
+            let Ok(core) = pv.controller().CoreWebView2() else { return fail("webview gone") };
+            let t2 = t1.clone();
+            let res = core.CallDevToolsProtocolMethod(
+                &HSTRING::from(method.as_str()),
+                &HSTRING::from(params),
+                &webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+                    if let Some(tx) = t2.lock().take() {
+                        // The error text names the method only; params/results may hold message text.
+                        let _ = tx.send(if hr.is_ok() { Ok(json) } else { Err(format!("{method} failed")) });
+                    }
+                    Ok(())
+                })),
+            );
+            if res.is_err() {
+                fail("cdp call failed");
+            }
+        });
+        if r.is_err() {
+            if let Some(tx) = tx.lock().take() {
+                let _ = tx.send(Err("webview unavailable".into()));
+            }
+        }
+    }
+
     pub fn install<R: Runtime>(app: &AppHandle<R>, w: &Webview<R>) {
         let app = app.clone();
         let r = w.with_webview(move |pv| unsafe {
             let Ok(core) = pv.controller().CoreWebView2() else { return };
             let mut tok = 0i64;
-            let a = app.clone();
-            let _ = core.add_WebMessageReceived(
-                &webview2_com::WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    let src = pw(|p| args.Source(p));
-                    let js = pw(|p| args.WebMessageAsJson(p));
-                    on_page_message(&a, &src, &js);
-                    Ok(())
-                })),
-                &mut tok,
-            );
+            for name in CDP_EVENTS {
+                let Ok(recv) = core.GetDevToolsProtocolEventReceiver(&HSTRING::from(*name)) else { continue };
+                let a = app.clone();
+                let n: &'static str = name;
+                let _ = recv.add_DevToolsProtocolEventReceived(
+                    &webview2_com::DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let js = pw(|p| args.ParameterObjectAsJson(p));
+                        observe(&a, n, js);
+                        Ok(())
+                    })),
+                    &mut tok,
+                );
+                RECEIVERS.with(|r| r.borrow_mut().push(recv));
+            }
+            // Discord's own desktop notifications → Monolith popups (the app decides what notifies,
+            // honouring the user's Discord notification settings).
             match core.cast::<ICoreWebView2_24>() {
                 Ok(c24) => {
                     let a = app.clone();
                     let _ = c24.add_NotificationReceived(
                         &webview2_com::NotificationReceivedEventHandler::create(Box::new(move |_, args| {
                             let Some(args) = args else { return Ok(()) };
-                            // Off: WebView2 shows its default Windows toast.
                             if !kv_bool(&a, KV_NOTIFY, true) {
                                 return Ok(());
                             }
@@ -615,6 +853,11 @@ mod win {
         }
     }
 
+    pub fn clear() {
+        RECEIVERS.with(|r| r.borrow_mut().clear());
+        NOTES.with(|m| m.borrow_mut().clear());
+    }
+
     /// Must run on the UI thread.
     pub fn report_clicked(id: &str) {
         NOTES.with(|m| {
@@ -627,69 +870,31 @@ mod win {
             }
         });
     }
-
-    /// Replace the document-created config script so reloads keep the current theme/layout.
-    pub fn set_cfg_script<R: Runtime>(w: &Webview<R>, slot: Arc<parking_lot::Mutex<Option<String>>>, js: String) {
-        let old = slot.lock().take();
-        let _ = w.with_webview(move |pv| unsafe {
-            let Ok(core) = pv.controller().CoreWebView2() else { return };
-            if let Some(old) = old {
-                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old));
-            }
-            let slot2 = slot.clone();
-            let _ = core.AddScriptToExecuteOnDocumentCreated(
-                &HSTRING::from(js),
-                &webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
-                    if hr.is_ok() {
-                        *slot2.lock() = Some(id);
-                    }
-                    Ok(())
-                })),
-            );
-        });
-    }
 }
 
-fn send<R: Runtime>(app: &AppHandle<R>, cmd: Value) -> AppResult<()> {
-    let w = webview(app).ok_or("Discord isn't open")?;
-    w.eval(format!("window.__monolithCmd&&window.__monolithCmd({cmd})")).s()
-}
-
-/// Re-apply theme/layout from kv, live and for future document loads.
-fn apply_cfg<R: Runtime>(app: &AppHandle<R>) -> AppResult<()> {
-    let Some(w) = webview(app) else { return Ok(()) };
-    let cmd = json!({ "t": "config", "cfg": page_cfg(app) });
-    #[cfg(windows)]
-    win::set_cfg_script(&w, state(app).cfg_script.clone(), format!("window.__monolithCmd&&window.__monolithCmd({cmd})"));
-    w.eval(format!("window.__monolithCmd&&window.__monolithCmd({cmd})")).s()
-}
-
-/// Main window `CloseRequested` for the pop-out: put the webview back instead of destroying it.
-pub fn on_popout_close<R: Runtime>(app: &AppHandle<R>) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = pop_in(&app) {
-            tracing::warn!("discord pop-in: {e}");
-        }
-    });
-}
-
-fn pop_in<R: Runtime>(app: &AppHandle<R>) -> AppResult<()> {
+fn teardown<R: Runtime>(app: &AppHandle<R>) {
     let st = state(app);
-    if let Some(w) = webview(app) {
-        if st.popped.load(Ordering::SeqCst) {
-            let _ = w.set_auto_resize(false);
-            let main = app.get_window("main").ok_or("main window missing")?;
-            w.reparent(&main).s()?;
-            let _ = w.hide();
+    *st.obs.lock() = None;
+    st.store.lock().clear();
+    st.waiters.lock().clear();
+    *st.status.lock() = Status::default();
+    #[cfg(windows)]
+    let _ = app.run_on_main_thread(win::clear);
+}
+
+fn uploads_dir<R: Runtime>(app: &AppHandle<R>) -> AppResult<std::path::PathBuf> {
+    Ok(app.path().app_cache_dir().s()?.join("discord-uploads"))
+}
+
+/// Remove staged uploads older than an hour (the app has read them by then).
+fn sweep_uploads(dir: &std::path::Path, all: bool) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > Duration::from_secs(3600));
+        if all || old {
+            let _ = std::fs::remove_dir_all(e.path());
         }
     }
-    st.popped.store(false, Ordering::SeqCst);
-    if let Some(win) = app.get_window(POPOUT) {
-        let _ = win.destroy();
-    }
-    emit_status(app);
-    Ok(())
 }
 
 // ── Commands (main webview only; see the guard in lib.rs) ──────────────────
@@ -699,162 +904,165 @@ pub async fn discord_status<R: Runtime>(app: AppHandle<R>) -> AppResult<Status> 
     let st = state(&app);
     let mut s = st.status.lock().clone();
     s.created = webview(&app).is_some();
-    s.popped = st.popped.load(Ordering::SeqCst);
     Ok(s)
 }
 
-/// Create on first use, place over `bounds` (physical px, relative to the window's client area) and
-/// show it. `show: false` creates/places it hidden (first load: the UI keeps its loading state on top
-/// until the page has painted).
+/// Start the app hidden (first open, or at startup with background notifications on).
 #[tauri::command]
-pub async fn discord_open<R: Runtime>(app: AppHandle<R>, bounds: Bounds, show: Option<bool>) -> AppResult<Status> {
-    let st = state(&app);
-    if st.popped.load(Ordering::SeqCst) {
-        if let Some(win) = app.get_window(POPOUT) {
-            let _ = win.set_focus();
-        }
-    } else {
-        tracing::debug!("discord open {bounds:?} show={show:?}");
-        let fresh = webview(&app).is_none();
-        let w = ensure(&app, bounds)?;
-        w.set_bounds(rect(bounds)).s()?;
-        if show.unwrap_or(true) {
-            w.show().s()?;
-        } else if fresh {
-            w.hide().s()?;
-        }
-    }
-    emit_status(&app);
+pub async fn discord_start<R: Runtime>(app: AppHandle<R>) -> AppResult<Status> {
+    ensure(&app)?;
     discord_status(app).await
 }
 
+/// Show the real app over `bounds` (login, challenges, "show in Discord", calls).
 #[tauri::command]
-pub async fn discord_bounds<R: Runtime>(app: AppHandle<R>, bounds: Bounds) -> AppResult<()> {
-    if state(&app).popped.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    if let Some(w) = webview(&app) {
-        tracing::debug!("discord bounds {bounds:?}");
-        w.set_bounds(rect(bounds)).s()?;
-    }
+pub async fn discord_show<R: Runtime>(app: AppHandle<R>, bounds: Bounds) -> AppResult<()> {
+    let w = ensure(&app)?;
+    let st = state(&app);
+    *st.size.lock() = Some((bounds.width.round().max(320.0) as u32, bounds.height.round().max(240.0) as u32));
+    w.set_bounds(rect(bounds)).s()?;
+    w.show().s()?;
+    st.status.lock().visible = true;
+    emit_status(&app);
     Ok(())
 }
 
-/// Leaving the route (or an overlay opened). `unload` closes the webview (keep-alive off).
+/// Back to the native UI: the app keeps running offscreen at a real size.
 #[tauri::command]
-pub async fn discord_hide<R: Runtime>(app: AppHandle<R>, unload: Option<bool>) -> AppResult<()> {
-    if state(&app).popped.load(Ordering::SeqCst) {
-        return Ok(());
-    }
+pub async fn discord_hide<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
     if let Some(w) = webview(&app) {
-        tracing::debug!("discord hide unload={unload:?}");
-        if unload.unwrap_or(false) {
-            w.close().s()?;
-            {
-                let st = state(&app);
-                let mut s = st.status.lock();
-                *s = Status::default();
-            }
-            *state(&app).cfg_script.lock() = None;
-            emit_status(&app);
-        } else {
-            w.hide().s()?;
-        }
+        w.set_bounds(offscreen(&app)).s()?;
+        let _ = cdp(&app, "Page.setWebLifecycleState", json!({ "state": "active" })).await;
+        state(&app).status.lock().visible = false;
+        emit_status(&app);
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn discord_action<R: Runtime>(app: AppHandle<R>, action: String) -> AppResult<()> {
-    let w = webview(&app).ok_or("Discord isn't open")?;
-    match action.as_str() {
-        "back" => w.eval("history.back()").s(),
-        "forward" => w.eval("history.forward()").s(),
-        "reload" => w.reload().s(),
-        "home" => w.navigate(HOME.parse().s()?).s(),
-        "external" => {
-            let u = w.url().s()?;
-            if u.host_str().is_some_and(allowed_host) {
-                open_external(&app, &u);
-            }
-            Ok(())
+pub async fn discord_snapshot<R: Runtime>(app: AppHandle<R>) -> AppResult<Value> {
+    Ok(state(&app).store.lock().snapshot())
+}
+
+#[tauri::command]
+pub async fn discord_messages<R: Runtime>(app: AppHandle<R>, channel_id: String) -> AppResult<Vec<Value>> {
+    if !actions::snowflake(&channel_id) {
+        return Err("invalid id".into());
+    }
+    Ok(state(&app).store.lock().messages(&channel_id))
+}
+
+/// Perform a user action by driving the official app, verified by the event it produces.
+#[tauri::command]
+pub async fn discord_act<R: Runtime>(app: AppHandle<R>, action: Action) -> AppResult<()> {
+    action.validate()?;
+    let st = state(&app);
+    if !st.status.lock().logged_in {
+        return Err("Discord isn't connected".into());
+    }
+    let _one_at_a_time = st.act.lock().await;
+    let wait = actions::expect_for(&action).map(|e| register(&st, e));
+    perform(&app, &action).await?;
+    if let Some(rx) = wait {
+        let secs = if matches!(action, Action::Search { .. }) { 15 } else { 10 };
+        tokio::time::timeout(Duration::from_secs(secs), rx).await.map_err(|_| "Discord didn't confirm that action".to_string())?.map_err(|_| "cancelled".to_string())?;
+        if matches!(action, Action::Pins { .. } | Action::Search { .. }) {
+            // Close the app's popout again (it stays open in the hidden view otherwise).
+            let _ = keys(&app, &[Keys::Escape]).await;
         }
-        "focus" => w.set_focus().s(),
-        #[cfg(debug_assertions)]
-        "devtools" => {
-            w.open_devtools();
-            Ok(())
-        }
-        _ => Err(format!("unknown action {action}")),
     }
+    Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachMeta {
+    guild_id: String,
+    channel_id: String,
+    files: Vec<AttachFile>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachFile {
+    name: String,
+    size: usize,
+}
+
+const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+
+/// Hand files to the app's own composer file input (`DOM.setFileInputFiles`). Raw body = concatenated
+/// bytes; header `x-discord-meta` = URI-encoded JSON {guildId, channelId, files:[{name,size}]}. The user
+/// then sends with the composer (Enter), so the upload is done by Discord's own code.
 #[tauri::command]
-pub async fn discord_nav<R: Runtime>(app: AppHandle<R>, guild: String, channel: Option<String>) -> AppResult<()> {
-    if guild != "@me" && !valid_id(&guild) {
-        return Err("invalid guild".into());
+pub async fn discord_attach<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> AppResult<()> {
+    let meta = request.headers().get("x-discord-meta").and_then(|v| v.to_str().ok()).ok_or("missing meta")?;
+    let meta = percent_encoding::percent_decode_str(meta).decode_utf8().map_err(|_| "bad meta")?;
+    let meta: AttachMeta = serde_json::from_str(&meta).map_err(|_| "bad meta")?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected raw bytes".into()) };
+    if !(meta.guild_id == "@me" || actions::snowflake(&meta.guild_id)) || !actions::snowflake(&meta.channel_id) || meta.files.is_empty() || meta.files.len() > 10 {
+        return Err("invalid attachment request".into());
     }
-    if channel.as_deref().is_some_and(|c| !valid_id(c)) {
-        return Err("invalid channel".into());
+    let total: usize = meta.files.iter().map(|f| f.size).sum();
+    if total != bytes.len() || total > MAX_UPLOAD {
+        return Err("attachment size mismatch".into());
     }
-    send(&app, json!({ "t": "nav", "guild": guild, "channel": channel }))
+    if !state(&app).status.lock().logged_in {
+        return Err("Discord isn't connected".into());
+    }
+    let root = uploads_dir(&app)?;
+    sweep_uploads(&root, false);
+    let dir = root.join(nanoid::nanoid!(12, &nanoid::alphabet::SAFE));
+    std::fs::create_dir_all(&dir).s()?;
+    let mut paths = Vec::new();
+    let mut off = 0usize;
+    for f in &meta.files {
+        let p = dir.join(safe_name(&f.name));
+        std::fs::write(&p, &bytes[off..off + f.size]).s()?;
+        off += f.size;
+        paths.push(p.to_string_lossy().to_string());
+    }
+    let st = state(&app);
+    let _one_at_a_time = st.act.lock().await;
+    go(&app, &meta.guild_id, Some(&meta.channel_id), None, true).await?;
+    let r = cdp(&app, "Runtime.evaluate", json!({ "expression": actions::file_input_expr(), "returnByValue": false })).await?;
+    let obj = r.pointer("/result/objectId").and_then(|o| o.as_str()).ok_or("Discord's upload button isn't available")?.to_string();
+    let res = cdp(&app, "DOM.setFileInputFiles", json!({ "files": paths, "objectId": obj })).await;
+    let _ = cdp(&app, "Runtime.releaseObject", json!({ "objectId": obj })).await;
+    res.map(|_| ())
 }
 
-#[tauri::command]
-pub async fn discord_control<R: Runtime>(app: AppHandle<R>, name: String, index: Option<u32>, label: Option<String>, id: Option<String>) -> AppResult<()> {
-    const NAMES: [&str; 7] = ["header", "search", "mute", "deafen", "settings", "disconnect", "category"];
-    if !NAMES.contains(&name.as_str()) {
-        return Err("unknown control".into());
-    }
-    let mut label = label.unwrap_or_default();
-    let mut id = id.unwrap_or_default();
-    if label.chars().count() > 80 || id.chars().count() > 80 {
-        return Err("too long".into());
-    }
-    cut(&mut label, 80);
-    cut(&mut id, 80);
-    send(&app, json!({ "t": "control", "name": name, "index": index.unwrap_or(0).min(64), "label": label, "id": id }))
-}
-
-#[tauri::command]
-pub async fn discord_resync<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
-    if webview(&app).is_none() {
-        return Ok(());
-    }
-    send(&app, json!({ "t": "resync" }))
-}
-
-/// Settings changed (theme / layout): apply live.
-#[tauri::command]
-pub async fn discord_config<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
-    apply_cfg(&app)
-}
-
-/// Sign out: clear Discord's site data (its own profile only), then show the login page.
+/// Sign out: close the app and wipe its profile (cookies, storage, cache).
 #[tauri::command]
 pub async fn discord_logout<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
-    match webview(&app) {
-        Some(w) => {
-            w.clear_all_browsing_data().s()?;
-            w.navigate(LOGIN.parse().s()?).s()?;
-        }
-        None => {
-            if let Err(e) = app.remove_profile(PROFILE).await {
-                tracing::info!("discord profile removal: {e}");
-            }
-        }
+    if let Some(w) = webview(&app) {
+        let _ = w.clear_all_browsing_data();
+        w.close().s()?;
     }
-    {
-        let st = state(&app);
-        let mut s = st.status.lock();
-        s.unread = false;
-        s.mentions = 0;
+    teardown(&app);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    if let Err(e) = app.remove_profile(PROFILE).await {
+        tracing::info!("discord profile removal: {e}");
+    }
+    if let Ok(d) = uploads_dir(&app) {
+        sweep_uploads(&d, true);
     }
     emit_status(&app);
     Ok(())
 }
 
-/// A Monolith popup for a Discord notification was clicked: let Discord open that conversation.
+/// Stop the app (background notifications turned off and the user left Discord).
+#[tauri::command]
+pub async fn discord_stop<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
+    if let Some(w) = webview(&app) {
+        w.close().s()?;
+    }
+    teardown(&app);
+    emit_status(&app);
+    Ok(())
+}
+
+/// A Monolith popup for a Discord notification was clicked: let the app open that conversation (we then
+/// follow its route).
 #[tauri::command]
 pub async fn discord_notification_clicked<R: Runtime>(app: AppHandle<R>, id: String) -> AppResult<()> {
     if !id.starts_with("discord-") || id.len() > 40 {
@@ -868,35 +1076,13 @@ pub async fn discord_notification_clicked<R: Runtime>(app: AppHandle<R>, id: Str
 }
 
 #[tauri::command]
-pub async fn discord_popout<R: Runtime>(app: AppHandle<R>) -> AppResult<Status> {
-    let st = state(&app);
-    let w = webview(&app).ok_or("Discord isn't open")?;
-    if !st.popped.load(Ordering::SeqCst) {
-        let win = tauri::window::WindowBuilder::new(&app, POPOUT)
-            .title("Discord · Monolith")
-            .inner_size(1120.0, 760.0)
-            .min_inner_size(640.0, 480.0)
-            .background_color(tauri::window::Color(7, 7, 7, 255))
-            .build()
-            .s()?;
-        w.reparent(&win).s()?;
-        let size = win.inner_size().s()?;
-        w.set_bounds(tauri::Rect { position: PhysicalPosition::new(0, 0).into(), size: size.into() }).s()?;
-        w.set_auto_resize(true).s()?;
-        w.show().s()?;
-        st.popped.store(true, Ordering::SeqCst);
-        let _ = win.set_focus();
-    } else if let Some(win) = app.get_window(POPOUT) {
-        let _ = win.set_focus();
+pub async fn discord_devtools<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
+    #[cfg(debug_assertions)]
+    if let Some(w) = webview(&app) {
+        w.open_devtools();
     }
-    emit_status(&app);
-    discord_status(app).await
-}
-
-#[tauri::command]
-pub async fn discord_popin<R: Runtime>(app: AppHandle<R>) -> AppResult<Status> {
-    pop_in(&app)?;
-    discord_status(app).await
+    let _ = app;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -905,7 +1091,7 @@ mod tests {
 
     #[test]
     fn hosts() {
-        for h in ["discord.com", "ptb.discord.com", "cdn.discordapp.com", "media.discordapp.net", "discord.gg", "discord.new", "newassets.hcaptcha.com", "challenges.cloudflare.com", "DISCORD.COM."] {
+        for h in ["discord.com", "ptb.discord.com", "cdn.discordapp.com", "media.discordapp.net", "discord.gg", "newassets.hcaptcha.com", "challenges.cloudflare.com", "DISCORD.COM."] {
             assert!(allowed_host(h), "{h}");
         }
         for h in ["evil.com", "discord.com.evil.com", "notdiscord.com", "cloudflare.com", "discord.gift", "xdiscordapp.com"] {
@@ -918,79 +1104,47 @@ mod tests {
         assert_eq!(parse_title("(3) Discord | #general | Server"), (true, 3));
         assert_eq!(parse_title("• Discord | Friends"), (true, 0));
         assert_eq!(parse_title("Discord | #general"), (false, 0));
-        assert_eq!(parse_title("(x) Discord"), (false, 0));
     }
 
     #[test]
-    fn base64() {
-        assert_eq!(b64(b""), "");
-        assert_eq!(b64(b"f"), "Zg==");
-        assert_eq!(b64(b"fo"), "Zm8=");
-        assert_eq!(b64(b"foo"), "Zm9v");
-        assert_eq!(b64(b"foobar"), "Zm9vYmFy");
+    fn urls() {
+        assert_eq!(classify_url("https://discord.com/login?redirect_to=%2Fapp"), Route::Login);
+        assert_eq!(classify_url("https://discord.com/channels/1/2"), Route::Channel { guild: "1".into(), channel: Some("2".into()) });
+        assert_eq!(classify_url("https://discord.com/channels/@me"), Route::Channel { guild: "@me".into(), channel: None });
+        assert_eq!(classify_url("https://evil.com/channels/1/2"), Route::Other);
+        assert_eq!(classify_url("https://discord.com/channels/x/2"), Route::Other);
     }
 
     #[test]
-    fn script_embeds_everything() {
-        let s = init_script(&json!({ "theme": true, "layout": "compact" }));
-        assert!(s.contains("const CSS=\"") && s.contains("const FONT=\"d09GMg")); // woff2 magic "wOF2"
-        assert!(s.contains("__monolithCmd"));
+    fn names() {
+        assert_eq!(safe_name("C:\\x\\..\\report.pdf"), "report.pdf");
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("a<b>:c?.png"), "abc.png");
+        assert_eq!(safe_name("..."), "file");
     }
 
+    /// Token-never-logged guard: no log/format macro in this module tree may mention tokens or the
+    /// Authorization header, and no request-side CDP event is subscribed.
     #[test]
-    fn tasks() {
-        let ok = json!({ "t": "task", "text": " hello ", "author": "John", "url": "https://discord.com/channels/123/456/789" });
-        let t = parse_task(ok).unwrap();
-        assert_eq!(t.text, "hello");
-        assert!(parse_task(json!({ "t": "task", "text": "", "author": "", "url": "https://discord.com/channels/@me/456/789" })).is_ok());
-        for url in [
-            "https://evil.com/channels/1/2/3", "http://discord.com/channels/1/2/3", "https://discord.com/channels/1/2", "https://discord.com/channels/1/2/3?x=1",
-            "https://discord.com/channels/a/2/3", "https://discord.com/login", "javascript:alert(1)", "https://user@discord.com/channels/1/2/3",
-        ] {
-            assert!(parse_task(json!({ "t": "task", "text": "x", "author": "y", "url": url })).is_err(), "{url}");
+    fn token_never_logged() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/discord");
+        let macros = ["tracing::", "println!", "eprintln!", "dbg!", "log::", "format!", "panic!"];
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let src = std::fs::read_to_string(e.path()).unwrap_or_default();
+            if !e.path().extension().is_some_and(|x| x == "rs") {
+                continue;
+            }
+            for (i, line) in src.lines().enumerate() {
+                let l = line.to_ascii_lowercase();
+                if macros.iter().any(|m| l.contains(m)) {
+                    for bad in ["token", "authorization", "auth_token", "password"] {
+                        assert!(!l.contains(bad), "{}:{}: log/format mentions {bad}", e.path().display(), i + 1);
+                    }
+                }
+            }
         }
-        assert!(parse_task(json!({ "t": "task", "text": "x", "author": "y", "url": "https://discord.com/channels/1/2/3", "extra": 1 })).is_err());
-        assert!(parse_task(json!({ "t": "snap", "text": "x", "author": "y", "url": "https://discord.com/channels/1/2/3" })).is_err());
-        assert!(parse_task(json!({ "t": "task", "text": "x".repeat(4001), "author": "y", "url": "https://discord.com/channels/1/2/3" })).is_err());
-    }
-
-    fn snap() -> Value {
-        json!({
-            "v": 1, "loggedIn": true, "hooks": true, "compact": true, "path": "/channels/1/2", "guildId": "1", "channelId": "2",
-            "guilds": [
-                { "id": "1", "name": "Server", "icon": "https://cdn.discordapp.com/icons/1/a.png", "unread": true, "mentions": 2, "dm": false },
-                { "id": "bad", "name": "x", "icon": null, "unread": false, "mentions": 0, "dm": false },
-                { "id": "3", "name": "n".repeat(500), "icon": "https://evil.com/x.png", "unread": false, "mentions": 100000, "dm": false }
-            ],
-            "dms": [],
-            "guild": { "id": "1", "name": "Server" },
-            "categories": [{ "id": "c", "name": "Text", "collapsed": false, "channels": [
-                { "id": "2", "name": "general", "kind": "text", "unread": false, "mentions": 0, "muted": false, "voice": [] },
-                { "id": "4", "name": "Lounge", "kind": "weird", "unread": false, "mentions": 0, "muted": false, "voice": [{ "name": "John", "avatar": null }] }
-            ]}],
-            "header": { "name": "#general", "topic": "", "buttons": [{ "index": 0, "label": "Threads", "pressed": false }], "search": true },
-            "me": { "name": "John", "avatar": null, "muted": false, "deafened": false },
-            "voice": null
-        })
-    }
-
-    #[test]
-    fn snapshots() {
-        let s = parse_snapshot(snap()).unwrap();
-        assert_eq!(s.guilds.len(), 2);
-        assert_eq!(s.guilds[1].name.chars().count(), 100);
-        assert_eq!(s.guilds[1].icon, None);
-        assert_eq!(s.guilds[1].mentions, 9999);
-        assert!(s.guilds[0].icon.is_some());
-        assert_eq!(s.categories[0].channels[1].kind, "text");
-        let mut bad = snap();
-        bad["guilds"][0]["token"] = json!("x");
-        assert!(parse_snapshot(bad).is_err(), "unknown fields are rejected");
-        let mut v2 = snap();
-        v2["v"] = json!(2);
-        assert!(parse_snapshot(v2).is_err());
-        let mut g = snap();
-        g["guildId"] = json!("../x");
-        assert_eq!(parse_snapshot(g).unwrap().guild_id, None);
+        for ev in CDP_EVENTS {
+            assert!(!ev.contains("requestWillBeSent") && !ev.contains("FrameSent") && !ev.contains("ExtraInfo"), "{ev}");
+        }
     }
 }
