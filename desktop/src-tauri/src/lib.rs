@@ -65,7 +65,10 @@ pub fn run() {
         .setup(|app| {
             stack::register_main_thread();
             #[cfg(target_os = "macos")]
-            mac::mark_app_running();
+            {
+                mac::mark_app_running();
+                mac::stay_active_in_background();
+            }
             #[cfg(windows)]
             if trace::enabled() {
                 stack::msghook::install();
@@ -288,7 +291,13 @@ pub fn run() {
                 handler(invoke)
             }
         })
-        .build(tauri::generate_context!())
+        .build({
+            #[allow(unused_mut)]
+            let mut context = tauri::generate_context!();
+            #[cfg(target_os = "macos")]
+            mac::tune_window(context.config_mut());
+            context
+        })
         .expect("error while building Monolith");
 
     app.run(|handle, event| {

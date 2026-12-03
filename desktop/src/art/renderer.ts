@@ -69,6 +69,7 @@ class SharedRenderer {
     // a parallel compile already in flight: finish it (blocks only for the remainder)
     const started = this.pending.get(preset) ?? startProgram(gl, VERT, fragmentFor(preset));
     this.pending.delete(preset);
+    if (!started) return null; // context lost: callers fall back to the CSS art, and a restored context retries
     return this.finish(preset, started);
   }
 
@@ -91,7 +92,9 @@ class SharedRenderer {
     const gl = this.gl!;
     const started = this.pending.get(preset);
     if (!started) {
-      this.pending.set(preset, startProgram(gl, VERT, fragmentFor(preset)));
+      const fresh = startProgram(gl, VERT, fragmentFor(preset));
+      if (!fresh) return true; // context lost: nothing to wait for, draw() falls back
+      this.pending.set(preset, fresh);
       return false;
     }
     if (!gl.getProgramParameter(started.prog, COMPLETION_STATUS_KHR)) return false;
@@ -153,17 +156,27 @@ interface StartedProgram {
   f: WebGLShader;
 }
 
-/** Kick off compile + link without querying status (querying would block until the driver is done). */
-function startProgram(gl: WebGL2RenderingContext, vs: string, fs: string): StartedProgram {
+/**
+ * Kick off compile + link without querying status (querying would block until the driver is done).
+ * Null when the context is lost (no usable GPU, or the driver reset): `createShader` then returns null,
+ * and passing that on throws.
+ */
+function startProgram(gl: WebGL2RenderingContext, vs: string, fs: string): StartedProgram | null {
   const mk = (type: number, src: string) => {
-    const sh = gl.createShader(type)!;
+    const sh = gl.createShader(type);
+    if (!sh) return null;
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
     return sh;
   };
   const v = mk(gl.VERTEX_SHADER, vs);
   const f = mk(gl.FRAGMENT_SHADER, fs);
-  const prog = gl.createProgram()!;
+  const prog = v && f ? gl.createProgram() : null;
+  if (!v || !f || !prog) {
+    if (v) gl.deleteShader(v);
+    if (f) gl.deleteShader(f);
+    return null;
+  }
   gl.attachShader(prog, v);
   gl.attachShader(prog, f);
   gl.bindAttribLocation(prog, 0, 'aPos');
@@ -190,7 +203,8 @@ function finishProgram(gl: WebGL2RenderingContext, { prog, v, f }: StartedProgra
 }
 
 export function compileProgram(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram | null {
-  return finishProgram(gl, startProgram(gl, vs, fs));
+  const started = startProgram(gl, vs, fs);
+  return started ? finishProgram(gl, started) : null;
 }
 
 let shared: SharedRenderer | null = null;

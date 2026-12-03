@@ -33,9 +33,11 @@ const BLOCKED_OPEN_EXTS: &[&str] = &[
     "exe", "com", "bat", "cmd", "msi", "msix", "msp", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta",
     "scr", "pif", "cpl", "lnk", "url", "reg", "inf", "jar", "dll", "sys", "appx", "appxbundle", "application",
     "gadget", "msc", "sct", "shb", "shs", "ws", "xbap", "library-ms", "settingcontent-ms", "sh", "app", "command",
-    // macOS: installers, Terminal launchers, Automator and script bundles
-    "pkg", "mpkg", "tool", "terminal", "workflow", "action", "scpt", "scptd", "osax", "prefpane",
 ];
+
+/// macOS only: installers, Terminal launchers, Automator and script bundles.
+#[cfg(target_os = "macos")]
+const BLOCKED_OPEN_EXTS_MAC: &[&str] = &["pkg", "mpkg", "tool", "terminal", "workflow", "action", "scpt", "scptd", "osax", "prefpane"];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -527,6 +529,10 @@ pub fn write_file(roots: &[PathBuf], raw: &str, bytes: &[u8]) -> AppResult<OneDr
 
 pub fn open_allowed(p: &Path) -> bool {
     let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    if BLOCKED_OPEN_EXTS_MAC.contains(&ext.as_str()) {
+        return false;
+    }
     !BLOCKED_OPEN_EXTS.contains(&ext.as_str())
 }
 

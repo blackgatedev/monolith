@@ -50,7 +50,9 @@
   } catch (_) { /* keep going without it */ }
 
   // ── Gateway socket, server → client only (Network.webSocket*) ────────────
-  const GATEWAY = /^wss:\/\/gateway[a-z0-9-]*\.discord\.gg\//i;
+  // Tested against the socket's own `url` (parsed and normalized by the browser, like the URL the
+  // DevTools protocol reports), not the string the app passed in: the app may build it without a path.
+  const GATEWAY = /^wss:\/\/gateway[a-z0-9-]*\.discord\.gg(?:[:\/?#]|$)/i;
   const base64 = (buffer) => {
     const bytes = new Uint8Array(buffer);
     let s = '';
@@ -77,7 +79,7 @@
   window.WebSocket = new Proxy(NativeSocket, {
     construct(target, args, newTarget) {
       const socket = Reflect.construct(target, args, newTarget);
-      try { const url = String(args[0]); if (GATEWAY.test(url)) tap(socket, url); } catch (_) { /* never break the app */ }
+      try { const url = String(socket.url || args[0]); if (GATEWAY.test(url)) tap(socket, url); } catch (_) { /* never break the app */ }
       return socket;
     },
   });
@@ -139,6 +141,8 @@
   // Discord settings), as WebView2's NotificationReceived does on Windows.
   const notices = new Map();
   let noticeCount = 0;
+  // Ids are unique across page loads: a popup of the previous load may still be on screen.
+  const noticeRun = Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, '') || 'x';
   const emit = (target, type) => {
     try {
       const e = new Event(type);
@@ -158,13 +162,15 @@
       this.data = o.data === undefined ? null : o.data;
       this.silent = !!o.silent;
       this.onclick = this.onclose = this.onshow = this.onerror = null;
-      this.__id = 'n' + ++noticeCount;
+      this.__id = 'n' + noticeRun + ++noticeCount;
       if (notices.size >= 32) notices.delete(notices.keys().next().value);
       notices.set(this.__id, this);
       post('Monolith.notification', { id: this.__id, title: this.title, body: this.body, icon: this.icon });
       setTimeout(() => emit(this, 'show'), 0);
     }
-    close() { if (notices.delete(this.__id)) emit(this, 'close'); }
+    // The notice stays known after the app closes it (apps do that after a few seconds): the Monolith
+    // popup can outlive it, and a click there must still reach `onclick`.
+    close() { if (!this.__closed) { this.__closed = true; emit(this, 'close'); } }
     static get permission() { return 'granted'; }
     static get maxActions() { return 0; }
     static requestPermission(callback) {

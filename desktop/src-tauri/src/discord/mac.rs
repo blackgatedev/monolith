@@ -33,10 +33,9 @@ const FILE_CHUNK: usize = 384 * 1024;
 /// A Safari user agent. WKWebView's own omits the `Version/… Safari/…` part, and the web app then
 /// does not recognise the browser.
 pub fn user_agent() -> String {
-    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
-    let safari = match v.majorVersion {
-        m if m >= 26 => format!("{m}.{}", v.minorVersion),
-        15 => "18.6".to_string(),
+    let safari = match crate::mac::os_version() {
+        (major, minor) if major >= 26 => format!("{major}.{minor}"),
+        (15, _) => "18.6".to_string(),
         _ => "17.6".to_string(),
     };
     format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{safari} Safari/605.1.15")
@@ -163,6 +162,15 @@ async fn run<R: Runtime>(w: &Webview<R>, method: &str, params: &str) -> Result<S
         "Page.navigate" => {
             let url: url::Url = text("url").parse().map_err(|_| "Page.navigate: bad url".to_string())?;
             w.navigate(url).map_err(|_| "Page.navigate failed".to_string())?;
+            // Without the hook nothing is observed and nothing says so: make that visible in the log.
+            let w = w.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                let missing = "return location.hostname.slice(-11)==='discord.com'&&!window.__mnl;";
+                if let Ok(Some(Value::Bool(true))) = page(&w, missing).await {
+                    tracing::warn!("discord: the page hook is not installed, so nothing can be observed");
+                }
+            });
             Ok("{}".into())
         }
         "Runtime.evaluate" => {

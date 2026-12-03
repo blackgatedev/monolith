@@ -14,7 +14,6 @@ use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKUserContentContro
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 /// Set once the Tauri event loop is up. Helpers that hop to the main thread check it first, so
 /// unit tests (no run loop) never wait on a main queue that nobody drains.
@@ -24,45 +23,133 @@ pub fn mark_app_running() {
     APP_RUNNING.store(true, Ordering::SeqCst);
 }
 
+/// The macOS major version as the system reports it to this build. An app built with an SDK older
+/// than macOS 26 is told "16" on macOS 26 (and keeps the older window look there).
+pub fn os_major_reported() -> isize {
+    objc2::rc::autoreleasepool(|_| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion)
+}
+
+/// (major, minor) of the real macOS version: 16 and up, as reported to older-SDK builds, are 26 and up.
+pub fn os_version() -> (isize, isize) {
+    objc2::rc::autoreleasepool(|_| {
+        let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        let major = if (16..26).contains(&v.majorVersion) { v.majorVersion + 10 } else { v.majorVersion };
+        (major, v.minorVersion)
+    })
+}
+
+/// Centre the window buttons on the 40 px titlebar line. macOS 26 draws larger buttons about 3.5 px
+/// higher than macOS 14 / 15 for the same inset (measured on screenshots of both), so the inset from
+/// tauri.macos.conf.json is corrected for it before the window is created. Only builds that get the
+/// macOS 26 window look need it, which is exactly those the system reports "26" to.
+pub fn tune_window(config: &mut tauri::Config) {
+    if os_major_reported() < 26 {
+        return;
+    }
+    for window in config.app.windows.iter_mut().filter(|w| w.label == "main") {
+        if let Some(position) = window.traffic_light_position.as_mut() {
+            position.y += 3.5;
+        }
+    }
+}
+
+/// NSActivityUserInitiatedAllowingIdleSystemSleep
+const ACTIVITY_NO_APP_NAP: u64 = 0x00EF_FFFF;
+
+/// Keep Monolith out of App Nap for as long as it runs. Closed to the menu bar it has no visible
+/// window, and macOS would then slow its timers and network to a crawl, while sync, notifications,
+/// calendar feeds and the local MCP server are exactly what must keep working there (Windows has no
+/// such throttling). The Mac itself can still go to sleep. Call once at startup.
+pub fn stay_active_in_background() {
+    unsafe {
+        let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+        let reason = nsstr("Sync, notifications and AI tools keep running while the window is closed");
+        let activity: Option<Retained<AnyObject>> = msg_send![info, beginActivityWithOptions: ACTIVITY_NO_APP_NAP, reason: &*reason];
+        // The activity lasts as long as its token: keep it for the life of the process.
+        std::mem::forget(activity);
+    }
+}
+
 fn nsstr(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
 // ── Power and session events ───────────────────────────────────────────────
 
+struct PowerObserverIvars {
+    sink: Box<dyn Fn(&'static str)>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; both notification centres deliver on the
+    // thread that registered, which is the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MonolithPowerObserver"]
+    #[ivars = PowerObserverIvars]
+    struct PowerObserver;
+
+    impl PowerObserver {
+        #[unsafe(method(monolithWillSleep:))]
+        fn will_sleep(&self, _note: *mut AnyObject) {
+            (self.ivars().sink)("suspend");
+        }
+
+        #[unsafe(method(monolithDidWake:))]
+        fn did_wake(&self, _note: *mut AnyObject) {
+            (self.ivars().sink)("resume");
+        }
+
+        #[unsafe(method(monolithScreenLocked:))]
+        fn screen_locked(&self, _note: *mut AnyObject) {
+            (self.ivars().sink)("lock");
+        }
+
+        #[unsafe(method(monolithScreenUnlocked:))]
+        fn screen_unlocked(&self, _note: *mut AnyObject) {
+            (self.ivars().sink)("unlock");
+        }
+    }
+);
+
+/// NSNotificationSuspensionBehaviorDeliverImmediately
+const DELIVER_IMMEDIATELY: usize = 4;
+
 /// Sleep, wake, screen lock and unlock, as 'suspend' | 'resume' | 'lock' | 'unlock'. Call on the main
-/// thread; the observers live for the rest of the process.
+/// thread; the observer lives for the rest of the process.
 pub fn observe_power(sink: impl Fn(&'static str) + 'static) {
-    let sink = Arc::new(sink);
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let observer = mtm.alloc::<PowerObserver>().set_ivars(PowerObserverIvars { sink: Box::new(sink) });
+    let observer: Retained<PowerObserver> = unsafe { msg_send![super(observer), init] };
+    let nothing = std::ptr::null::<AnyObject>();
     unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let workspace_center: *mut AnyObject = msg_send![workspace, notificationCenter];
-        // Lock and unlock are only announced on the distributed centre.
+        let _: () = msg_send![workspace_center, addObserver: &*observer, selector: sel!(monolithWillSleep:), name: NSWorkspaceWillSleepNotification, object: nothing];
+        let _: () = msg_send![workspace_center, addObserver: &*observer, selector: sel!(monolithDidWake:), name: NSWorkspaceDidWakeNotification, object: nothing];
+        // Lock and unlock are only announced on the distributed centre. By default AppKit holds
+        // distributed notifications back while the app is not the active one, and Monolith rarely is
+        // at the moment the screen locks: ask for immediate delivery, so "lock" arrives at lock time.
         let distributed: *mut AnyObject = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
-        let (locked, unlocked) = (nsstr("com.apple.screenIsLocked"), nsstr("com.apple.screenIsUnlocked"));
-        let watched: [(*mut AnyObject, &NSString, &'static str); 4] = [
-            (workspace_center, NSWorkspaceWillSleepNotification, "suspend"),
-            (workspace_center, NSWorkspaceDidWakeNotification, "resume"),
-            (distributed, &locked, "lock"),
-            (distributed, &unlocked, "unlock"),
+        let _: () = msg_send![
+            distributed,
+            addObserver: &*observer,
+            selector: sel!(monolithScreenLocked:),
+            name: &*nsstr("com.apple.screenIsLocked"),
+            object: nothing,
+            suspensionBehavior: DELIVER_IMMEDIATELY
         ];
-        for (center, name, event) in watched {
-            if center.is_null() {
-                continue;
-            }
-            let sink = sink.clone();
-            let block = block2::RcBlock::new(move |_note: *mut AnyObject| (*sink)(event));
-            let token: Option<Retained<AnyObject>> = msg_send![
-                center,
-                addObserverForName: name,
-                object: std::ptr::null::<AnyObject>(),
-                queue: std::ptr::null::<AnyObject>(),
-                usingBlock: &*block
-            ];
-            // Dropping the token would not unregister it, but keep it anyway: it owns the block.
-            std::mem::forget(token);
-        }
+        let _: () = msg_send![
+            distributed,
+            addObserver: &*observer,
+            selector: sel!(monolithScreenUnlocked:),
+            name: &*nsstr("com.apple.screenIsUnlocked"),
+            object: nothing,
+            suspensionBehavior: DELIVER_IMMEDIATELY
+        ];
     }
+    // The centres do not retain their observers.
+    std::mem::forget(observer);
 }
 
 // ── Attention state (Focus, fullscreen, presenting) ────────────────────────
@@ -92,7 +179,8 @@ const PRESENTATION_FULL_SCREEN: usize = 1 << 10;
 /// Safe from any thread. The fullscreen check runs on the main thread (AppKit), and only once the app
 /// is up.
 pub fn attention() -> Attention {
-    let mut a = Attention { focus: focus_on(), ..Default::default() };
+    // Called on worker threads, which have no autorelease pool of their own.
+    let mut a = Attention { focus: objc2::rc::autoreleasepool(|_| focus_on()), ..Default::default() };
     a.presenting = unsafe { CGDisplayIsInMirrorSet(CGMainDisplayID()) != 0 };
     if APP_RUNNING.load(Ordering::SeqCst) {
         // "The presentation options currently in effect for the system", i.e. those of the active app.
@@ -109,8 +197,8 @@ pub fn attention() -> Attention {
 
 /// macOS has no public API that tells an ordinary app whether a Focus is on, so this reads the two
 /// places that reflect it and treats anything unreadable as "don't know":
-/// 1. `~/Library/DoNotDisturb/DB/Assertions.json` lists the active Focus assertions (newer systems
-///    only let apps with Full Disk Access read it);
+/// 1. `~/Library/DoNotDisturb/DB/Assertions.json` lists Focus that was switched on by hand (newer
+///    systems only let apps with Full Disk Access read it);
 /// 2. Control Center shows its Focus item in the menu bar while a Focus is on, and records that in
 ///    its preferences. If the user pinned the item ("Always Show"), this says nothing.
 fn focus_on() -> Option<bool> {
@@ -121,13 +209,21 @@ fn focus_on() -> Option<bool> {
                 let active = v.get("data").and_then(|d| d.as_array()).is_some_and(|stores| {
                     stores.iter().any(|s| s.get("storeAssertionRecords").and_then(|r| r.as_array()).is_some_and(|r| !r.is_empty()))
                 });
-                return Some(active);
+                // The file lists Focus that was switched on by hand. A scheduled Focus is not in it, so
+                // "nothing here" is not yet "off": let the menu bar item decide.
+                if active {
+                    return Some(true);
+                }
             }
         }
     }
     let domain = nsstr("com.apple.controlcenter");
     let defaults = objc2_foundation::NSUserDefaults::initWithSuiteName(objc2_foundation::NSUserDefaults::alloc(), Some(&domain))?;
     let visible = defaults.objectForKey(&nsstr("NSStatusItem Visible FocusModes"))?;
+    let is_number: bool = unsafe { msg_send![&*visible, isKindOfClass: class!(NSNumber)] };
+    if !is_number {
+        return None;
+    }
     let visible: bool = unsafe { msg_send![&*visible, boolValue] };
     // The item's menu bar setting (per host): 2 or unset = "Show When Active", 18 = "Always Show",
     // 8 = "Don't Show". Only "when active" makes its visibility say anything about Focus.
@@ -165,14 +261,21 @@ const BEHAVIOR_IGNORES_CYCLE: usize = 1 << 6;
 const BEHAVIOR_FULLSCREEN_AUXILIARY: usize = 1 << 8;
 /// NSStatusWindowLevel: above ordinary and floating windows, below the menu bar's menus.
 const STATUS_WINDOW_LEVEL: isize = 25;
+/// NSTrackingMouseEnteredAndExited | MouseMoved | ActiveAlways | InVisibleRect
+const TRACK_ALWAYS: usize = 0x01 | 0x02 | 0x80 | 0x200;
 
-/// Make a card window behave like a system notification: on every Space, above other apps'
-/// windows, out of Mission Control and the window cycle, and still there when Monolith is in the
-/// background. Main thread only. (Focus is handled by `focusable(false)` on the builder.)
+/// Make a card window behave like a system notification (main thread only):
+/// * on every Space, above other apps' windows, out of Mission Control and the window cycle, and still
+///   there while Monolith is in the background;
+/// * clicking it does not make Monolith the active app or take the keyboard away from the app the
+///   user is working in (what WS_EX_NOACTIVATE gives the cards on Windows). AppKit has that as a
+///   window flag behind `_setPreventsActivation:`, the same flag a non-activating panel sets;
+/// * hover works although the card is never the key window: WebKit only tracks the mouse in the key
+///   window (with overlay scrollbars), and the card's close button appears on hover.
 ///
 /// # Safety
-/// `ns_window` must be a live NSWindow.
-pub unsafe fn style_popup(ns_window: *mut c_void) {
+/// `ns_window` must be a live NSWindow and `webview` the WKWebView inside it (or null).
+pub unsafe fn style_popup(ns_window: *mut c_void, webview: *mut c_void) {
     let window = ns_window as *mut AnyObject;
     if window.is_null() {
         return;
@@ -183,6 +286,52 @@ pub unsafe fn style_popup(ns_window: *mut c_void) {
     let _: () = msg_send![window, setHidesOnDeactivate: false];
     let _: () = msg_send![window, setLevel: STATUS_WINDOW_LEVEL];
     let _: () = msg_send![window, setHasShadow: true];
+    let _: () = msg_send![window, setAcceptsMouseMovedEvents: true];
+    let can_prevent: bool = msg_send![window, respondsToSelector: sel!(_setPreventsActivation:)];
+    if can_prevent {
+        let _: () = msg_send![window, _setPreventsActivation: true];
+    } else {
+        tracing::warn!("notify: this macOS has no window activation flag; clicking a card will activate Monolith");
+    }
+
+    let webview = webview as *mut AnyObject;
+    if !webview.is_null() {
+        // InVisibleRect makes AppKit keep the area in step with the view, so the rect itself is ignored.
+        let alloc: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSTrackingArea), alloc];
+        let area: Option<Retained<AnyObject>> = msg_send![
+            alloc,
+            initWithRect: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+            options: TRACK_ALWAYS,
+            owner: webview,
+            userInfo: std::ptr::null::<AnyObject>()
+        ];
+        if let Some(area) = area {
+            let _: () = msg_send![webview, addTrackingArea: &*area];
+        }
+    }
+}
+
+/// Put a card on screen without making it the key window (it refuses that anyway, and asking makes
+/// AppKit log a warning each time).
+///
+/// # Safety
+/// `ns_window` must be a live NSWindow. Main thread only.
+pub unsafe fn show_popup(ns_window: *mut c_void) {
+    let window = ns_window as *mut AnyObject;
+    if !window.is_null() {
+        let _: () = msg_send![window, orderFrontRegardless];
+    }
+}
+
+/// A card changed size: the shadow of a transparent window is only recomputed on request.
+///
+/// # Safety
+/// `ns_window` must be a live NSWindow. Main thread only.
+pub unsafe fn popup_resized(ns_window: *mut c_void) {
+    let window = ns_window as *mut AnyObject;
+    if !window.is_null() {
+        let _: () = msg_send![window, invalidateShadow];
+    }
 }
 
 // ── Save a webview as PDF (the counterpart of WebView2's PrintToPdf) ───────

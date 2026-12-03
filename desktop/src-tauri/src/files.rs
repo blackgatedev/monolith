@@ -129,6 +129,11 @@ fn header(req: &tauri::ipc::Request<'_>, key: &str) -> Option<String> {
 }
 
 fn save_dialog<R: Runtime>(app: &AppHandle<R>, title: &str, name: &str, filters: &[SaveFilter]) -> Option<PathBuf> {
+    // QA builds only (CI smoke run): no dialog, exports go straight into the given folder.
+    #[cfg(feature = "qa")]
+    if let Some(dir) = std::env::var_os("MONOLITH_QA_SAVE_DIR") {
+        return Some(PathBuf::from(dir).join(sanitize_file_name(name)));
+    }
     use tauri_plugin_dialog::DialogExt;
     let mut d = app.dialog().file().set_title(title).set_file_name(sanitize_file_name(name));
     for f in filters {

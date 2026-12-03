@@ -109,8 +109,8 @@ jobs:
           if-no-files-found: warn
 
   macos-dmg:
-    # Intel runner: it cross-compiles the Apple silicon half, and that pool is rarely the busy one.
-    runs-on: macos-15-intel
+    # As release.yml builds it (an Intel runner takes about three times as long for this).
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -174,3 +174,49 @@ jobs:
           name: Monolith-macOS-unsigned
           path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+  # The installer as a user gets it, on the other kind of Mac: built on Apple silicon with the newest
+  # SDK above, installed and started here on Intel and macOS 15.
+  macos-dmg-launch:
+    needs: macos-dmg
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Monolith-macOS-unsigned
+          path: dmg
+      - name: Install from the disk image and launch
+        shell: bash
+        run: |
+          set -u
+          mkdir -p shots
+          DMG="$(ls dmg/*.dmg | head -1)"
+          # A download from a browser carries the quarantine flag: this is what Gatekeeper looks at.
+          xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$DMG" || true
+          hdiutil attach "$DMG" -nobrowse -noautoopen | tee shots/attach.txt
+          VOL="$(grep -o '/Volumes/.*' shots/attach.txt | head -1)"
+          mkdir -p "$HOME/Applications"
+          cp -R "$VOL/Monolith.app" "$HOME/Applications/"
+          hdiutil detach "$VOL" -force || true
+          APP="$HOME/Applications/Monolith.app"
+          { echo "--- gatekeeper (an ad-hoc signature is expected to be rejected until the user confirms)"; spctl -a -vv "$APP" 2>&1 || true
+            echo "--- signature"; codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 || echo "SIGNATURE INVALID"
+            echo "--- quarantine on the copied app"; xattr -l "$APP" 2>&1 | head -5; } | tee shots/gatekeeper.txt
+          # What "Open Anyway" in System Settings amounts to.
+          xattr -dr com.apple.quarantine "$APP" || true
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+          file "$APP/Contents/MacOS/$EXE" | tee shots/binary.txt
+          MONOLITH_TRACE="$PWD/shots/trace.log" "$APP/Contents/MacOS/$EXE" > shots/stdout.log 2>&1 &
+          PID=$!
+          sleep 7; screencapture -x shots/01-after-7s.png || true
+          sleep 9; screencapture -x shots/02-after-16s.png || true
+          if ! kill -0 "$PID" 2>/dev/null; then echo "the installed app is not running"; cat shots/stdout.log; exit 1; fi
+          ps -o pid,rss,%cpu,etime,command -p "$PID" | tee -a shots/binary.txt
+          grep -q 'SIGNATURE INVALID' shots/gatekeeper.txt && { echo "the app's signature does not verify"; exit 1; }
+          kill "$PID" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-installed-app
+          path: shots
+          if-no-files-found: warn

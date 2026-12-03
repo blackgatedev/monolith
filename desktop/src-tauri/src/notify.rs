@@ -376,21 +376,40 @@ fn work_area<R: Runtime>(app: &AppHandle<R>) -> Option<(Rect, f64)> {
     }
     #[cfg(not(windows))]
     {
-        let m = app.get_window("main")?.current_monitor().ok().flatten()?;
+        // A window that is closed to the menu bar may not report a screen: fall back to the primary one.
+        let main = app.get_window("main")?;
+        let m = main.current_monitor().ok().flatten().or_else(|| main.primary_monitor().ok().flatten())?;
         let a = m.work_area();
         Some((Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 }, m.scale_factor()))
     }
 }
 
-fn apply<R: Runtime>(w: &WebviewWindow<R>, r: Rect, show: bool) {
+/// `scale` is the scale factor of the monitor `r` was computed for (`r` is in its physical pixels).
+fn apply<R: Runtime>(w: &WebviewWindow<R>, r: Rect, show: bool, scale: f64) {
     #[cfg(windows)]
     {
+        let _ = scale;
         if let Ok(h) = w.hwnd() {
             win::set_rect(h.0 as _, r.x, r.y, r.w, r.h, show);
         }
     }
-    #[cfg(not(windows))]
+    // macOS: in points. A physical size or position would be converted with the scale of the screen the
+    // card is on right now, which is the wrong one when it moves between a Retina and a non-Retina display.
+    #[cfg(target_os = "macos")]
     {
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let _ = w.set_size(tauri::LogicalSize::new((r.w as f64 / s).max(1.0), (r.h as f64 / s).max(1.0)));
+        let _ = w.set_position(tauri::LogicalPosition::new(r.x as f64 / s, r.y as f64 / s));
+        let _ = w.with_webview(move |pw| unsafe {
+            if show {
+                crate::mac::show_popup(pw.ns_window());
+            }
+            crate::mac::popup_resized(pw.ns_window());
+        });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = scale;
         let _ = w.set_size(tauri::PhysicalSize::new(r.w.max(1) as u32, r.h.max(1) as u32));
         let _ = w.set_position(tauri::PhysicalPosition::new(r.x, r.y));
         if show {
@@ -449,9 +468,8 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, slot: usize) -> tauri::Result<Webv
     }
     let w = b.build()?;
     #[cfg(target_os = "macos")]
-    if let Ok(ptr) = w.ns_window() {
-        let ptr = ptr as usize;
-        let _ = w.run_on_main_thread(move || unsafe { crate::mac::style_popup(ptr as *mut std::ffi::c_void) });
+    {
+        let _ = w.with_webview(|pw| unsafe { crate::mac::style_popup(pw.ns_window(), pw.inner()) });
     }
     #[cfg(windows)]
     if let Ok(h) = w.hwnd() {
@@ -532,7 +550,7 @@ fn relayout<R: Runtime>(app: &AppHandle<R>) {
         match op {
             Op::Place { slot, rect, show } => {
                 if let Some(w) = app.get_webview_window(&label(slot)) {
-                    apply(&w, rect, show);
+                    apply(&w, rect, show, s);
                 }
             }
             Op::Hide { slot } => {

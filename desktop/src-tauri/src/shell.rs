@@ -10,7 +10,8 @@
 //!   themselves at sign-in.
 //! * macOS: the "tray" is the menu bar icon; the Dock icon and a second launch reopen a window that
 //!   was closed to it (`RunEvent::Reopen` in lib.rs), and ⌘Q in the app menu takes the same flushing
-//!   exit as the tray's Quit.
+//!   exit as the tray's Quit. Quit from the Dock menu, logout and shutdown end the app through AppKit
+//!   directly: the exit backup still runs, the webview flush does not (like a session end on Windows).
 
 use crate::store::Store;
 use crate::util::{now_ms, AppResult};

@@ -14,7 +14,7 @@ npm run app:dev            # = tauri dev (starts Vite on :1420 via beforeDevComm
 # Vite already running on :1420? Reuse it:
 npx tauri dev --config '{"build":{"beforeDevCommand":""}}'
 npx tauri build --debug    # debug installer/exe in src-tauri/target/debug
-npm run app:build          # release (NSIS + MSI) in src-tauri/target/release/bundle
+npm run app:build          # release in src-tauri/target/release/bundle (NSIS + MSI on Windows, .app + .dmg on macOS)
 cd src-tauri && cargo test # store, backup round-trip, MCP and OAuth tests
 ```
 
@@ -37,10 +37,13 @@ Rust: `export PATH="$HOME/.cargo/bin:$PATH"` in Git Bash. Logs: `RUST_LOG=monoli
 | `src/notify.rs` | Custom popup window `notify`, focus detection (Focus Assist / DND / fullscreen) |
 | `src/aitools.rs` | Skill + MCP config install for Claude Code, Codex, Cursor, Gemini CLI, Claude Desktop |
 | `src/power.rs` | `power://event` (suspend/resume/lock/unlock), `app_device_name` |
+| `src/mac.rs` | macOS only: the native counterpart of the `win` modules (power and lock events, Focus / fullscreen state, popup window behaviour, PDF export, page-to-Rust messages) |
+| `src/qa.rs` | `qa` feature only: commands for the CI smoke run (never in release builds) |
 | `icons/make_spark.py` | Draws the 1024 px spark; then `npx tauri icon icons/spark-1024.png` |
 | `scripts/mcp-test.sh` | curl smoke test for the running MCP endpoint |
 
-Data lives in `app_data_dir` (`%APPDATA%\app.monolith.desktop` on Windows):
+Data lives in `app_data_dir` (`%APPDATA%\app.monolith.desktop` on Windows,
+`~/Library/Application Support/app.monolith.desktop` on macOS):
 `monolith.db` (WAL), `assets/<sha[0..2]>/<sha256>`, `backups/`.
 
 ## Store
@@ -222,6 +225,46 @@ v0.2.1/0.2.2 hang root cause: `-webkit-app-region: drag/no-drag` CSS. wry enable
 non-client region support, which turns every drag rectangle into a native child HWND on the UI
 thread. Animating anything inside the region (the tour camera, titlebar pills) caused up to
 12k `WM_WINDOWPOSCHANGING`/s. Don't use `app-region`; use `data-tauri-drag-region`.
+
+## macOS
+
+The Mac app is the same app as the Windows one. `tauri.macos.conf.json` is merged over
+`tauri.conf.json` on macOS and holds everything that differs in configuration; the code that differs
+sits behind `cfg(target_os = "macos")`, mostly in `src/mac.rs` and `src/discord/mac.rs`.
+
+| Windows | macOS |
+|---|---|
+| Frameless window, caption buttons drawn by the page | Native window with the title bar overlaid (`titleBarStyle: Overlay`): macOS draws the traffic lights, and the page keeps its top-left corner clear of them (`lib/platform.ts`, `data-mac-window`) |
+| WebView2 (Chromium) | WKWebView (WebKit), macOS 14+. The CSS build targets both engines (`vite.config.ts`) |
+| Tray icon | Menu bar icon (`icons/tray-mac.png`, a template image). Left click toggles the window and right click opens the menu, as on Windows |
+| A second launch reveals the window | So does the Dock icon (`RunEvent::Reopen`) |
+| Tray > Quit flushes, then exits | So does ⌘Q: the app menu's Quit calls the same `shell::quit` |
+| `WM_POWERBROADCAST`, `WM_WTSSESSION_CHANGE` | NSWorkspace sleep / wake, `com.apple.screenIsLocked` / `Unlocked` |
+| Focus Assist (WNF state), `SHQueryUserNotificationState` | `mac::attention`: fullscreen and presenting are exact; Focus is best effort, because macOS has no public API for it (see `focus_on`) |
+| Acrylic popup windows, `WS_EX_NOACTIVATE` | Transparent windows over a HUD material (needs `macOSPrivateApi`), `focusable(false)`, on every Space |
+| `PrintToPdf` | `NSPrintOperation` of the webview, saved to the file with no panel |
+| OneDrive roots from the registry, placeholder attributes | `~/Library/CloudStorage/OneDrive-*`, the dataless file flag |
+| Discord through the DevTools protocol | The same calls and events, answered by `discord/mac.rs` with a hook inside the page (`discord/hook.js`) |
+| NSIS installer, `latest.json` | Universal `.dmg` (`dmg/` holds the installer window artwork), `.app.tar.gz` entries in the same `latest.json` |
+
+Not ported, on purpose: `stack.rs` (stack samples and wait chains of a blocked UI thread) and the
+window-message counters in `trace.rs` are Win32 diagnostics. The watchdog itself runs everywhere.
+
+Signing: `signingIdentity: "-"` signs ad hoc. The release workflow switches to a Developer ID
+certificate and notarizes when the `APPLE_*` secrets exist (see `.github/workflows/release.yml`).
+An ad-hoc signature changes with every build, so the Keychain may ask again for the stored secrets
+after an update; a Developer ID signature does not have that problem.
+
+### Checking a change without a Mac
+
+`ci.yml` runs on every push to a `contributor/*` branch. Its `macos` jobs run `cargo test`, build a
+debug `Monolith.app` with `--features qa` and a QA identifier, and run `scripts/mac-smoke.sh`: the
+app is launched on the runner and `scripts/mac-smoke.js` walks a new profile through first run, a
+page, search, settings, popups, a PDF export and the Discord sign-in page, exercising the Discord
+backend as far as it goes without an account. Screenshots, the PDF and the trace log are uploaded as
+the `macos-smoke-*` artifacts; `macos-dmg` uploads the unsigned universal installer and a picture of
+its window. The smoke script refuses the production identifier, because it starts from an empty
+profile.
 
 ## Background mode (tray, autostart, close-to-tray)
 

@@ -666,10 +666,22 @@ fn permission(kind: PermissionKind) -> PermissionResponse {
 
 const DEFAULT_SIZE: (u32, u32) = (1280, 820);
 
+/// The size before the panel has been shown once, in physical pixels. On a Retina Mac that many
+/// physical pixels would be a 640 x 410 page, too narrow for the app's normal layout (actions find
+/// elements in it), so there the default is taken in points.
+fn default_size<R: Runtime>(app: &AppHandle<R>) -> (u32, u32) {
+    #[cfg(target_os = "macos")]
+    if let Some(scale) = app.get_window("main").and_then(|w| w.scale_factor().ok()).filter(|s| *s > 1.0) {
+        return ((DEFAULT_SIZE.0 as f64 * scale).round() as u32, (DEFAULT_SIZE.1 as f64 * scale).round() as u32);
+    }
+    let _ = app;
+    DEFAULT_SIZE
+}
+
 /// Offscreen placement at a real size: the page keeps a normal layout (actions need coordinates) and
 /// stays "visible" to WebView2, so the app behaves like a foreground tab.
 fn offscreen<R: Runtime>(app: &AppHandle<R>) -> tauri::Rect {
-    let (w, h) = state(app).size.lock().unwrap_or(DEFAULT_SIZE);
+    let (w, h) = state(app).size.lock().unwrap_or_else(|| default_size(app));
     tauri::Rect { position: PhysicalPosition::new(-(w as i32) - 64, 0).into(), size: PhysicalSize::new(w, h).into() }
 }
 

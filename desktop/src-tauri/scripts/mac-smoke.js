@@ -36,7 +36,42 @@
     log(`JS-REJECTION ${String((r && (r.message || r)) || 'unknown').slice(0, 300)}`);
   });
 
-  if (label !== 'main') return; // popup cards only report their errors
+  for (const level of ['error', 'warn']) {
+    const original = console[level];
+    console[level] = function () {
+      try { log(`console.${level} ${[...arguments].map((a) => (a && a.message) || String(a)).join(' ').slice(0, 400)}`); } catch { /* ignore */ }
+      return original.apply(this, arguments);
+    };
+  }
+
+  if (label !== 'main') {
+    // Popup cards report their errors, plus what the shell script's pointer probe makes them see.
+    let moved = false;
+    document.addEventListener('mousemove', () => {
+      if (moved) return;
+      moved = true;
+      const close = document.querySelector('.mn-ncard__close');
+      setTimeout(() => log(`card saw the pointer; close button opacity=${close ? getComputedStyle(close).opacity : '(none)'} hover=${!!document.querySelector('.mn-ncard:hover')}`), 250);
+    }, true);
+    document.addEventListener('click', (e) => log(`card click on ${e.target && e.target.closest && e.target.closest('.mn-ncard__close') ? 'close' : 'body'}`), true);
+    return;
+  }
+
+  // Watch the intro from the first moment: when it mounts, in which mode, and when it leaves.
+  const started = performance.now();
+  const intro = { seen: -1, gone: -1, mode: '', canvas: false };
+  const introWatch = setInterval(() => {
+    const el = document.querySelector('.mn-intro');
+    const now = Math.round(performance.now() - started);
+    if (el) {
+      if (intro.seen < 0) intro.seen = now;
+      intro.mode = el.dataset.mode || 'full';
+      intro.canvas = intro.canvas || !!el.querySelector('canvas');
+    } else if (intro.seen >= 0 && intro.gone < 0) {
+      intro.gone = now;
+      clearInterval(introWatch);
+    }
+  }, 40);
 
   const q = (s) => document.querySelector(s);
   const setValue = (el, v) => {
@@ -64,14 +99,17 @@
     const platform = await invoke('app_platform').catch(() => '?');
     log(`platform ${platform}`);
 
-    // 1. Intro (WebGL scene) while the store boots.
-    await sleep(2500);
-    log(`intro root=${!!q('.intro-root')} canvas=${rect(q('.intro-root canvas'))}`);
+    // 1. Intro (WebGL scene) while the store boots: picture it about a second in.
+    await waitFor(() => intro.seen >= 0, 8000, 'the intro');
+    await sleep(1100);
     step('intro');
 
     // 2. Sign-in screen → offline profile.
     const tab = await waitFor(() => [...document.querySelectorAll('.mn-auth__tab')].find((b) => /offline/i.test(b.textContent || '')), 60000, 'the sign-in screen');
     if (!tab) { step('done'); return; }
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    log(`intro mounted at ${intro.seen} ms, left at ${intro.gone} ms, mode=${intro.mode || '(never seen)'} canvas=${intro.canvas} | system reduce-motion=${reduce} html[data-reduce-motion]=${document.documentElement.dataset.reduceMotion}`);
+    if (!reduce && intro.mode !== 'full') fail(`the intro did not run its WebGL scene (mode=${intro.mode}) although reduced motion is off`);
     await sleep(1800);
     step('auth');
     await sleep(1500);
@@ -91,17 +129,33 @@
     await sleep(3500);
     log(`titlebar ${rect(bar)} padding-left=${css(bar, 'padding-left')} winctl=${!!q('.winctl')} sidebar=${rect(q('.sidebar') || q('.sb-nav'))}`);
     log(`body user-select=${css(document.body, 'user-select') || css(document.body, '-webkit-user-select')} font=${css(document.body, 'font-family').slice(0, 60)}`);
-    log(`html data-platform=${document.documentElement.dataset.platform || '(none)'}`);
+    log(`html data-mac-window=${document.documentElement.dataset.macWindow || '(none)'} sb-top=${rect(q('.sb-top'))}`);
     step('shell');
     await sleep(1500);
 
     // 4. A page in the editor.
     const row = q('.tree-node .sb-row');
-    if (row) { row.click(); await waitFor(() => q('.ProseMirror'), 8000, 'the editor'); await sleep(1800); }
+    if (row) { row.click(); await waitFor(() => q('.ProseMirror'), 30000, 'the editor'); await sleep(1800); }
     else fail('no page in the sidebar tree');
     log(`editor ${rect(q('.ProseMirror'))}`);
     step('page');
     await sleep(1500);
+
+    // 4b. The page menu's three exports, through the real UI (QA builds skip the save dialog). The
+    // files are uploaded with the screenshots; the PDF shows how WebKit paginates the print layout.
+    const menuItem = async (label) => {
+      const el = await waitFor(() => [...document.querySelectorAll('.mono-menu-item')].find((b) => (b.textContent || '').trim().startsWith(label)), 4000, `the "${label}" menu item`);
+      if (el) el.click();
+      return !!el;
+    };
+    for (const kind of ['PDF', 'Word', 'Markdown']) {
+      const button = q('button[aria-label="Page options"]');
+      if (!button) { fail('no page options button'); break; }
+      button.click();
+      if (!(await menuItem('Export')) || !(await menuItem(kind))) { press('Escape', 'Escape'); continue; }
+      await sleep(kind === 'PDF' ? 6000 : 3000);
+      log(`export ${kind}: requested`);
+    }
 
     // 5. Universal search (the handler takes Ctrl or Cmd).
     press(' ', 'Space', { ctrlKey: true });
@@ -135,8 +189,26 @@
     const focus = await invoke('notify_focus_state').catch((e) => ({ error: String(e) }));
     log(`focus-state ${JSON.stringify(focus)} hasFocus before=${focusBefore} after=${document.hasFocus()}`);
     step('notify');
+    // The shell script now probes the cards from outside (pointer, click, lock notifications).
+    await sleep(16000);
+    await invoke('notify_dismiss_all').catch(() => {});
+
+    // 8a. Close to the menu bar: the window hides, the first-time notice pops up, and the page keeps
+    // running (sync, notifications and MCP calls are answered from here while hidden).
+    const closed = await invoke('plugin:window|close', { label: 'main' }).then(() => 'ok').catch((e) => `ERR ${e}`);
+    await sleep(2500);
+    const t0 = performance.now();
+    await sleep(1000);
+    const drift = Math.round(performance.now() - t0 - 1000);
+    const hiddenShow = await invoke('notify_show', { n: { id: 'smoke-3', title: 'Maya mentioned you', body: 'While Monolith is closed to the menu bar', accent: 'default' }, opts: { respectFocus: false } }).catch((e) => ({ error: String(e) }));
+    log(`close-to-menu-bar ${closed} document.hidden=${document.hidden} 1s timer late by ${drift} ms notify_show=${JSON.stringify(hiddenShow)}`);
+    if (drift > 1500) fail(`timers are throttled while the window is hidden (a 1 s timer fired ${drift} ms late)`);
+    await sleep(2500);
+    step('closed-to-menu-bar');
     await sleep(1500);
     await invoke('notify_dismiss_all').catch(() => {});
+    await invoke('win_show').catch((e) => fail(`win_show: ${e}`));
+    await sleep(1500);
 
     // 8. Native bits that have no picture.
     log(`device-name ${await invoke('app_device_name').catch((e) => `ERR ${e}`)}`);
@@ -233,7 +305,8 @@
       });
       await check('gateway tap', async () => {
         // Any connection to the gateway gets a hello frame, signed in or not. The Rust observer logs its opcode.
-        await evalIn("(()=>{window.__qaWs=new WebSocket('wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream');window.__qaWs.binaryType='arraybuffer';window.__qaFrames=0;window.__qaWs.addEventListener('message',()=>{window.__qaFrames++});return true})()");
+        // Written without a path on purpose, the way an app may build it: the hook must still recognise it.
+        await evalIn("(()=>{window.__qaWs=new WebSocket('wss://gateway.discord.gg?encoding=json&v=9&compress=zlib-stream');window.__qaWs.binaryType='arraybuffer';window.__qaFrames=0;window.__qaWs.addEventListener('message',()=>{window.__qaFrames++});return true})()");
         await sleep(5000);
         const frames = await evalIn("(()=>{const n=window.__qaFrames;try{window.__qaWs.close()}catch(_){}return n})()");
         if (!frames) throw new Error('the page received no gateway frame (network?)');

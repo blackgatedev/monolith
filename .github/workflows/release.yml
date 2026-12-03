@@ -3,8 +3,8 @@
 #
 # windows  the NSIS installer and its updater entry
 # macos    a universal (Apple silicon + Intel) Monolith.app, the .dmg installer and the updater
-#          entries for both Mac architectures, added to the same release and the same latest.json.
-#          It runs after the Windows job so the two never write latest.json at the same time.
+#          entries for both Mac architectures, added to the same release and the same latest.json
+#          (release-macos.yml). It runs after the Windows job, with an Intel runner as the fallback.
 #
 # macOS code signing is optional. With no Apple secrets the app is ad-hoc signed: it installs and
 # updates fine, but Gatekeeper asks the user to confirm the first launch. To ship a notarized app,
@@ -72,91 +72,20 @@ jobs:
           includeUpdaterJson: true
           args: --bundles nsis
 
+  # The Mac build runs after the Windows job, so the two never write latest.json at the same time.
   macos:
     needs: windows
-    # Intel runner: it cross-compiles the Apple silicon half, and that pool is rarely the busy one.
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: macos-latest
+    secrets: inherit
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: 'desktop/src-tauri -> target'
-          key: release-macos
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Release notes from tag message
-        id: notes
-        shell: bash
-        run: |
-          git fetch --force --tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" || true
-          body="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" | sed '/^-----BEGIN PGP/,$d')"
-          [ -z "$body" ] && body="Monolith ${GITHUB_REF_NAME}"
-          { echo 'body<<__NOTES__'; echo "$body"; echo '__NOTES__'; } >> "$GITHUB_OUTPUT"
-
-      # Finder shows a sharp installer background on Retina displays only from a TIFF holding both sizes.
-      # dmg/retina.conf.json (passed with --config below) points the bundler at it.
-      - name: Installer artwork for Retina displays
-        run: tiffutil -cathidpicheck desktop/src-tauri/dmg/background.png desktop/src-tauri/dmg/background@2x.png -out desktop/src-tauri/dmg/background.tiff
-
-      # Only variables that have a value are exported: an empty APPLE_SIGNING_IDENTITY would replace the
-      # ad-hoc identity from tauri.macos.conf.json with nothing.
-      - name: Code signing setup
-        shell: bash
-        env:
-          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
-          NOTARY_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$CERTIFICATE" ] && [ -n "$SIGNING_IDENTITY" ]; then
-            {
-              echo "APPLE_CERTIFICATE=$CERTIFICATE"
-              echo "APPLE_CERTIFICATE_PASSWORD=$CERTIFICATE_PASSWORD"
-              echo "APPLE_SIGNING_IDENTITY=$SIGNING_IDENTITY"
-            } >> "$GITHUB_ENV"
-            echo "Signing with the Developer ID certificate."
-            if [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_PASSWORD" ] && [ -n "$NOTARY_TEAM_ID" ]; then
-              {
-                echo "APPLE_ID=$NOTARY_APPLE_ID"
-                echo "APPLE_PASSWORD=$NOTARY_PASSWORD"
-                echo "APPLE_TEAM_ID=$NOTARY_TEAM_ID"
-              } >> "$GITHUB_ENV"
-              echo "The app will be notarized."
-            else
-              echo "::warning::No notarization credentials: the app is signed but not notarized."
-            fi
-          else
-            echo "::notice::No Apple certificate configured: the app is ad-hoc signed. Gatekeeper asks users to confirm the first launch."
-          fi
-
-      - name: Build, sign and publish
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Lay out the installer window (background, icon positions) on CI too.
-          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
-        with:
-          projectPath: desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Monolith ${{ github.ref_name }}'
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: true
-          args: --target universal-apple-darwin --bundles app,dmg --config src-tauri/dmg/retina.conf.json
+  # Apple silicon runners are sometimes not available ("job was not acquired by Runner"). An Intel
+  # runner always is, but takes about three times as long, so it is only the fallback.
+  macos-intel:
+    needs: [windows, macos]
+    if: ${{ always() && needs.windows.result == 'success' && needs.macos.result != 'success' }}
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: macos-15-intel
+    secrets: inherit

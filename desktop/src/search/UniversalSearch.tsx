@@ -19,7 +19,7 @@ import { needlesFor, TABS, useSearch, type Group, type Item, type TabKey } from 
 import { Preview, type PreviewHandle } from './Preview';
 import { installRevealListener, revealBlock } from './reveal';
 import './search.css';
-import { keyCaps } from '@/lib/platform';
+import { keyCaps, keys } from '@/lib/platform';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const EXAMPLES = ['Search everything…', 'status:bugged in:golf', '@john edited:week', 'is:task priority:high', '"exact phrase" has:image', 'Settings: shortcuts'];
@@ -287,7 +287,7 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
         {TABS.map((t, i) => {
           const n = s.empty ? null : s.counts[t.key];
           return (
-            <button key={t.key} role="tab" aria-selected={tab === t.key} className={`us-tab ${tab === t.key ? 'on' : ''} ${n === 0 && t.key !== 'all' ? 'zero' : ''}`} onClick={() => { setTab(t.key); inputRef.current?.focus(); }} title={`Ctrl ${i + 1}`}>
+            <button key={t.key} role="tab" aria-selected={tab === t.key} className={`us-tab ${tab === t.key ? 'on' : ''} ${n === 0 && t.key !== 'all' ? 'zero' : ''}`} onClick={() => { setTab(t.key); inputRef.current?.focus(); }} title={keys(`Ctrl ${i + 1}`)}>
               {t.label}
               {n !== null && <span className="n">{n >= 80 && s.capped && t.key === 'all' ? '80+' : n}</span>}
               {tab === t.key && <motion.span layoutId="us-tab-line" className="us-tab-line" transition={reduce ? { duration: 0 } : { duration: 0.22, ease: EASE }} />}
