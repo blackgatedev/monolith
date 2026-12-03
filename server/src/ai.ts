@@ -16,7 +16,7 @@ const HISTORY_DAYS = Number(process.env.AI_HISTORY_DAYS) || 90;
 const MIN_BROADCAST_MS = 2_000;
 
 const AGENTS = new Set<AiSession['agent']>(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other']);
-const PHASES = new Set<AiSession['phase']>(['starting', 'working', 'testing', 'waiting', 'finishing']);
+const PHASES = new Set<AiSession['phase']>(['starting', 'working', 'testing', 'waiting', 'idle', 'finishing']);
 const OUTCOMES = new Set<NonNullable<AiSession['outcome']>>(['done', 'implemented_untested', 'bugged', 'blocked', 'abandoned']);
 
 /** Live bookkeeping for active sessions (latest state may be newer than the row for < 2 s). */
@@ -365,7 +365,7 @@ function sweep() {
     const s = fresher(parseRow(r));
     // An idle session (agent finished its turn: "Waiting for you") just becomes last-active, no outcome.
     // Only one that went silent while working counts as abandoned (shown as "Stopped responding").
-    if (!s.endedAt && s.updatedAt < cutoff) finish(s, s.phase === 'waiting' ? null : 'abandoned', s.summary, Math.min(now, s.updatedAt + AI_TTL_MS));
+    if (!s.endedAt && s.updatedAt < cutoff) finish(s, s.phase === 'waiting' || s.phase === 'idle' ? null : 'abandoned', s.summary, Math.min(now, s.updatedAt + AI_TTL_MS));
   }
 }
 export function pruneAiHistory() {

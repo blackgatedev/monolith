@@ -16,7 +16,7 @@ import './ai.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const WIDTH = 400;
-const PHASE_LABEL: Record<AiSession['phase'], string> = { starting: 'Starting', working: 'Working', testing: 'Testing', waiting: 'Waiting for you', finishing: 'Finishing' };
+const PHASE_LABEL: Record<AiSession['phase'], string> = { starting: 'Starting', working: 'Working', testing: 'Testing', waiting: 'Needs your input', idle: 'Idle', finishing: 'Finishing' };
 
 /** Everything the popover shows, from a live session or a last-active entry. */
 interface View {
@@ -150,8 +150,8 @@ function DetailsBody({ src, onHeight }: { src: AiDetailsSource; onHeight: (h: nu
         {v.live ? (
           <>
             <div className="ai-details-status">
-              <Spark size={13} spin={v.phase !== 'waiting'} />
-              <ShimmerText text={v.status || (v.phase ? PHASE_LABEL[v.phase] : 'Working')} still={v.phase === 'waiting'} />
+              <Spark size={13} spin={v.phase !== 'waiting' && v.phase !== 'idle'} />
+              <ShimmerText text={v.status || (v.phase ? PHASE_LABEL[v.phase] : 'Working')} still={v.phase === 'waiting' || v.phase === 'idle'} />
             </div>
             <div className="ai-details-chips">
               {v.phase && <span className={`ai-chip ai-phase p-${v.phase}`}>{PHASE_LABEL[v.phase]}</span>}

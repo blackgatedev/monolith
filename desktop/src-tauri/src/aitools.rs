@@ -407,7 +407,7 @@ pub fn shell_safe_exe(exe: &Path) -> String {
 fn hook_target(env: &Env, tool: &str) -> Option<(PathBuf, &'static [(&'static str, &'static str)])> {
     let h = &env.home;
     Some(match tool {
-        "claude-code" => (h.join(".claude").join("settings.json"), &[("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PostToolUse", "beat"), ("Stop", "stop"), ("SessionEnd", "end")]),
+        "claude-code" => (h.join(".claude").join("settings.json"), &[("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PostToolUse", "beat"), ("Stop", "stop"), ("Notification", "attention"), ("SessionEnd", "end")]),
         "codex" => (h.join(".codex").join("hooks.json"), &[("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PostToolUse", "beat"), ("Stop", "stop"), ("SessionEnd", "end")]),
         "gemini-cli" => (h.join(".gemini").join("settings.json"), &[("SessionStart", "start"), ("BeforeAgent", "prompt"), ("AfterTool", "beat"), ("AfterAgent", "stop"), ("SessionEnd", "end")]),
         // Cursor's hook format could not be verified; Claude Desktop has no hooks.

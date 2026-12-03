@@ -483,7 +483,7 @@ export interface AiSession {
    * Makes hook calls idempotent and lets an expired session be revived. Never the raw session id.
    */
   externalId?: string | null;
-  phase: 'starting' | 'working' | 'testing' | 'waiting' | 'finishing';
+  phase: 'starting' | 'working' | 'testing' | 'waiting' | 'idle' | 'finishing'; // idle = turn finished, nothing pending; waiting = needs the user
   progress: number | null; // 0..1 if known
   steps: number; // count of presence_update calls
   startedAt: Millis;

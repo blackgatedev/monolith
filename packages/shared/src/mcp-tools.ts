@@ -2036,7 +2036,7 @@ export function __agePresenceSession(id: string, ms: number) { const x = session
 // The desktop exe runs as a hook of Claude Code / Codex / Gemini CLI and calls `monolith_hook`
 // {event: prompt|beat|stop|end|start|notify, external_id, agent, task?, project?, branch?, model?}.
 // One presence row per agent session (keyed by external_id): prompts and heartbeats keep it working,
-// stop idles it ("Waiting for you"), end closes it; an expired row is revived instead of duplicated.
+// stop idles it ("Idle", or "Needs your input" when the agent asked something), a permission prompt shows "Needs your approval", end closes it; an expired row is revived instead of duplicated.
 export const HOOK_TOOL = 'monolith_hook';
 /** An expired (not explicitly finished) hook session is revived by its next event within this window. */
 const HOOK_REVIVE_MS = 12 * 3600_000;
@@ -2073,16 +2073,22 @@ async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
     hookLast.delete(ext); hookModels.delete(ext);
     return { ok: true, ended: live?.id };
   }
-  if (!['prompt', 'beat', 'stop', 'notify'].includes(ev)) throw new McpToolError(`unknown hook event: ${ev}`);
-  if (ev === 'stop' && !live) return { ok: true }; // nothing to idle
+  if (!['prompt', 'beat', 'stop', 'notify', 'attention'].includes(ev)) throw new McpToolError(`unknown hook event: ${ev}`);
+  if ((ev === 'stop' || ev === 'attention') && !live) return { ok: true }; // nothing to idle
+  // attention = the CLI is blocked on a permission prompt; its other notices (idle reminders) change nothing.
+  const approval = ev === 'attention' && a.kind === 'permission';
+  if (ev === 'attention' && !approval) return { ok: true };
+  // stop with asks = the agent's last message asked the user a question or to do something.
+  const asks = ev === 'stop' && a.asks === true;
   const working = ev === 'prompt' || ev === 'beat';
   const task = optStr(a.task) ? clean(String(a.task), 120) : null;
   const detail = task ? cleanDetail(a.detail) : null;
   const project = optStr(a.project) ? clean(String(a.project), 60) : null;
   const branch = optStr(a.branch) ? clean(String(a.branch), 80) : null;
   const model = hookModels.get(ext);
-  const status = working ? 'Working' : 'Waiting for you';
-  const phase: AiSession['phase'] = working ? 'working' : 'waiting';
+  // Only a real question/request or a permission prompt asks for the user; a finished turn is just "Idle".
+  const status = working ? 'Working' : approval ? 'Needs your approval' : asks ? 'Needs your input' : 'Idle';
+  const phase: AiSession['phase'] = working ? 'working' : approval || asks ? 'waiting' : 'idle';
   // Explicitly finished (finish_task / presence_end with a real outcome) = that work is over: new row.
   const finished = !!cur?.endedAt && !!cur.outcome && cur.outcome !== 'abandoned';
   const revivable = cur && !finished && now - (cur.endedAt ?? cur.updatedAt) < HOOK_REVIVE_MS;

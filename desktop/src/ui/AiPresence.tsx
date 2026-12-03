@@ -18,7 +18,7 @@ export const AGENT_ICON: Record<AiAgentKind, React.ComponentType<{ size?: number
   'claude-code': Terminal, codex: Code2, cursor: MousePointer2, 'gemini-cli': Terminal, 'claude-desktop': Monitor, other: Bot,
 };
 
-const PHASE_LABEL: Record<AiSession['phase'], string> = { starting: 'Starting', working: 'Working', testing: 'Testing', waiting: 'Waiting for input', finishing: 'Finishing' };
+const PHASE_LABEL: Record<AiSession['phase'], string> = { starting: 'Starting', working: 'Working', testing: 'Testing', waiting: 'Needs your input', idle: 'Idle', finishing: 'Finishing' };
 
 /** Avatar of the human the agent works for, wrapped in a rotating conic ring, with an agent glyph. */
 export const AiAvatar = memo(function AiAvatar({ s, size = 30, live = true }: { s: Pick<AiSession, 'userName' | 'userAvatarAssetId' | 'agent'>; size?: number; live?: boolean }) {
@@ -92,7 +92,7 @@ export const SessionCard = memo(function SessionCard({ s, compact, anchor, befor
         <div className="ai-card-task">{s.task}</div>
         {ended
           ? s.summary && <div className="ai-card-summary">{s.summary}</div>
-          : <div className="ai-card-status"><Spark size={13} spin /><ShimmerText text={s.status || PHASE_LABEL[s.phase]} /></div>}
+          : <div className="ai-card-status"><Spark size={13} spin={s.phase !== 'idle' && s.phase !== 'waiting'} /><ShimmerText text={s.status || PHASE_LABEL[s.phase]} still={s.phase === 'idle' || s.phase === 'waiting'} /></div>}
         {!compact && (
           <div className="ai-card-meta">
             {!ended && <span className={`ai-chip ai-phase p-${s.phase}`}>{PHASE_LABEL[s.phase]}</span>}

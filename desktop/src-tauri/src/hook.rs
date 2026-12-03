@@ -223,6 +223,7 @@ pub fn normalize_event(e: &str) -> Option<&'static str> {
         "end" | "sessionend" => "end",
         "start" | "sessionstart" => "start",
         "notify" => "notify",
+        "attention" | "notification" => "attention",
         "beat" | "posttooluse" | "aftertool" => "beat",
         _ => return None,
     })
@@ -281,7 +282,74 @@ pub fn build_call(event: &str, agent: &str, p: &Value, share: &str) -> Option<Va
             }
         }
     }
+    if ev == "attention" {
+        // Claude Code Notification: permission prompts and question dialogs block on the user;
+        // "idle_prompt" reminders and the like don't.
+        let kind = s(p, &["notification_type"]).unwrap_or("");
+        let msg = s(p, &["message"]).unwrap_or("").to_ascii_lowercase();
+        let blocked = matches!(kind, "permission_prompt" | "elicitation_dialog") || (kind.is_empty() && msg.contains("permission"));
+        o.insert("kind".into(), json!(if blocked { "permission" } else { "other" }));
+    }
+    if ev == "stop" {
+        // Did the turn end by asking the user something? (question, or a request to act)
+        let last = s(p, &["last_assistant_message", "last-assistant-message"])
+            .map(String::from)
+            .or_else(|| s(p, &["transcript_path"]).and_then(|t| last_assistant_text(Path::new(t))));
+        if last.as_deref().is_some_and(asks_user) {
+            o.insert("asks".into(), json!(true));
+        }
+    }
     Some(out)
+}
+
+/// True when the end of an assistant message asks the user a question or to do something.
+/// Only the closing paragraphs count, so a question mid-explanation doesn't flag a finished turn.
+pub fn asks_user(text: &str) -> bool {
+    let paras: Vec<&str> = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty() && !p.starts_with("```")).collect();
+    let tail = paras.iter().rev().take(2).copied().collect::<Vec<_>>().join("\n").to_ascii_lowercase();
+    if tail.is_empty() {
+        return false;
+    }
+    let question = tail.lines().any(|l| {
+        let l = l.trim().trim_end_matches(['*', '_', ')', '"', '`']);
+        l.ends_with('?')
+    });
+    const ASKS: &[&str] = &[
+        "let me know", "should i ", "do you want", "would you like", "want me to", "your ok", "your call", "your go-ahead",
+        "please run", "can you run", "could you run", "run this", "i need you to", "need you to", "need your", "waiting on you",
+        "please confirm", "confirm that", "which do you", "which one", "pick one", "choose ",
+    ];
+    question || ASKS.iter().any(|k| tail.contains(k))
+}
+
+/// Text of the newest assistant message in a Claude Code transcript (JSONL tail).
+fn last_assistant_text(path: &Path) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(512 * 1024))).ok()?;
+    let mut buf = Vec::new();
+    f.take(512 * 1024).read_to_end(&mut buf).ok()?;
+    last_assistant_in(&String::from_utf8_lossy(&buf))
+}
+
+pub fn last_assistant_in(jsonl: &str) -> Option<String> {
+    for line in jsonl.lines().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v.get("type").and_then(|t| t.as_str()) != Some("assistant") {
+            continue;
+        }
+        let content = v.pointer("/message/content")?;
+        let text: String = match content {
+            Value::String(t) => t.clone(),
+            Value::Array(parts) => parts.iter().filter_map(|c| (c.get("type")?.as_str()? == "text").then(|| c.get("text")?.as_str()).flatten()).collect::<Vec<_>>().join("\n\n"),
+            _ => String::new(),
+        };
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
+    }
+    None
 }
 
 /// The part of a prompt the user actually typed: `<tag …>…</tag>` blocks (task notifications,
@@ -668,6 +736,25 @@ mod tests {
         // a notification-only prompt keeps the current task (no "task" field)
         let p = json!({"session_id": "s1", "prompt": "<task-notification><status>completed</status></task-notification>"});
         assert!(build_call("prompt", "claude-code", &p, "summary").unwrap().get("task").is_none());
+    }
+
+    #[test]
+    fn turn_end_asks_or_idles() {
+        assert!(asks_user("Done.\n\nShould I also update the docs?"));
+        assert!(asks_user("All set.\n\nRun this, then I'll terminate it:\n\n```\naws login\n```"));
+        assert!(asks_user("Shipped.\n\nI still need your OK to kill those processes."));
+        assert!(!asks_user("Why did it fail? The cache was stale.\n\nFixed and pushed. All tests pass."));
+        assert!(!asks_user("v0.2.9 is live. The server is updated."));
+        let t = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Want me to deploy?\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":\"x\"}}\n";
+        assert_eq!(last_assistant_in(t).as_deref(), Some("Want me to deploy?"));
+        let stop = build_call("stop", "claude-code", &json!({"session_id": "s", "last_assistant_message": "Which one do you want?"}), "summary").unwrap();
+        assert_eq!(stop["asks"], true);
+        let idle = build_call("stop", "claude-code", &json!({"session_id": "s", "last_assistant_message": "Done."}), "summary").unwrap();
+        assert!(idle.get("asks").is_none());
+        let perm = build_call("Notification", "claude-code", &json!({"session_id": "s", "notification_type": "permission_prompt"}), "summary").unwrap();
+        assert_eq!((perm["event"].as_str(), perm["kind"].as_str()), (Some("attention"), Some("permission")));
+        let nag = build_call("Notification", "claude-code", &json!({"session_id": "s", "notification_type": "idle_prompt"}), "summary").unwrap();
+        assert_eq!(nag["kind"], "other");
     }
 
     #[test]
