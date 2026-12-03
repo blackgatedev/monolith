@@ -39,7 +39,7 @@ Add your exports to `packages/shared/src/index.ts` (only uncomment or add your o
 - `PropertyDef.role` (`due`/`done`/`status`/`assignee`/`priority`/`labels`) lets cross-database features (the Today widget, Google Calendar, MCP `list_tasks`) find tasks in any database.
 
 ## Local store semantics (Rust core and mock MUST match)
-- `db.mutate(mutations)`: for each mutation, `next = {...existing, ...patch, id, type, spaceId, updatedAt: ts}`. On create, the patch carries the full record. The record is persisted and a `db://changes` event emitted. If the record is **cloud**, the mutation is appended to the **outbox**. A record is cloud when its space record has `storage === 'cloud'`, or when `spaceId` starts with `user:` and kv `session.mode === 'cloud'`.
+- `db.mutate(mutations)`: for each mutation, `next = {...existing, ...patch, id, type, spaceId, updatedAt: ts}`. On create, the patch carries the full record. The record is persisted and a `db://changes` event emitted. If the record is **cloud**, the mutation is appended to the **outbox**. A record is cloud when its space record has `storage === 'cloud'`, or when `spaceId` starts with `user:` or `ws:` (workspace records and workspace icon/banner assets) and kv `session.mode === 'cloud'`.
 - `db.applyRemote(records)`: write the server state verbatim, then **re-apply pending outbox patches for the same id** (rebase), then emit with source 'remote'. It never adds to the outbox.
 - Deletes are tombstones (`deleted: true`), and queries exclude them by default.
 - `kv` holds small JSON values (keys in use: `clientId`, `session`, `sync.cursor`, `google.*`). `secrets` maps to the OS keyring (refresh tokens, Google refresh token).

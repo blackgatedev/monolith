@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import type { AuthRes, Mutation, ServerWsMsg, SpaceRecord } from '@monolith/shared';
-import { MCP_TOOL_DEFS, MCP_TOOLS, docToPm, fromB64, isEmptyUpdate, newId, newPage, newSpace, pmToPlainText, toB64, Y_FIELD } from '@monolith/shared';
+import { canon, MCP_TOOL_DEFS, MCP_TOOLS, docToPm, fromB64, isEmptyUpdate, newId, newPage, newSpace, pmToPlainText, toB64, Y_FIELD } from '@monolith/shared';
 import * as Y from 'yjs';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
@@ -419,6 +419,96 @@ async function main() {
   ok(bEdit.body.results[0].ok, 'bob edits open-space page via implicit role');
   const browse = await api('GET', `/workspaces/${wsId}/spaces`, undefined, B);
   ok(browse.body.spaces.some((s: any) => s.id === openSp.id) && !browse.body.spaces.some((s: any) => s.id === privSp.id), 'browse spaces hides private');
+
+  // ── page-kind sync matrix: structured fields merge, icons in workspaces ────
+  console.log('  -- concurrent row cells / database schema (3-way merge of props & database)');
+  {
+    const now = Date.now();
+    const dbp = newPage({ spaceId: openSp.id, userId: aliceId, title: 'Tracker' });
+    const schema = {
+      properties: [{ id: 'title', name: 'Name', type: 'title' }, { id: 'st', name: 'Status', type: 'select', options: [{ id: 'o1', name: 'Todo', color: 'gray' }] }],
+      views: [{ id: 'v1', name: 'Table', type: 'table', filters: [], filterMode: 'and', sorts: [] }], activeViewId: 'v1',
+    };
+    const row = newPage({ spaceId: openSp.id, userId: aliceId, parentId: dbp.id, title: 'Row' });
+    await api('POST', '/sync/push', { mutations: [
+      mut({ type: 'page', id: dbp.id, spaceId: openSp.id, patch: { ...dbp, kind: 'database', database: schema } }),
+      mut({ type: 'page', id: row.id, spaceId: openSp.id, patch: { ...row, props: { st: 'o1', due: { start: 1 }, tags: ['a'] } } }),
+    ] }, A);
+    const base = { props: { st: 'o1', due: { start: 1 }, tags: ['a'] } };
+    // bob (later ts) reschedules; alice (earlier ts, e.g. offline) changes status and tags: both survive
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row.id, spaceId: openSp.id, ts: now + 2000, clientId: 'client-b', base, patch: { props: { ...base.props, due: { start: 2 } } } })] }, B);
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row.id, spaceId: openSp.id, ts: now + 1000, base, patch: { props: { ...base.props, st: 'o2', tags: ['a', 'b'] } } })] }, A);
+    const r = (await api('POST', '/sync/lookup', { ids: [row.id] }, A)).body.records[0];
+    ok(r.props.st === 'o2' && r.props.due.start === 2 && r.props.tags.join() === 'a,b', 'different cells of one row edited concurrently: all kept');
+    // same cell: LWW (the later edit wins even when it arrives first)
+    const base2 = { props: r.props };
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row.id, spaceId: openSp.id, ts: now + 5000, clientId: 'client-b', base: base2, patch: { props: { ...r.props, st: 'late' } } })] }, B);
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row.id, spaceId: openSp.id, ts: now + 4000, base: base2, patch: { props: { ...r.props, st: 'early' } } })] }, A);
+    ok((await api('POST', '/sync/lookup', { ids: [row.id] }, A)).body.records[0].props.st === 'late', 'same cell edited concurrently: later edit wins');
+    // schema: alice adds a property (offline, older ts) while bob renames the view and adds an option
+    const sbase = { database: schema };
+    const bobSchema = {
+      ...schema,
+      views: [{ ...schema.views[0]!, name: 'Renamed by Bob' }],
+      properties: [schema.properties[0]!, { ...schema.properties[1]!, options: [...schema.properties[1]!.options!, { id: 'o2', name: 'Done', color: 'green' }] }],
+    };
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: dbp.id, spaceId: openSp.id, ts: now + 3000, clientId: 'client-b', base: sbase, patch: { database: bobSchema } })] }, B);
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: dbp.id, spaceId: openSp.id, ts: now + 1500, base: sbase, patch: { database: { ...schema, properties: [...schema.properties, { id: 'due', name: 'Due', type: 'date' }] } } })] }, A);
+    const d = (await api('POST', '/sync/lookup', { ids: [dbp.id] }, B)).body.records[0].database;
+    ok(d.properties.some((p: any) => p.id === 'due') && d.views[0].name === 'Renamed by Bob' && d.properties.find((p: any) => p.id === 'st').options.length === 2,
+      'database: property added + view renamed + option added concurrently: all kept');
+    // a client without `base` (older version) still gets plain field LWW
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row.id, spaceId: openSp.id, ts: now + 9000, patch: { props: { st: 'legacy' } } })] }, A);
+    ok(canon((await api('POST', '/sync/lookup', { ids: [row.id] }, A)).body.records[0].props) === canon({ st: 'legacy' }), 'push without base: whole-field LWW (backward compatible)');
+  }
+
+  console.log('  -- workspace & space icons (emoji, lucide, uploaded image)');
+  {
+    const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    const hdr = (spaceId: string) => ({ 'content-type': 'image/png', 'x-space-id': spaceId, 'x-asset-name': 'icon.png' });
+    const O = outsider.body.accessToken;
+    for (const icon of [{ type: 'emoji', value: '🏰' }, { type: 'lucide', name: 'Castle', color: '#3e63dd' }]) {
+      const r = await api('POST', '/sync/push', { mutations: [mut({ type: 'workspace', id: wsId, spaceId: `ws:${wsId}`, patch: { icon, banner: { type: 'gradient', value: 'ocean' } } })] }, A);
+      const seen = (await api('POST', '/sync/lookup', { ids: [wsId] }, B)).body.records[0];
+      ok(r.body.results[0].ok && canon(seen.icon) === canon(icon) && seen.banner?.value === 'ocean', `workspace ${icon.type} icon + banner reach members`);
+    }
+    // uploaded workspace logo: an asset in the workspace scope (record through the outbox, bytes via PUT)
+    const wsAssetId = newId();
+    const ar = { id: wsAssetId, type: 'asset', spaceId: `ws:${wsId}`, name: 'logo.png', mime: 'image/png', size: png.length, sha256: '', createdAt: Date.now(), updatedAt: Date.now(), createdBy: aliceId, updatedBy: aliceId, deleted: false, seq: 0 };
+    ok((await api('POST', '/sync/push', { mutations: [mut({ type: 'asset', id: wsAssetId, spaceId: `ws:${wsId}`, patch: ar })] }, A)).body.results[0].ok, 'workspace admin pushes a ws-scope asset record');
+    ok((await api('PUT', `/assets/${wsAssetId}`, png, A, hdr(`ws:${wsId}`))).status === 200, 'workspace admin uploads ws-scope icon bytes');
+    ok((await api('PUT', `/assets/${newId()}`, png, B, hdr(`ws:${wsId}`))).status === 403, 'workspace member (not admin) cannot upload into the workspace scope');
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'workspace', id: wsId, spaceId: `ws:${wsId}`, patch: { icon: { type: 'image', assetId: wsAssetId } } })] }, A);
+    ok((await api('GET', `/assets/${wsAssetId}`, undefined, B)).status === 200, 'workspace member downloads the workspace logo');
+    ok((await api('GET', `/assets/${wsAssetId}`, undefined, O)).status === 404, 'outsider cannot download the workspace logo');
+    const bp = await api('GET', '/sync/pull?since=0&limit=5000', undefined, B);
+    ok(bp.body.changes.some((c: any) => c.record.id === wsAssetId), 'member pulls the ws-scope asset record (bytes then download in the background)');
+    // space icon uploaded by the create-space modal into the creator's user: scope
+    const userAsset = newId();
+    ok((await api('PUT', `/assets/${userAsset}`, png, A, hdr(`user:${aliceId}`))).status === 200, 'creator uploads a space icon into her user scope');
+    const iconSp = { ...newSpace({ name: 'Design', storage: 'cloud', userId: aliceId }), workspaceId: wsId, visibility: 'open', icon: { type: 'image', assetId: userAsset } };
+    ok((await api('POST', '/spaces', { record: iconSp }, A)).body.icon?.assetId === userAsset, 'POST /spaces keeps an uploaded image icon');
+    ok((await api('GET', `/assets/${userAsset}`, undefined, B)).status === 200, 'workspace member downloads that space icon');
+    ok((await api('GET', `/assets/${userAsset}`, undefined, O)).status === 404, 'outsider cannot download that space icon');
+    // restricted space: listed in Browse spaces for members without access; its icon must load there too
+    const rSp = { ...newSpace({ name: 'Finance', storage: 'cloud', userId: aliceId }), workspaceId: wsId, visibility: 'restricted' };
+    await api('POST', '/spaces', { record: rSp }, A);
+    const rAsset = newId();
+    ok((await api('PUT', `/assets/${rAsset}`, png, A, hdr(rSp.id))).status === 200, 'space admin uploads an icon into a restricted space');
+    ok((await api('GET', `/assets/${rAsset}`, undefined, B)).status === 404, 'restricted-space asset is private before it is the space icon');
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'space', id: rSp.id, spaceId: rSp.id, patch: { icon: { type: 'image', assetId: rAsset } } })] }, A);
+    ok((await api('GET', `/workspaces/${wsId}/spaces`, undefined, B)).body.spaces.find((x: any) => x.id === rSp.id)?.icon?.assetId === rAsset, 'browse spaces lists the restricted space with its icon');
+    ok((await api('GET', `/assets/${rAsset}`, undefined, B)).status === 200, 'member without access can load the restricted space icon (Browse spaces)');
+    ok((await api('GET', `/assets/${rAsset}`, undefined, O)).status === 404, 'outsider cannot load the restricted space icon');
+    const pAsset = newId();
+    await api('PUT', `/assets/${pAsset}`, png, A, hdr(privSp.id));
+    await api('POST', '/sync/push', { mutations: [mut({ type: 'space', id: privSp.id, spaceId: privSp.id, patch: { icon: { type: 'image', assetId: pAsset } } })] }, A);
+    ok((await api('GET', `/assets/${pAsset}`, undefined, B)).status === 404, 'private space icon stays hidden from non-members');
+    for (const icon of [{ type: 'emoji', value: '🌲' }, { type: 'lucide', name: 'Trees', color: '#46a758' }]) {
+      await api('POST', '/sync/push', { mutations: [mut({ type: 'space', id: openSp.id, spaceId: openSp.id, patch: { icon } })] }, A);
+      ok(canon((await api('POST', '/sync/lookup', { ids: [openSp.id] }, B)).body.records[0].icon) === canon(icon), `space ${icon.type} icon reaches implicit members`);
+    }
+  }
 
   // A new joiner is immediately a person you can assign: effective members include implicit workspace access.
   console.log('  -- effective members (new joiner)');

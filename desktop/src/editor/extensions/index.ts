@@ -29,6 +29,8 @@ export interface CollabOptions {
   user: { id: string; name: string; color: string };
   /** Builds a remote caret (name label + color); see PageEditor. */
   renderCaret: (user: { name: string; color: string; cid?: number }) => HTMLElement;
+  /** The shared body holds content this editor can't show (kept untouched; editing is paused). */
+  onInvalidContent?: (error: Error) => void;
 }
 
 export function buildExtensions(opts: { pageId: string; spaceId: string; collab?: CollabOptions }): AnyExtension[] {
@@ -37,7 +39,13 @@ export function buildExtensions(opts: { pageId: string; spaceId: string; collab?
     MonolithContext.configure(ctx),
     ...(collab ? [
       // The Y.Doc is the body's source of truth; Yjs UndoManager = per-user undo (only my own changes).
-      Collaboration.configure({ document: collab.doc, field: Y_FIELD }),
+      // onInvalidContent switches y-tiptap to its safe mode: Y content this schema can't represent (a node from
+      // a newer version, or a structure that doesn't fit) is kept and editing pauses, instead of the binding
+      // deleting it from the shared document for every device.
+      Collaboration.configure({
+        document: collab.doc, field: Y_FIELD,
+        ySyncOptions: { onInvalidContent: (error: Error) => { console.warn('[collab] page content does not fit this editor version; editing paused', error); collab.onInvalidContent?.(error); } },
+      }),
       CollaborationCaret.configure({
         provider: { awareness: collab.awareness },
         user: { ...collab.user, cid: collab.doc.clientID },

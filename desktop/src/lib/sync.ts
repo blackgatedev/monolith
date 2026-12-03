@@ -10,6 +10,7 @@ import { pushNotification, loadNotifications } from '@/store/notifications';
 import { setActivities, startActivityReporter } from '@/store/devices';
 import { bridge } from '@/lib/bridge';
 import { apiJson, authedFetch, getAccessToken } from '@/lib/api';
+import { announceAsset } from '@/lib/assetFetch';
 import { getState as getStore, selectActiveWorkspaceId, useStore } from '@/store';
 import { attachCollabTransport, collabOnline, flushAllDocs, onCollabMessage, onCollabWelcome, resetAllDocs } from '@/lib/collab';
 
@@ -321,6 +322,10 @@ function applyRemote(records: AnyRecord[], after?: () => Promise<void>): Promise
       const seqOf = new Map(local.map((r) => [r.id, Number(r.seq) || 0]));
       const fresh = records.filter((r) => (Number(r.seq) || 0) >= (seqOf.get(r.id) ?? 0));
       if (fresh.length) await bridge.db.applyRemote(fresh);
+      // asset records (new, or re-announced once their bytes reached the server): fetch the bytes now
+      // instead of on the next sync cycle, so images/files work offline on every device
+      const assets = fresh.filter((r) => r.type === 'asset' && !r.deleted);
+      if (assets.length) { for (const a of assets) dlBackoff.delete(a.id); void downloadMissingAssets(); }
     }
     if (after) await after();
   });
@@ -403,8 +408,24 @@ async function flush() {
     await refreshPending();
     // pull merged state (server may have merged concurrent edits)
     if (cursor) await pullAll();
+    // Structured fields (props, database…) were merged 3-way on the server. Echoes that arrived while our patch
+    // was still queued were rebased by overlaying the patch, which can hide what others changed meanwhile:
+    // once nothing is queued for a record anymore, take the server's merged copy verbatim.
+    const okMids = new Set(ok);
+    const merged = [...new Set(batch.filter((b) => b.base && okMids.has(b.mid)).map((b) => b.id))];
+    if (merged.length) await refreshMerged(merged);
     if (failed.length && !ok.length) throw new Error('Some changes were rejected by the server');
   }
+}
+
+async function refreshMerged(ids: ID[]) {
+  try {
+    const queued = new Set((await bridge.outbox.peek(5000)).map((e) => e.id));
+    const settled = ids.filter((id) => !queued.has(id));
+    if (!settled.length) return;
+    const { records } = await apiJson<{ records: AnyRecord[] }>('/sync/lookup', { method: 'POST', body: JSON.stringify({ ids: settled.slice(0, 1000) }) });
+    if (records.length) await applyRemote(records);
+  } catch { /* the next change of these records brings the merged state anyway */ }
 }
 
 function slimSnapshot<M extends { type: string; patch: Record<string, unknown> }>(m: M): M {
@@ -457,12 +478,14 @@ async function uploadPendingAssets() {
 }
 
 let downloading = false;
+let downloadAgain = false;
 /** Per-asset backoff: kick(true) runs ~150 ms after every local edit, so a permanently missing asset
  *  (bytes never uploaded, or no access) was re-requested on every keystroke burst. */
 const dlBackoff = new Map<ID, { n: number; next: number }>();
-async function downloadMissingAssets() {
-  if (downloading) return;
+async function downloadMissingAssets(): Promise<void> {
+  if (downloading) { downloadAgain = true; return; }
   downloading = true;
+  downloadAgain = false;
   try {
     const ids = await bridge.assets.missing();
     for (const id of ids) {
@@ -476,9 +499,13 @@ async function downloadMissingAssets() {
       }
       await bridge.assets.putBytes(id, new Uint8Array(await res.arrayBuffer()));
       dlBackoff.delete(id);
+      announceAsset(id);
       window.dispatchEvent(new CustomEvent('mock-asset', { detail: id }));
     }
-  } catch { /* retried next cycle */ } finally { downloading = false; }
+  } catch { /* retried next cycle */ } finally {
+    downloading = false;
+    if (downloadAgain) void downloadMissingAssets();
+  }
 }
 
 // ── WebSocket ───────────────────────────────────────────────────────────────

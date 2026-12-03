@@ -48,7 +48,8 @@ function emit(records: AnyRecord[], source: DbChangeEvent['source']) {
 }
 
 async function isCloud(rec: AnyRecord): Promise<boolean> {
-  if (rec.spaceId.startsWith('user:')) {
+  // `user:` and `ws:` (workspace records + their assets) scopes only exist on the server: cloud whenever the session is
+  if (rec.spaceId.startsWith('user:') || rec.spaceId.startsWith('ws:')) {
     const s = (await kvGet<Session>('session'));
     return s?.mode === 'cloud';
   }
@@ -63,6 +64,19 @@ async function kvGet<T>(key: string): Promise<T | null> {
 }
 
 const assetUrls = new Map<string, string>();
+
+/** Image/PDF type from magic bytes (assets fetched without their record). */
+function sniffMime(b: Uint8Array): string {
+  const h = (n: number) => b[n] ?? -1;
+  if (h(0) === 0x89 && h(1) === 0x50 && h(2) === 0x4e && h(3) === 0x47) return 'image/png';
+  if (h(0) === 0xff && h(1) === 0xd8) return 'image/jpeg';
+  if (h(0) === 0x47 && h(1) === 0x49 && h(2) === 0x46) return 'image/gif';
+  if (h(0) === 0x52 && h(1) === 0x49 && h(2) === 0x46 && h(3) === 0x46 && h(8) === 0x57 && h(9) === 0x45) return 'image/webp';
+  if (h(0) === 0x25 && h(1) === 0x50 && h(2) === 0x44 && h(3) === 0x46) return 'application/pdf';
+  const head = new TextDecoder().decode(b.subarray(0, 512)).trimStart().toLowerCase();
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml';
+  return 'application/octet-stream';
+}
 
 // Yjs page state: one IndexedDB value per page = its rows (same semantics as the Rust `ydocs` table).
 type DocRowM = { id: number; data: string; dirty: boolean };
@@ -248,8 +262,20 @@ export function createMockBridge(): MonolithBridge {
         return b ? new Uint8Array(await b.arrayBuffer()) : null;
       },
       async has(id) { return !!(await tx<Blob | undefined>('assets', 'readonly', (s) => s.get(id))); },
-      async putBytes(id, bytes) { await tx('assets', 'readwrite', (s) => { s.put(new Blob([bytes as BlobPart]), id); }); },
-      async missing() { return []; },
+      async putBytes(id, bytes) {
+        // type from the record when we have it, else sniffed (an SVG blob without a type doesn't render)
+        const rec = (await all()).get(id) as AssetRecord | undefined;
+        const type = rec?.type === 'asset' && rec.mime ? rec.mime : sniffMime(bytes);
+        await tx('assets', 'readwrite', (s) => { s.put(new Blob([bytes as BlobPart], { type }), id); });
+        assetUrls.delete(id);
+      },
+      // same as the Rust store: live asset records whose bytes aren't stored here
+      async missing() {
+        const recs = [...(await all()).values()].filter((r) => r.type === 'asset' && !r.deleted && (r as AssetRecord).sha256);
+        const out: string[] = [];
+        for (const r of recs) if (!(await tx<Blob | undefined>('assets', 'readonly', (s) => s.get(r.id)))) out.push(r.id);
+        return out;
+      },
     },
     docs: {
       async load(pageId) {

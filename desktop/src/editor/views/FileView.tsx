@@ -1,5 +1,6 @@
 import { NodeViewWrapper, type ReactNodeViewProps } from '@tiptap/react';
 import { File, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, ArrowUpRight } from 'lucide-react';
+import { ensureAsset } from '@/lib/assetFetch';
 import { bridge } from '@/lib/bridge';
 import { formatBytes } from '../lib/context';
 
@@ -19,6 +20,7 @@ export function FileView({ node, selected }: ReactNodeViewProps) {
   const I = iconFor(mime, name);
   const open = async () => {
     if (!assetId) return;
+    await ensureAsset(assetId); // bytes may only be on the server so far
     const url = bridge.assets.url(assetId);
     if (bridge.kind === 'mock') {
       const bytes = await bridge.assets.read(assetId);

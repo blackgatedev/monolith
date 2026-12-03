@@ -12,3 +12,4 @@ export * from './page-templates'; // built-in + saved templates, gallery/MCP (te
 export * from './collab';        // Yjs page bodies: PM JSON ⇄ Y, deterministic seeding, 3-way apply (collab)
 export * from './ics';            // ICS/iCal parser + feed URL redaction (calendar subscriptions)
 export * from './page-moves';     // cross-space page moves/copies: subtree, reference remapping (sync)
+export * from './merge';          // 3-way merge of structured record fields (props, database, settings)

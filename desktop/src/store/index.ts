@@ -5,7 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type {
   AnyRecord, HomeConfig, ID, Mutation, PageRecord, SettingsRecord, Session, SpaceRecord, WorkspaceRecord,
 } from '@monolith/shared';
-import { defaultHome, defaultSettings, keyBetween, newId, newPage } from '@monolith/shared';
+import { defaultHome, defaultSettings, keyBetween, mergeBaseFor, newId, newPage } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 
 // ── Routing (in-app history with back/forward like the reference titlebar) ──
@@ -157,10 +157,16 @@ function writeMany(items: PatchInput[], source: 'local' | 'mcp'): Promise<AnyRec
   const { clientId, session } = get();
   const ts = Date.now();
   const by = session?.user.id ?? 'local';
-  const muts: Mutation[] = items.map((i) => ({
-    mid: newId(), type: i.type, id: i.id, spaceId: i.spaceId, ts, clientId,
-    patch: { ...i.patch, updatedBy: by, updatedAt: ts } as Mutation['patch'],
-  }));
+  const muts: Mutation[] = items.map((i) => {
+    // structured fields (row props, database schema, settings maps) carry the value we started from, so the
+    // server merges only our change into what other people/devices wrote meanwhile (see shared merge.ts)
+    const base = mergeBaseFor(i.type, get().records.get(i.id) as Record<string, unknown> | undefined, i.patch as Record<string, unknown>);
+    return {
+      mid: newId(), type: i.type, id: i.id, spaceId: i.spaceId, ts, clientId,
+      patch: { ...i.patch, updatedBy: by, updatedAt: ts } as Mutation['patch'],
+      ...(base ? { base } : {}),
+    };
+  });
   // optimistic: apply to memory immediately for zero-latency UI
   const optimistic: AnyRecord[] = [];
   for (const m of muts) {

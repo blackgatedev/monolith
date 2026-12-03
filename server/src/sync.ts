@@ -22,6 +22,7 @@ const MutationSchema = z.object({
   patch: z.record(z.string(), z.unknown()),
   ts: z.number().finite(),
   clientId: z.string().min(1).max(128),
+  base: z.record(z.string(), z.unknown()).optional(),
 });
 // Batch shape only; each mutation is validated on its own so one malformed entry is rejected as
 // `invalid` instead of 400-ing the whole batch (which wedged the client's outbox forever).

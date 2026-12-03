@@ -13,6 +13,7 @@ import { acquireDoc, collabEpoch, localUser, onCollabEpoch, type CollabHandle } 
 import { useStore } from '@/store';
 import { Avatar } from '@/ui/Avatar';
 import { Tooltip } from '@/ui/Tooltip';
+import { toast } from '@/ui/Toast';
 import { buildExtensions } from './extensions';
 import { BubbleBar } from './menus/BubbleBar';
 import { BlockHandle } from './menus/BlockHandle';
@@ -111,7 +112,13 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
   }, [handle, user]);
 
   const extensions = useMemo(
-    () => buildExtensions({ pageId, spaceId, collab: { doc: handle.doc, awareness: handle.awareness, user, renderCaret } }),
+    () => buildExtensions({
+      pageId, spaceId,
+      collab: {
+        doc: handle.doc, awareness: handle.awareness, user, renderCaret,
+        onInvalidContent: () => toast.error('This page has content from a newer version of Monolith. Editing is paused so nothing is lost; update to edit it.'),
+      },
+    }),
     [pageId, spaceId, handle, user, renderCaret],
   );
 

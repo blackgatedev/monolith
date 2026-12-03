@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import { icons, FileText } from 'lucide-react';
 import type { Icon } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
+import { ASSET_EVENT, ensureAsset, retryIn } from '@/lib/assetFetch';
 
 /** Renders any Icon union value. `fallback` used when icon is null. */
 export const IconView = memo(function IconView({
@@ -27,14 +28,30 @@ function AssetImg({ id, size, className }: { id: string; size: number; className
   return <img className={className} src={url || undefined} width={size} height={size} style={{ borderRadius: Math.max(3, size / 5), objectFit: 'cover', width: size, height: size }} draggable={false} alt="" />;
 }
 
-/** Resolves an asset id to a displayable URL (handles mock lazy hydration). */
+/**
+ * Resolves an asset id to a displayable URL. Bytes that aren't on this device yet (e.g. another member's
+ * space icon or avatar) are fetched on demand (lib/assetFetch); the URL then carries a version so an <img>
+ * that already failed loads again.
+ */
 export function useAssetUrl(id: string | null | undefined): string {
-  const [, force] = useState(0);
+  const [v, force] = useState(0);
   useEffect(() => {
-    if (bridge.kind !== 'mock' || !id) return;
+    if (!id) return;
     const h = (e: Event) => { if ((e as CustomEvent).detail === id) force((n) => n + 1); };
-    window.addEventListener('mock-asset', h);
-    return () => window.removeEventListener('mock-asset', h);
+    window.addEventListener(ASSET_EVENT, h);
+    if (bridge.kind === 'mock') window.addEventListener('mock-asset', h);
+    // bytes may reach the server a moment after the record that references them: keep retrying (with backoff)
+    // while this is on screen
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const go = () => void ensureAsset(id).then(() => {
+      const wait = alive ? retryIn(id) : null;
+      if (wait !== null) timer = setTimeout(go, wait);
+    });
+    go();
+    return () => { alive = false; if (timer) clearTimeout(timer); window.removeEventListener(ASSET_EVENT, h); window.removeEventListener('mock-asset', h); };
   }, [id]);
-  return id ? bridge.assets.url(id) : '';
+  if (!id) return '';
+  const url = bridge.assets.url(id);
+  return v && url && !url.startsWith('blob:') && !url.startsWith('data:') ? `${url}${url.includes('?') ? '&' : '?'}v=${v}` : url;
 }

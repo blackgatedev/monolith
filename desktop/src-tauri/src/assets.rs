@@ -227,6 +227,30 @@ fn text_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
         .unwrap()
 }
 
+/// Image/PDF type from magic bytes.
+fn sniff_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Some("image/png");
+    }
+    if b.starts_with(&[0xff, 0xd8]) {
+        return Some("image/jpeg");
+    }
+    if b.starts_with(b"GIF8") {
+        return Some("image/gif");
+    }
+    if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if b.starts_with(b"%PDF") {
+        return Some("application/pdf");
+    }
+    let head = String::from_utf8_lossy(&b[..b.len().min(512)]).trim_start().to_ascii_lowercase();
+    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
 fn serve(store: &Store, assets: &AssetStore, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let path = req.uri().path();
     let Some(id) = path.strip_prefix("/asset/") else { return text_response(StatusCode::NOT_FOUND, "not found") };
@@ -235,8 +259,11 @@ fn serve(store: &Store, assets: &AssetStore, req: &Request<Vec<u8>>) -> Response
     let Ok(Some(bytes)) = assets.read(&sha) else { return text_response(StatusCode::NOT_FOUND, "asset bytes missing") };
     // `mime` is record data (user/sync controlled). An invalid header value (e.g. a newline) made
     // the `.body(..).unwrap()` below panic, which aborts the whole app in release builds.
+    // Bytes fetched on demand for an asset whose record this device doesn't hold (another member's space icon
+    // or avatar) have no recorded mime: sniff it, or an SVG icon wouldn't render.
     let mime = mime
-        .filter(|m| !m.is_empty())
+        .filter(|m| !m.is_empty() && m != "application/octet-stream")
+        .or_else(|| sniff_mime(&bytes).map(String::from))
         .and_then(|m| header::HeaderValue::from_str(m.trim()).ok())
         .unwrap_or_else(|| header::HeaderValue::from_static("application/octet-stream"));
     let total = bytes.len();
@@ -293,6 +320,14 @@ pub fn protocol<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sniffs_mime_of_assets_without_record() {
+        assert_eq!(sniff_mime(&[0x89, b'P', b'N', b'G', 13, 10]), Some("image/png"));
+        assert_eq!(sniff_mime(b"  <svg xmlns='http://www.w3.org/2000/svg'/>"), Some("image/svg+xml"));
+        assert_eq!(sniff_mime(b"<?xml version='1.0'?><svg/>"), Some("image/svg+xml"));
+        assert_eq!(sniff_mime(b"hello"), None);
+    }
 
     #[test]
     fn protocol_survives_hostile_mime_and_ranges() {

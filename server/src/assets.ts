@@ -7,7 +7,8 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import type { AssetRecord } from '@monolith/shared';
 import { newId } from './ids.ts';
-import { atLeast, roleOf, sharesSpace, userScopeOf } from './access.ts';
+import { atLeast, explicitRole, roleOf, sharesSpace, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
+import { all, get } from './db.ts';
 import { authenticate, uid } from './auth.ts';
 import { config } from './config.ts';
 import { bad, forbidden, HttpError, notFound } from './http.ts';
@@ -21,14 +22,46 @@ export const assetPath = (sha: string) => path.join(config.assetsDir, sha.slice(
 function canWrite(userId: string, spaceId: string) {
   const owner = userScopeOf(spaceId);
   if (owner !== null) return owner === userId;
+  // Workspace icon/banner images live in the workspace scope; only admins edit the workspace record.
+  const ws = workspaceScopeOf(spaceId);
+  if (ws !== null) return wsAtLeast(workspaceRoleOf(userId, ws), 'admin');
   return atLeast(roleOf(userId, spaceId), 'editor');
 }
 
-function canRead(userId: string, spaceId: string) {
+function canReadScope(userId: string, spaceId: string) {
   const owner = userScopeOf(spaceId);
   // Avatars / profile assets: readable by anyone sharing a space with the owner.
   if (owner !== null) return owner === userId || sharesSpace(userId, owner);
+  const ws = workspaceScopeOf(spaceId);
+  if (ws !== null) return workspaceRoleOf(userId, ws) !== null;
   return roleOf(userId, spaceId) !== null;
+}
+
+/**
+ * Space / workspace icons and banners are shown wherever the space or workspace is listed: to every member of
+ * the workspace (sidebar, Browse spaces, switcher), not only to members of the space whose scope holds the image.
+ * Visibility mirrors GET /workspaces/:id/spaces (private spaces only to admins and explicit members).
+ */
+function canReadAsPresentation(userId: string, assetId: string): boolean {
+  const rows = all<{ id: string; type: string; space_id: string }>(
+    `SELECT id, type, space_id FROM records
+      WHERE type IN ('space', 'workspace') AND deleted = 0
+        AND (json_extract(data, '$.icon.assetId') = ?1 OR json_extract(data, '$.banner.assetId') = ?1)`,
+    assetId,
+  );
+  for (const r of rows) {
+    if (r.type === 'workspace') { if (workspaceRoleOf(userId, r.id) !== null) return true; continue; }
+    if (roleOf(userId, r.id) !== null) return true;
+    const s = get<{ w: string | null; visibility: string }>(`SELECT workspace_id AS w, visibility FROM spaces WHERE id = ? AND deleted = 0`, r.id);
+    if (!s?.w) continue;
+    const wr = workspaceRoleOf(userId, s.w);
+    if (wr && (wsAtLeast(wr, 'admin') || s.visibility !== 'private' || explicitRole(userId, r.id) !== null)) return true;
+  }
+  return false;
+}
+
+function canRead(userId: string, rec: { id: string; spaceId: string }) {
+  return canReadScope(userId, rec.spaceId) || canReadAsPresentation(userId, rec.id);
 }
 
 function decodeHeader(v: string | string[] | undefined): string | undefined {
@@ -131,7 +164,7 @@ export async function assetRoutes(app: FastifyInstance) {
     await authenticate(req, { allowQuery: true });
     const rec = getRecord(req.params.id);
     if (!rec || rec.type !== 'asset' || rec.deleted || !HASH_RE.test(rec.sha256 ?? '')) throw notFound();
-    if (!canRead(uid(req), rec.spaceId)) throw notFound();
+    if (!canRead(uid(req), rec)) throw notFound();
     const file = assetPath(rec.sha256);
     const st = await stat(file).catch(() => null);
     if (!st) throw notFound('bytes_missing');

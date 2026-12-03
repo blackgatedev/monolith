@@ -1,6 +1,6 @@
 // Generic record store with field-level last-writer-wins merge.
 import type { AnyRecord, Change, Mutation, MutationResult, PageRecord, RecordType, SpaceRecord } from '@monolith/shared';
-import { inviteCode, PROTECTED_FIELDS } from '@monolith/shared';
+import { canon, inviteCode, merge3, MERGE_FIELDS, PROTECTED_FIELDS } from '@monolith/shared';
 import { atLeast, PULL_SCOPES_SQL, roleOf, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
 import { afterCommit, all, currentSeq, db, get, nextSeq, run, tx } from './db.ts';
 import { forbidden, HttpError } from './http.ts';
@@ -198,6 +198,9 @@ function authorize(userId: string, m: Mutation, exists: boolean): Outcome | 'cre
   }
   if (m.type === 'settings') return { ok: false, error: 'invalid' };
   const ws = workspaceScopeOf(m.spaceId);
+  // Workspace icon/banner images: asset records in the workspace scope, written by workspace admins (who are the
+  // ones allowed to edit the workspace record that references them).
+  if (ws !== null && m.type === 'asset') return wsAtLeast(workspaceRoleOf(userId, ws), 'admin') ? null : { ok: false, error: 'forbidden' };
   if (m.type === 'workspace' || ws !== null) {
     if (m.type !== 'workspace' || m.spaceId !== `ws:${m.id}`) return { ok: false, error: 'invalid' };
     // Workspaces are created via POST /workspaces (server assigns owner + invite code).
@@ -272,8 +275,24 @@ function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Ou
   const fts = JSON.parse(row.field_ts) as FieldTs;
   let accepted = 0;
   let rejected = 0;
+  const base = m.base && typeof m.base === 'object' && !Array.isArray(m.base) ? m.base : null;
   for (const [k, v] of fields) {
-    if (wins(ts, m.clientId, fts[k])) {
+    const writerWins = wins(ts, m.clientId, fts[k]);
+    // Structured fields (row `props`, `database`, settings objects…) with the value the writer started from:
+    // apply only what the writer changed, so concurrent edits of other cells / properties / views survive.
+    if (base && Object.prototype.hasOwnProperty.call(base, k) && v && typeof v === 'object' && MERGE_FIELDS[m.type]?.includes(k)) {
+      const merged = merge3(base[k], rec[k], v, writerWins);
+      const changed = canon(merged) !== canon(rec[k]);
+      if (changed) {
+        rec[k] = merged;
+        if (writerWins) fts[k] = [ts, m.clientId];
+        accepted++;
+      }
+      // the writer's copy differs from the result: bump seq so it receives the merged value
+      if (canon(merged) !== canon(v)) rejected++;
+      continue;
+    }
+    if (writerWins) {
       rec[k] = v;
       fts[k] = [ts, m.clientId];
       accepted++;

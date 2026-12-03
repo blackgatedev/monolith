@@ -99,6 +99,13 @@ export interface Mutation {
   /** Client wall-clock ms when the edit happened; used for LWW. */
   ts: Millis;
   clientId: ID;
+  /**
+   * For structured fields of an existing record (object/array values such as a row's `props` or a database's
+   * `database`): the value the writer started from. The server then merges 3-way (merge.ts): only what this
+   * writer changed is applied, so concurrent edits of other cells, properties or views aren't overwritten.
+   * Without it the field is plain LWW (older clients).
+   */
+  base?: Record<string, unknown>;
 }
 
 export interface MutationResult {

@@ -401,7 +401,9 @@ impl Store {
                     space_cloud.remove(id);
                 }
                 // Cloud detection (after the write, so a space record sees its own storage).
-                let cloud = if space_id.starts_with("user:") {
+                // `user:` (profile/settings) and `ws:` (workspace records and their assets) scopes exist only on
+                // the server: they're cloud whenever the session is.
+                let cloud = if space_id.starts_with("user:") || space_id.starts_with("ws:") {
                     *session_cloud.get_or_insert_with(|| {
                         Self::kv_get_conn(&tx, "session")
                             .ok()
@@ -803,6 +805,9 @@ mod tests {
         s.kv_set("session", &json!({"mode":"cloud"})).unwrap();
         s.mutate(vec![mu("settings:u", "user:u", "settings", json!({"pinned":[]}), 6)], "local").unwrap();
         assert_eq!(s.outbox_count().unwrap(), 3);
+        // ws: scope (workspace records, workspace icon/banner assets) follows session.mode too
+        s.mutate(vec![mu("w1", "ws:w1", "workspace", json!({"icon":{"type":"emoji","value":"🚀"}}), 7)], "local").unwrap();
+        assert_eq!(s.outbox_count().unwrap(), 4);
         let peek = s.outbox_peek(10).unwrap();
         assert_eq!(peek[0]["attempts"], 0);
         s.outbox_fail(&[peek[0]["mid"].as_str().unwrap().to_string()]).unwrap();
