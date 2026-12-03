@@ -40,10 +40,10 @@ export function NotificationsTab() {
   const [open, setOpen] = useState<string | null>('AI');
   return (
     <div className="settings-rows">
-      <Row title="Desktop popups" body="Monolith-styled popups in the corner of your screen when the app isn’t focused.">
+      <Row title="Desktop popups" body="Monolith-styled popups in the corner of your screen, even while you’re in the app.">
         <Switch checked={p.desktop} onChange={(desktop) => set({ desktop })} />
       </Row>
-      <Row title="In-app notifications" body="Show a notice inside Monolith while you’re using it.">
+      <Row title="In-app notifications" body="A notice inside Monolith when desktop popups are off or muted by quiet hours.">
         <Switch checked={p.inApp} onChange={(inApp) => set({ inApp })} />
       </Row>
       <Row title="Sound" body="A soft chime with desktop popups.">

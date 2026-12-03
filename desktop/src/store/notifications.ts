@@ -1,4 +1,4 @@
-// Notification center state + delivery (in-app toast when focused, custom desktop popup otherwise).
+// Notification center state + delivery (custom desktop popup, focused or not; in-app toast as the fallback).
 import { create } from 'zustand';
 import type { AppNotification, ID, NotificationKind, NotificationPrefs } from '@monolith/shared';
 import { newId } from '@monolith/shared';
@@ -106,9 +106,12 @@ async function deliver(n: AppNotification) {
   const p = notificationPrefs();
   if (p.kinds[n.kind] === false) return;
   if (n.kind.startsWith('ai.') && p.aiActivity === 'off' && n.kind !== 'ai.needsInput') return;
-  const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
-  if (focused || bridge.kind === 'mock') {
-    if (!p.inApp) return;
+  // The desktop popup shows whether or not Monolith is focused. The in-app toast is only the fallback
+  // when desktop popups are off, in quiet hours, or in the browser mock.
+  const popup = bridge.kind !== 'mock' && p.desktop && !inQuietHours(p.quietHours);
+  if (!popup) {
+    const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
+    if (!p.inApp || !focused) return;
     const { toast } = await import('@/ui/Toast');
     toast.notice({
       title: n.title, body: n.body, actorName: n.actor?.name ?? null, actorId: n.actor?.userId ?? null, avatarAssetId: n.actor?.avatarAssetId ?? null,
@@ -117,7 +120,6 @@ async function deliver(n: AppNotification) {
     });
     return;
   }
-  if (!p.desktop || inQuietHours(p.quietHours)) return;
   // Burst guard: each popup is a native window op on the UI thread. A burst (WS replay after reconnect,
   // an agent finishing many tasks) shows at most POPUP_BURST popups per window; the rest wait in the Inbox.
   const t = Date.now();

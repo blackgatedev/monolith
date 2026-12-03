@@ -96,16 +96,17 @@ async function onNotification(n: { id: string; title: string; body: string; icon
   const p = notificationPrefs();
   const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
   const win = getCurrentWebviewWindow();
-  const focused = await win.isFocused().catch(() => false);
-  const visible = await win.isVisible().catch(() => true);
-  if (focused && visible && getState().route.name === 'discord') return; // already looking at Discord
-  if (focused && visible) {
-    if (!p.inApp) return;
+  // Desktop popup whether or not Monolith is focused (Discord itself doesn't notify for the channel being
+  // viewed). The in-app toast is only the fallback when popups are off or in quiet hours.
+  const popup = p.desktop && !inQuietHours(p.quietHours);
+  if (!popup) {
+    const focused = await win.isFocused().catch(() => false);
+    const visible = await win.isVisible().catch(() => true);
+    if (!p.inApp || !focused || !visible) return;
     const { toast } = await import('@/ui/Toast');
     toast.notice({ title: n.title || 'Discord', body: n.body, actorName: null, avatarAssetId: null, agentLabel: 'Discord', accent: 'default', onClick: () => openNotification(n.id) });
     return;
   }
-  if (!p.desktop || inQuietHours(p.quietHours)) return;
   // The app plays its own notification sound.
   await bridge.notify.show({
     id: n.id, title: n.title || 'Discord', body: n.body, avatarUrl: n.iconUrl, agentLabel: 'Discord',

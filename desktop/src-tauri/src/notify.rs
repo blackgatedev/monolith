@@ -279,17 +279,16 @@ pub fn sys_focus() -> SysFocus {
 }
 
 /// Decide whether a popup may show. Priority-only Focus Assist counts as suppress.
+/// Monolith being the focused window never suppresses: popups show whether or not you're in the app.
+/// (A fullscreen foreground window that is Monolith itself doesn't count as "busy" either.)
 pub fn suppression(f: &SysFocus, app_focused: bool, respect_focus: bool) -> Option<&'static str> {
     if !respect_focus {
         return None;
     }
-    if app_focused {
-        return Some("appFocused");
-    }
     if matches!(f.focus_assist, "priority" | "alarms") || f.quiet {
         return Some("focusAssist");
     }
-    if f.fullscreen {
+    if f.fullscreen && !app_focused {
         return Some("fullscreen");
     }
     if f.presentation {
@@ -680,12 +679,13 @@ mod tests {
     fn suppression_rules() {
         let off = SysFocus { focus_assist: "off", ..Default::default() };
         assert_eq!(suppression(&off, false, true), None);
-        assert_eq!(suppression(&off, true, true), Some("appFocused"));
+        assert_eq!(suppression(&off, true, true), None, "in-app still pops up");
         assert_eq!(suppression(&off, true, false), None);
         let pri = SysFocus { focus_assist: "priority", ..Default::default() };
         assert_eq!(suppression(&pri, false, true), Some("focusAssist"));
         let fs = SysFocus { focus_assist: "off", fullscreen: true, ..Default::default() };
         assert_eq!(suppression(&fs, false, true), Some("fullscreen"));
+        assert_eq!(suppression(&fs, true, true), None, "Monolith itself fullscreen");
         let pr = SysFocus { focus_assist: "unknown", presentation: true, ..Default::default() };
         assert_eq!(suppression(&pr, false, true), Some("presentation"));
         let _ = sys_focus();
