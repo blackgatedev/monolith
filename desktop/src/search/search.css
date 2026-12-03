@@ -148,6 +148,8 @@
 .pv-pname { color: var(--text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pv-pval { color: var(--text-2); min-width: 0; }
 .pv-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.pv-people { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; }
+.pv-person { display: inline-flex; align-items: center; gap: 6px; }
 .pv-tag { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 12px; background: var(--tag-default-bg); color: var(--tag-default-fg); }
 .pv-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.9; }
 .pv-check { display: inline-flex; width: 15px; height: 15px; align-items: center; justify-content: center; border-radius: 4px; background: var(--text); color: var(--text-inverse); }

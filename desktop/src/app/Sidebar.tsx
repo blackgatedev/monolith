@@ -244,7 +244,7 @@ function UserFooter() {
   return (
     <div className="sb-footer">
       <button ref={btn} className="sb-user" onClick={() => btn.current && menu.open(btn.current)}>
-        <Avatar name={u.name || u.username} assetId={u.avatarAssetId} size={28} />
+        <Avatar userId={u.id} name={u.name || u.username} assetId={u.avatarAssetId} size={28} />
         <span className="sb-user-text">
           <span className="sb-user-name">{u.name || u.username}</span>
         </span>

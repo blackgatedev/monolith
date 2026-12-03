@@ -2,7 +2,7 @@
 // (EFFECTIVE members: explicit + implicit workspace access) through the shell's `@/lib/api`.
 // Refreshed on every WS membership event, so new joiners show up without a restart; unknown ids
 // (e.g. a person cell set by a teammate) are fetched on demand. Logic lives in ./peopleCache (tested).
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { ID } from '@monolith/shared';
 import { useStore } from '@/store';
 import { useSyncStore } from '@/lib/sync';
@@ -33,6 +33,49 @@ useSyncStore.subscribe((s) => {
   lastRev = s.membershipRev;
   void people.membershipChanged();
 });
+
+// A profile changed (WS `profile`, dispatched by lib/sync; an event avoids a sync <-> people import cycle).
+export const PROFILE_EVENT = 'monolith:profile';
+/** Fired by lib/sync after a reconnect: whatever we cached may have missed profile events. */
+export const PEOPLE_STALE_EVENT = 'monolith:people-stale';
+if (typeof window !== 'undefined') {
+  window.addEventListener(PROFILE_EVENT, (e) => {
+    const u = (e as CustomEvent<{ id: ID; name?: string; username?: string; avatarAssetId?: ID | null }>).detail;
+    if (u?.id) people.upsertUser(u);
+  });
+  window.addEventListener(PEOPLE_STALE_EVENT, () => { void people.membershipChanged(); });
+}
+
+const selfPerson = (u: { id: ID; name: string; username: string; avatarAssetId: ID | null }): Person =>
+  ({ id: u.id, name: u.name || u.username, username: u.username, avatarAssetId: u.avatarAssetId });
+
+/** Current name/picture for a user id outside React (notifications); undefined when unknown. */
+export function resolvePerson(id: ID | null | undefined): Person | undefined {
+  if (!id) return undefined;
+  const s = useStore.getState().session;
+  if (s && id === s.user.id) return selfPerson(s.user);
+  const p = people.person(id);
+  if (!p) void people.ensureKnown(id);
+  return p;
+}
+
+const NOOP = () => () => {};
+/**
+ * Live person for an optional user id (Avatar's render-time resolution). Re-renders only when that person's
+ * cached entry changes; unknown ids are fetched on demand. Self comes from the session.
+ */
+export function usePersonLive(id: ID | null | undefined): Person | undefined {
+  const selfId = useStore((s) => s.session?.user.id);
+  const self = !!id && id === selfId;
+  const subscribe = useCallback((l: () => void) => (id && !self ? people.subscribe(l) : NOOP()), [id, self]);
+  const snap = useCallback(() => (id && !self ? people.person(id) : undefined), [id, self]);
+  const other = useSyncExternalStore(subscribe, snap);
+  const selfName = useStore((s) => (self ? s.session?.user.name || s.session?.user.username : undefined));
+  const selfAvatar = useStore((s) => (self ? s.session?.user.avatarAssetId ?? null : undefined));
+  useEffect(() => { if (id && !self && id !== 'local') void people.ensureKnown(id); }, [id, self]);
+  if (self) return { id: id!, name: selfName ?? '', avatarAssetId: selfAvatar ?? null };
+  return other;
+}
 
 export function personName(id: ID): string {
   const s = useStore.getState().session;

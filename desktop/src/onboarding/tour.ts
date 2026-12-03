@@ -95,7 +95,7 @@ async function notifyFinished(minutes: number) {
   };
   pushNotification(n, { deliver: false });
   const { toast } = await import('@/ui/Toast');
-  toastIds.push(toast.notice({ title: n.title, body: n.body, actorName: me().name, avatarAssetId: null, agentLabel: 'Claude Code', accent: 'ai' }));
+  toastIds.push(toast.notice({ title: n.title, body: n.body, actorName: me().name, actorId: me().id, avatarAssetId: null, agentLabel: 'Claude Code', accent: 'ai' }));
   // A real Monolith desktop popup (bottom-right of the screen, over other apps). Desktop app only.
   return showTourDesktopNotice({ title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: true, durationMs: 12000 });
 }

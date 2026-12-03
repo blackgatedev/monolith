@@ -114,7 +114,7 @@ function Overview({ ws, role }: { ws: WorkspaceRecord; role: WorkspaceRole }) {
       </div>
       <div className="section-head"><h3>People</h3></div>
       <div className="ws-faces">
-        {(members ?? []).slice(0, 24).map((m) => <Avatar key={m.userId} name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={34} />)}
+        {(members ?? []).slice(0, 24).map((m) => <Avatar key={m.userId} userId={m.userId} name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={34} />)}
         {members && members.length > 24 && <span className="ws-faces-more">+{members.length - 24}</span>}
       </div>
       <div className="row-end" style={{ justifyContent: 'flex-start', gap: 8, marginTop: 22 }}>
@@ -166,7 +166,7 @@ function Members({ ws, role }: { ws: WorkspaceRecord; role: WorkspaceRole }) {
             const canEdit = admin && !self && m.role !== 'owner' && (role === 'owner' || m.role !== 'admin');
             return (
               <motion.div key={m.userId} className="member" layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0, paddingTop: 0, paddingBottom: 0 }} transition={{ duration: 0.24, ease: EASE }}>
-                <Avatar name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={32} />
+                <Avatar userId={m.userId} name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={32} />
                 <div className="member-text">
                   <div className="member-name">{m.user?.name ?? m.userId}{self && <span className="muted"> (you)</span>}{m.role === 'owner' && <Crown size={12} className="owner-crown" />}</div>
                   <div className="member-sub">@{m.user?.username}{m.user?.email ? ` · ${m.user.email}` : ''} · joined {relTime(m.joinedAt)}</div>
@@ -204,7 +204,7 @@ function Requests({ ws, onCount }: { ws: WorkspaceRecord; onCount: (n: number) =
         {reqs?.map((r) => (
           <motion.div key={r.userId} className="member" layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0, x: 24, transition: { duration: 0.24 } }} transition={{ duration: 0.28, ease: EASE }}>
-            <Avatar name={r.user?.name ?? '?'} assetId={r.user?.avatarAssetId} size={32} />
+            <Avatar userId={r.userId} name={r.user?.name ?? '?'} assetId={r.user?.avatarAssetId} size={32} />
             <div className="member-text">
               <div className="member-name">{r.user?.name ?? r.userId}</div>
               <div className="member-sub">{r.message ? `“${r.message}”` : `@${r.user?.username ?? ''}`} · {relTime(r.createdAt)}</div>

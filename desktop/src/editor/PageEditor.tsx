@@ -214,7 +214,7 @@ const Peers = memo(function Peers({ awareness, me, waiting }: { awareness: Aware
           <span className="mn-peers-stack">
             {shown.map((p) => (
               <span key={p.key} className="mn-peer" style={{ '--mn-collab': p.color } as React.CSSProperties}>
-                <Avatar name={p.name} assetId={p.avatarAssetId} size={22} />
+                <Avatar userId={p.id} name={p.name} assetId={p.avatarAssetId} size={22} />
               </span>
             ))}
             {peers.length > shown.length && <span className="mn-peer mn-peer-more">+{peers.length - shown.length}</span>}

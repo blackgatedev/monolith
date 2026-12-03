@@ -3,7 +3,7 @@
 // exponential backoff with jitter; asset upload after push, lazy download of missing bytes.
 import { create } from 'zustand';
 import type {
-  AiSession, AnyRecord, Change, ClientWsMsg, DeviceActivity, ID, MutationResult, Role, ServerWsMsg, SpaceRecord, WorkspaceInvite, WorkspaceRecord, WorkspaceRole,
+  AiSession, AnyRecord, Change, ClientWsMsg, DeviceActivity, ID, MutationResult, Role, ServerWsMsg, SpaceRecord, User, WorkspaceInvite, WorkspaceRecord, WorkspaceRole,
 } from '@monolith/shared';
 import { fetchAiLastActive, setAiLastActive, upsertAiSessions, useAiStore } from '@/store/ai';
 import { pushNotification, loadNotifications } from '@/store/notifications';
@@ -11,7 +11,7 @@ import { setActivities, startActivityReporter } from '@/store/devices';
 import { bridge } from '@/lib/bridge';
 import { apiJson, authedFetch, getAccessToken } from '@/lib/api';
 import { announceAsset } from '@/lib/assetFetch';
-import { getState as getStore, selectActiveWorkspaceId, useStore } from '@/store';
+import { getState as getStore, selectActiveWorkspaceId, setSession, useStore } from '@/store';
 import { attachCollabTransport, collabOnline, flushAllDocs, onCollabMessage, onCollabWelcome, resetAllDocs } from '@/lib/collab';
 
 export type SyncState = 'synced' | 'syncing' | 'offline' | 'error' | 'local';
@@ -603,10 +603,34 @@ async function onWsMessage(msg: ServerWsMsg) {
       }
       break;
     }
-    case 'welcome': onCollabWelcome(Array.isArray(msg.features) ? msg.features : []); break;
+    case 'profile': applyProfile(msg.user); break;
+    case 'welcome':
+      onCollabWelcome(Array.isArray(msg.features) ? msg.features : []);
+      void refreshProfiles();
+      break;
     case 'ysync': case 'yupdate': case 'yack': case 'yerror': case 'yaware': onCollabMessage(msg); break;
     case 'pong': break;
   }
+}
+
+// ── Profiles (names / pictures) ─────────────────────────────────────────────
+// Someone's profile changed: my own updates the session (another device changed my picture); everyone's goes to
+// the people cache (database/people listens; an event avoids an import cycle), which every Avatar reads live.
+function applyProfile(u: { id: ID; username: string; name: string; avatarAssetId: ID | null } | undefined) {
+  if (!u?.id) return;
+  const s = getStore().session;
+  if (s && u.id === s.user.id && (s.user.name !== u.name || s.user.avatarAssetId !== u.avatarAssetId)) {
+    void setSession({ ...s, user: { ...s.user, name: u.name, avatarAssetId: u.avatarAssetId } });
+  }
+  window.dispatchEvent(new CustomEvent('monolith:profile', { detail: u }));
+}
+/** After (re)connecting: profile events may have been missed while offline. */
+let profilesAt = 0;
+async function refreshProfiles() {
+  const first = profilesAt === 0;
+  profilesAt = Date.now();
+  try { applyProfile(await apiJson<User>('/me')); } catch { /* offline / older server */ }
+  if (!first) window.dispatchEvent(new CustomEvent('monolith:people-stale'));
 }
 
 function currentPageId(): ID | null {

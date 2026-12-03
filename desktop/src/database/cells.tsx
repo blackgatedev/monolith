@@ -59,7 +59,7 @@ export function DateText({ value, prop }: { value: DateValue; prop: PropertyDef 
 export function PersonChip({ id, showName = true }: { id: string; showName?: boolean }) {
   const person = usePerson(id); // fetched on demand: implicit workspace members render even if never loaded
   const name = person?.name ?? personName(id);
-  return <span className="db-person"><Avatar person={{ name, avatarAssetId: person?.avatarAssetId ?? null }} size={18} />{showName && <span>{name}</span>}</span>;
+  return <span className="db-person"><Avatar person={{ id, name, avatarAssetId: person?.avatarAssetId ?? null }} size={18} />{showName && <span>{name}</span>}</span>;
 }
 
 function RelationChip({ id }: { id: string }) {

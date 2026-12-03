@@ -101,7 +101,7 @@ function AccountTab() {
     <div className="settings-rows">
       <div className="account-card">
         <button className="avatar-edit" onClick={() => void avatar()} aria-label="Change profile picture">
-          <Avatar name={u.name || u.username} assetId={u.avatarAssetId} size={64} />
+          <Avatar userId={u.id} name={u.name || u.username} assetId={u.avatarAssetId} size={64} />
           <span className="avatar-edit-overlay"><Camera size={16} /></span>
         </button>
         <div>

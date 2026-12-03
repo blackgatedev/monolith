@@ -9,6 +9,7 @@ import { bridge } from '@/lib/bridge';
 import { getState } from '@/store';
 import { BannerView } from '@/ui/Banner';
 import { IconView } from '@/ui/IconView';
+import { Avatar } from '@/ui/Avatar';
 import { Kbd } from '@/ui/Button';
 import { relTime } from '@/app/format';
 import type { Person } from './sources';
@@ -134,6 +135,8 @@ function Props({ row, props, needles, people }: { row: PageRecord; props: Proper
       if (o) val = <span className={`pv-tag tag-${o.color}`}>{p.type === 'status' && <i className="pv-dot" />}{hl(o.name, needles)}</span>;
     } else if (p.type === 'multiSelect' && Array.isArray(v)) {
       val = <span className="pv-tags">{v.map((id) => { const o = getOption(p, id); return o ? <span key={id} className={`pv-tag tag-${o.color}`}>{hl(o.name, needles)}</span> : null; })}</span>;
+    } else if ((p.type === 'person' || p.type === 'createdBy' || p.type === 'updatedBy') && Array.isArray(v)) {
+      val = <span className="pv-people">{v.map((id) => { const who = people.find((x) => x.id === id); return <span key={id} className="pv-person"><Avatar userId={id} name={who?.name ?? '?'} assetId={who?.avatarAssetId} size={16} />{hl(who?.name ?? 'Someone', needles)}</span>; })}</span>;
     } else if (p.type === 'checkbox') val = v ? <span className="pv-check"><Check size={11} strokeWidth={2.4} /></span> : null;
     if (!val) return null;
     return <div key={p.id} className="pv-prop"><span className="pv-pname">{p.name}</span><span className="pv-pval">{val}</span></div>;

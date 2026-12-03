@@ -111,7 +111,7 @@ async function deliver(n: AppNotification) {
     if (!p.inApp) return;
     const { toast } = await import('@/ui/Toast');
     toast.notice({
-      title: n.title, body: n.body, actorName: n.actor?.name ?? null, avatarAssetId: n.actor?.avatarAssetId ?? null,
+      title: n.title, body: n.body, actorName: n.actor?.name ?? null, actorId: n.actor?.userId ?? null, avatarAssetId: n.actor?.avatarAssetId ?? null,
       agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null, accent: accentFor(n.kind),
       onClick: () => { void openNotificationTarget(n); },
     });
@@ -124,11 +124,48 @@ async function deliver(n: AppNotification) {
   while (popupTimes.length && t - popupTimes[0]! > POPUP_WINDOW_MS) popupTimes.shift();
   if (popupTimes.length >= POPUP_BURST) return;
   popupTimes.push(t);
-  const avatarUrl = n.actor?.avatarAssetId ? bridge.assets.url(n.actor.avatarAssetId) : null;
+  const avatarUrl = await popupAvatar(n.actor);
   await bridge.notify.show({
     id: n.id, title: n.title, body: n.body, avatarUrl, agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null,
     accent: accentFor(n.kind), actionLabel: n.target?.pageId ? 'Open' : null, target: n.target, sound: p.sound, durationMs: 30_000,
   }, { respectFocus: p.respectFocusAssist }).catch(() => null);
+}
+
+const POPUP_AVATAR_MAX = 1_500_000;
+function imageMime(b: Uint8Array): string {
+  if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x47 && b[1] === 0x49) return 'image/gif';
+  if (b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57 && b[9] === 0x45) return 'image/webp';
+  if (b[0] === 0x3c) return 'image/svg+xml';
+  return 'image/png';
+}
+/**
+ * The actor's picture for a native popup window. Popups are separate webviews, so the image is inlined as a
+ * data URI: the actor's current picture (people cache; the notification may carry an old one), fetched from the
+ * server first when its bytes aren't on this device yet. Null = the popup shows its glyph.
+ */
+async function popupAvatar(actor: AppNotification['actor']): Promise<string | null> {
+  if (!actor) return null;
+  let id = actor.avatarAssetId;
+  try {
+    const { resolvePerson } = await import('@/database/people');
+    const live = resolvePerson(actor.userId);
+    if (live && live.avatarAssetId !== undefined) id = live.avatarAssetId;
+  } catch { /* snapshot */ }
+  if (!id) return null;
+  try {
+    const { ensureAsset } = await import('@/lib/assetFetch');
+    await ensureAsset(id);
+    const bytes = await bridge.assets.read(id);
+    if (!bytes?.length) return null;
+    if (bytes.length > POPUP_AVATAR_MAX) return bridge.assets.url(id);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return `data:${imageMime(bytes)};base64,${btoa(bin)}`;
+  } catch {
+    return bridge.assets.url(id);
+  }
 }
 
 export function agentLabelOf(a: string): string {
@@ -175,5 +212,5 @@ export async function sendTestNotification() {
     const r = await bridge.notify.show({ id: n.id, title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
     if (!r.shown) toast('The desktop popup was suppressed');
   }
-  toast.notice({ title: n.title, body: n.body, actorName: n.actor!.name, avatarAssetId: n.actor!.avatarAssetId, agentLabel: 'Claude Code', accent: 'ai' });
+  toast.notice({ title: n.title, body: n.body, actorName: n.actor!.name, actorId: n.actor!.userId, avatarAssetId: n.actor!.avatarAssetId, agentLabel: 'Claude Code', accent: 'ai' });
 }

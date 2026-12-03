@@ -7,7 +7,7 @@ import { Spark } from './Spark';
 import './ui.css';
 
 export interface NoticeSpec {
-  title: string; body: string; actorName?: string | null; avatarAssetId?: string | null; agentLabel?: string | null;
+  title: string; body: string; actorName?: string | null; actorId?: string | null; avatarAssetId?: string | null; agentLabel?: string | null;
   accent?: 'default' | 'ai' | 'success' | 'warning' | 'danger'; onClick?: () => void;
 }
 export interface ToastItem {
@@ -98,7 +98,7 @@ function Notice({ id, n }: { id: number; n: NoticeSpec }) {
       onClick={() => { if (n.onClick) { n.onClick(); dismiss(id); } }}
     >
       <div className="mono-notice-media">
-        {n.actorName ? <Avatar name={n.actorName} assetId={n.avatarAssetId} size={34} /> : <span className="mono-notice-icon"><Spark size={16} /></span>}
+        {n.actorName ? <Avatar userId={n.actorId} name={n.actorName} assetId={n.avatarAssetId} size={34} /> : <span className="mono-notice-icon"><Spark size={16} /></span>}
         {ai && <span className="mono-notice-badge"><Spark size={9} /></span>}
       </div>
       <div className="mono-notice-text">

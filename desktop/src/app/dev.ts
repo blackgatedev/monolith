@@ -117,8 +117,57 @@ function devices() {
   useDevices.setState({ offer: act });
 }
 
+// ── Profile pictures for visual QA ──────────────────────────────────────────
+const avatarIds: Record<string, string> = {};
+async function avatarPng(seed: number): Promise<Uint8Array> {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d')!;
+  const hue = (seed * 67) % 360;
+  const bg = g.createLinearGradient(0, 0, 96, 96);
+  bg.addColorStop(0, `hsl(${hue} 45% 62%)`); bg.addColorStop(1, `hsl(${(hue + 40) % 360} 40% 30%)`);
+  g.fillStyle = bg; g.fillRect(0, 0, 96, 96);
+  g.fillStyle = `hsl(${hue} 30% 88%)`;
+  g.beginPath(); g.arc(48, 38, 17, 0, Math.PI * 2); g.fill(); // head
+  g.beginPath(); g.ellipse(48, 96, 34, 30, 0, Math.PI, 0); g.fill(); // shoulders
+  const blob = await new Promise<Blob>((res) => c.toBlob((b) => res(b!), 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+/**
+ * Give the dev people (and me) uploaded pictures. Coworkers' pictures arrive the way they do in production:
+ * as WS `profile` events into the people cache. Snapshots (AI sessions, notifications) keep `null` on purpose,
+ * so the live resolution by user id is what shows the picture.
+ */
+async function avatars(opts: { skip?: string[] } = {}) {
+  const me = getState().session;
+  const list = [...people, { id: 'u-sam', name: 'Sam Rivera' }, ...(me ? [{ id: me.user.id, name: me.user.name }] : [])];
+  let i = 1;
+  for (const p of list) {
+    i++;
+    if (opts.skip?.includes(p.id)) continue;
+    const id = avatarIds[p.id] ?? `av-${p.id}`;
+    await bridge.assets.put({ spaceId: `user:${p.id}`, name: 'avatar.png', mime: 'image/png', bytes: await avatarPng(i), id });
+    avatarIds[p.id] = id;
+    if (me && p.id === me.user.id) { const { setSession } = await import('@/store'); await setSession({ ...me, user: { ...me.user, avatarAssetId: id } }); }
+    else window.dispatchEvent(new CustomEvent('monolith:profile', { detail: { id: p.id, name: p.name, username: p.name.split(' ')[0]!.toLowerCase(), avatarAssetId: id } }));
+  }
+  return avatarIds;
+}
+/** Assign the dev people to the first database's person property (board / table assignee chips). */
+async function assignPeople() {
+  const db = [...getState().records.values()].find((r): r is PageRecord => r.type === 'page' && !r.deleted && r.kind === 'database' && !!r.database?.properties.some((p) => p.type === 'person'));
+  if (!db) return null;
+  const prop = db.database!.properties.find((p) => p.type === 'person')!;
+  const me = getState().session?.user.id;
+  const ids = [...people.map((p) => p.id), ...(me ? [me] : [])];
+  const rs = [...getState().records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && r.parentId === db.id);
+  await mutateMany(rs.map((r, k) => ({ type: 'page', id: r.id, spaceId: r.spaceId, patch: { props: { ...r.props, [prop.id]: k % 3 === 2 ? [ids[k % ids.length]!, ids[(k + 1) % ids.length]!] : [ids[k % ids.length]!] } } })));
+  return db.id;
+}
+
 async function demo() {
   await workspace();
+  await avatars({ skip: ['u-ines'] }); // Inès has no picture: initials fallback
   const rs = rows();
   aiSession({
     pageId: rs[0]?.id ?? null, spaceId: rs[0]?.spaceId ?? null, workspaceId: null,
@@ -145,7 +194,7 @@ async function demo() {
 }
 
 const api = {
-  aiSession, notify, workspace, devices, demo, endAi: endAiSession,
+  aiSession, notify, workspace, devices, demo, avatars, assignPeople, endAi: endAiSession,
   /** cycle the status line on all active sessions (to see the animation) */
   tick() {
     const st = (window as unknown as { __mnAi?: number }).__mnAi = (((window as unknown as { __mnAi?: number }).__mnAi ?? 0) + 1);

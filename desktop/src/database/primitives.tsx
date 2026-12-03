@@ -2,9 +2,10 @@ import { createContext, memo, useContext, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { icons, type LucideIcon } from 'lucide-react';
 import type { Color, DatabaseSchema, ID, PageRecord, PropertyDef, QueryContext, ViewDef } from '@monolith/shared';
-import { IconView, useAssetUrl } from '@/ui/IconView';
+import { IconView } from '@/ui/IconView';
 import { typeIconName } from './model';
-import { initials, type Person } from './people';
+import type { Person } from './people';
+import { Avatar as SharedAvatar } from '@/ui/Avatar';
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -81,10 +82,9 @@ export function Checkbox({ checked, onChange, size = 16, disabled }: { checked: 
 }
 
 // ── Avatar ──────────────────────────────────────────────────────────────────
-export function Avatar({ person, size = 18 }: { person: Pick<Person, 'name' | 'avatarAssetId'>; size?: number }) {
-  const url = useAssetUrl(person.avatarAssetId ?? null);
-  if (url) return <img className="db-avatar" src={url} width={size} height={size} alt="" draggable={false} />;
-  return <span className="db-avatar" style={{ width: size, height: size, fontSize: Math.max(8, size * 0.42) }}>{initials(person.name)}</span>;
+/** Person avatar in database views: the app-wide avatar (live picture by user id, initials fallback). */
+export function Avatar({ person, size = 18 }: { person: Pick<Person, 'name' | 'avatarAssetId'> & { id?: string }; size?: number }) {
+  return <SharedAvatar userId={person.id} name={person.name} assetId={person.avatarAssetId ?? null} size={size} className="db-avatar" />;
 }
 
 export function IconButton({ icon, label, onClick, active, className, size = 15, children }: { icon: string; label: string; onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void; active?: boolean; className?: string; size?: number; children?: ReactNode }) {

@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import type { AssetRecord } from '@monolith/shared';
 import { newId } from './ids.ts';
-import { atLeast, explicitRole, roleOf, sharesSpace, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
+import { atLeast, explicitRole, reviewsRequestOf, roleOf, sharesSpace, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
 import { all, get } from './db.ts';
 import { authenticate, uid } from './auth.ts';
 import { config } from './config.ts';
@@ -60,8 +60,16 @@ function canReadAsPresentation(userId: string, assetId: string): boolean {
   return false;
 }
 
+/** A user's current profile picture is also visible to admins reviewing that user's pending join request. */
+function canReadAsRequesterAvatar(userId: string, rec: { id: string; spaceId: string }): boolean {
+  const owner = userScopeOf(rec.spaceId);
+  if (owner === null) return false;
+  if (!get(`SELECT 1 FROM users WHERE id = ? AND avatar_asset_id = ?`, owner, rec.id)) return false;
+  return reviewsRequestOf(userId, owner);
+}
+
 function canRead(userId: string, rec: { id: string; spaceId: string }) {
-  return canReadScope(userId, rec.spaceId) || canReadAsPresentation(userId, rec.id);
+  return canReadScope(userId, rec.spaceId) || canReadAsPresentation(userId, rec.id) || canReadAsRequesterAvatar(userId, rec);
 }
 
 function decodeHeader(v: string | string[] | undefined): string | undefined {

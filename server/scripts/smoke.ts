@@ -511,6 +511,52 @@ async function main() {
     }
   }
 
+  // Profile pictures live in the owner's `user:` scope and must load wherever the person is shown.
+  console.log('  -- profile pictures (coworkers, outsiders, join requests, propagation)');
+  {
+    const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    const png2 = Uint8Array.from([...png, 0]); // different bytes (sha) for the second picture
+    const hdr = (spaceId: string) => ({ 'content-type': 'image/png', 'x-space-id': spaceId, 'x-asset-name': 'avatar.png' });
+    const O = outsider.body.accessToken;
+    const av1 = newId();
+    ok((await api('PUT', `/assets/${av1}`, png, A, hdr(`user:${aliceId}`))).status === 200, 'alice uploads a profile picture into her user scope');
+    ok((await api('PATCH', '/me', { avatarAssetId: av1 }, A)).body.avatarAssetId === av1, 'alice sets her profile picture');
+    ok((await api('GET', `/assets/${av1}`, undefined, B)).status === 200, 'coworker (workspace member) can fetch the avatar');
+    ok((await api('GET', `/assets/${av1}`, undefined, O)).status === 404, 'non-coworker cannot fetch the avatar (404, existence not revealed)');
+    const memberAv = (await api('GET', `/workspaces/${wsId}/members`, undefined, B)).body.find((m: any) => m.userId === aliceId)?.user?.avatarAssetId;
+    ok(memberAv === av1, 'member list carries the avatar id');
+    // AI session started before the change: listed with the owner's CURRENT picture afterwards
+    const sid = newId();
+    await api('POST', '/ai/sessions', { session: { id: sid, agent: 'claude-code', agentLabel: 'Claude Code', model: 'm', task: 'Avatar check', status: 'Working', scope: 'all' } }, A);
+    const seen1 = (await api('GET', '/ai/sessions', undefined, B)).body.find((x: any) => x.id === sid);
+    ok(seen1?.userAvatarAssetId === av1, 'coworker sees the AI session with the avatar');
+    // change: new picture propagates over WS to coworkers, old sessions show the new one
+    const av2 = newId();
+    await api('PUT', `/assets/${av2}`, png2, A, hdr(`user:${aliceId}`));
+    const at = wsB.msgs.length;
+    ok((await api('PATCH', '/me', { avatarAssetId: av2 }, A)).body.avatarAssetId === av2, 'alice changes her picture');
+    const ev = await wsB.wait((m) => m.t === 'profile' && m.user.id === aliceId && m.user.avatarAssetId === av2 && wsB.msgs.indexOf(m) >= at);
+    ok(ev !== null, 'avatar change propagates to coworkers over WS (profile event)');
+    ok((await api('GET', `/assets/${av2}`, undefined, B)).status === 200, 'coworker fetches the new avatar');
+    ok((await api('GET', '/ai/sessions', undefined, B)).body.find((x: any) => x.id === sid)?.userAvatarAssetId === av2, 'older AI session shows the new avatar');
+    ok((await api('GET', '/ai/last-active', undefined, B)).body.find((x: any) => x.sessionId === sid)?.userAvatarAssetId === av2, 'AI last-active shows the new avatar');
+    ok((await api('GET', `/workspaces/${wsId}/members`, undefined, B)).body.find((m: any) => m.userId === aliceId)?.user?.avatarAssetId === av2, 'member list shows the new avatar');
+    await api('POST', `/ai/sessions/${sid}/end`, { outcome: 'done', summary: null }, A);
+    // a join requester (shares nothing yet): workspace admins see their picture, plain members don't
+    const john = await api<AuthRes>('POST', '/auth/register', { username: `john_${suffix}`, email: `john_${suffix}@example.com`, name: 'John', password: 'correct horse battery' });
+    const J = john.body.accessToken, johnId = john.body.user.id;
+    const jav = newId();
+    await api('PUT', `/assets/${jav}`, png, J, hdr(`user:${johnId}`));
+    await api('PATCH', '/me', { avatarAssetId: jav }, J);
+    ok((await api('GET', `/assets/${jav}`, undefined, A)).status === 404, 'stranger avatar hidden before any request');
+    ok((await api('POST', '/workspaces/join', { inviteCode: wsRes.body.inviteCode }, J)).body.status === 'pending', 'john requests to join the workspace');
+    ok((await api('GET', `/assets/${jav}`, undefined, A)).status === 200, 'workspace admin sees the requester avatar');
+    ok((await api('GET', `/assets/${jav}`, undefined, B)).status === 404, 'plain member cannot see the requester avatar');
+    ok((await api('GET', `/assets/${jav}`, undefined, O)).status === 404, 'outsider cannot see the requester avatar');
+    await api('POST', `/workspaces/${wsId}/requests/${johnId}/deny`, {}, A);
+    ok((await api('GET', `/assets/${jav}`, undefined, A)).status === 404, 'requester avatar hidden again after the request is denied');
+  }
+
   // A new joiner is immediately a person you can assign: effective members include implicit workspace access.
   console.log('  -- effective members (new joiner)');
   {

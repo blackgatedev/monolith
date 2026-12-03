@@ -68,6 +68,20 @@ export function createPeopleCache(deps: PeopleDeps) {
     /** Members of a space (loads once; refreshed by membershipChanged). */
     people(spaceId: string): Person[] | undefined { if (!cache.has(spaceId)) void reload(spaceId); return cache.get(spaceId); },
     person(id: ID): Person | undefined { return known.get(id); },
+    /**
+     * A user's profile changed (WS `profile`): patch every cached copy so pictures and names update everywhere
+     * without refetching. Unknown users are remembered too (they may be shown by id later).
+     */
+    upsertUser(u: { id: ID; name?: string; username?: string; avatarAssetId?: ID | null }) {
+      const patch = (p: Person): Person => ({
+        ...p, ...(u.name ? { name: u.name } : {}), ...(u.username ? { username: u.username } : {}),
+        ...(u.avatarAssetId !== undefined ? { avatarAssetId: u.avatarAssetId } : {}),
+      });
+      const cur = known.get(u.id);
+      known.set(u.id, cur ? patch(cur) : patch({ id: u.id, name: u.name || u.username || u.id.slice(0, 6) }));
+      for (const [k, list] of cache) if (list.some((p) => p.id === u.id)) cache.set(k, list.map((p) => (p.id === u.id ? patch(p) : p)));
+      emit();
+    },
     /** Fetch an unknown person (throttled to one workspace sweep per 15 s). */
     ensureKnown(id: ID): Promise<void> | undefined {
       if (known.has(id) || id === 'local' || id === deps.selfId() || now() - wsLoadedAt < 15_000) return undefined;

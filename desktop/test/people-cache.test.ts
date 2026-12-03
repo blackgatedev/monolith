@@ -52,5 +52,18 @@ t += 1000;
 ok('throttled', people.ensureKnown('u-nobody') === undefined && calls.length === n);
 ok('self never fetched', people.ensureKnown('u-me') === undefined);
 
+// Erin changes her picture (WS `profile`): every cached copy updates in place, no refetch.
+const c0 = calls.length, r0 = renders;
+const erinBefore = people.person('u-erin');
+people.upsertUser({ id: 'u-erin', name: 'Erin', username: 'erin', avatarAssetId: 'av-new' });
+ok('profile event: avatar updated in known people', people.person('u-erin')?.avatarAssetId === 'av-new');
+ok('profile event: avatar updated in space lists', people.cache.get('sp-open')?.find((p) => p.id === 'u-erin')?.avatarAssetId === 'av-new');
+ok('profile event: new object identity (memoized views re-render)', people.person('u-erin') !== erinBefore);
+ok('profile event: subscribers notified, nothing fetched', renders > r0 && calls.length === c0);
+people.upsertUser({ id: 'u-erin', avatarAssetId: null });
+ok('profile event: removed picture falls back to initials', people.person('u-erin')?.avatarAssetId === null && people.person('u-erin')?.name === 'Erin');
+people.upsertUser({ id: 'u-new', name: 'John', avatarAssetId: 'av-john' });
+ok('profile event: unknown user remembered', people.person('u-new')?.avatarAssetId === 'av-john');
+
 console.log(`people cache: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

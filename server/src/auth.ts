@@ -8,6 +8,7 @@ import { config } from './config.ts';
 import { all, get, run, tx } from './db.ts';
 import { DeviceSchema, deviceRoutes, forgetDevice, registerDevice, touchDevice, type DeviceInput } from './devices.ts';
 import { bad, conflict, notFound, parse, unauthorized } from './http.ts';
+import { emitProfileChange } from './profile-events.ts';
 
 // ── Password hashing: scrypt N=2^15 r=8 p=1, 16-byte salt ──────────────────
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -226,7 +227,12 @@ export function updateProfile(me: string, patch: unknown): User {
     Date.now(),
     me,
   );
-  return toUser(getUserRow(me)!);
+  const next = getUserRow(me)!;
+  if (next.name !== cur.name || next.avatar_asset_id !== cur.avatar_asset_id) {
+    // the hub fans this out to the user's devices and coworkers
+    emitProfileChange({ id: next.id, username: next.username, name: next.name, avatarAssetId: next.avatar_asset_id });
+  }
+  return toUser(next);
 }
 
 // ── Routes ──────────────────────────────────────────────────────────────────

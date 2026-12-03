@@ -158,7 +158,7 @@ function Members({ space, role }: { space: SpaceRecord; role: Role }) {
         const viaWs = m.via === 'workspace';
         return (
           <div key={m.userId} className="member">
-            <Avatar name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={32} />
+            <Avatar userId={m.userId} name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={32} />
             <div className="member-text">
               <div className="member-name">{m.user?.name ?? m.userId}{self && <span className="muted"> (you)</span>}</div>
               <div className="member-sub">@{m.user?.username} · {viaWs ? 'via workspace' : `joined ${relTime(m.joinedAt)}`}</div>
@@ -195,7 +195,7 @@ function Requests({ space }: { space: SpaceRecord }) {
       <AnimatePresence initial={false}>
         {requests.map((r) => (
           <motion.div key={r.userId} className="member" layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0, transition: { duration: 0.2 } }} transition={{ duration: 0.28, ease: EASE }}>
-            <Avatar name={r.user?.name ?? '?'} assetId={r.user?.avatarAssetId} size={32} />
+            <Avatar userId={r.userId} name={r.user?.name ?? '?'} assetId={r.user?.avatarAssetId} size={32} />
             <div className="member-text">
               <div className="member-name">{r.user?.name ?? r.userId}</div>
               <div className="member-sub">{r.message ? `“${r.message}”` : `@${r.user?.username ?? ''}`} · {relTime(r.createdAt)}</div>

@@ -21,12 +21,12 @@ export const AGENT_ICON: Record<AiAgentKind, React.ComponentType<{ size?: number
 const PHASE_LABEL: Record<AiSession['phase'], string> = { starting: 'Starting', working: 'Working', testing: 'Testing', waiting: 'Needs your input', idle: 'Idle', finishing: 'Finishing' };
 
 /** Avatar of the human the agent works for, wrapped in a rotating conic ring, with an agent glyph. */
-export const AiAvatar = memo(function AiAvatar({ s, size = 30, live = true }: { s: Pick<AiSession, 'userName' | 'userAvatarAssetId' | 'agent'>; size?: number; live?: boolean }) {
+export const AiAvatar = memo(function AiAvatar({ s, size = 30, live = true }: { s: Pick<AiSession, 'userName' | 'userAvatarAssetId' | 'agent'> & { userId?: string | null }; size?: number; live?: boolean }) {
   const G = AGENT_ICON[s.agent] ?? Bot;
   return (
     <span className={`ai-avatar ${live ? 'live' : ''}`} style={{ width: size + 6, height: size + 6 }}>
       <span className="ai-avatar-ring" />
-      <Avatar name={s.userName} assetId={s.userAvatarAssetId} size={size} />
+      <Avatar userId={s.userId} name={s.userName} assetId={s.userAvatarAssetId} size={size} />
       <span className="ai-avatar-glyph"><G size={Math.max(8, size * 0.3)} strokeWidth={2} /></span>
     </span>
   );
@@ -129,7 +129,7 @@ export const AiRowIndicator = memo(function AiRowIndicator({ s, showAvatar = tru
         {showAvatar && (
           <span className="ai-mini-avatar">
             <span className="ai-mini-ring" />
-            <Avatar name={s.userName} assetId={s.userAvatarAssetId} size={16} />
+            <Avatar userId={s.userId} name={s.userName} assetId={s.userAvatarAssetId} size={16} />
           </span>
         )}
       </span>

@@ -218,6 +218,8 @@ export type ServerWsMsg =
   | { t: 'devices'; activities: DeviceActivity[] } // snapshot on connect + whenever another device of mine updates
   | { t: 'welcome'; features: string[] } // right after connect; 'yjs' = real-time page bodies (see below)
   | { t: 'removed'; ids: ID[]; cursor: number } // records moved out of my reach (POST /pages/move): tombstone locally
+  // A user's public profile changed (name / picture): sent to the user's own devices and everyone sharing a space or workspace.
+  | { t: 'profile'; user: Pick<User, 'id' | 'username' | 'name' | 'avatarAssetId'> }
   | YServerMsg
   | { t: 'pong' };
 

@@ -60,7 +60,11 @@ export const notificationService = {
         ORDER BY created_at DESC LIMIT ?`,
       me, opts.before ?? Number.MAX_SAFE_INTEGER, limit,
     );
-    return { items: rows.map(toNotification), unread: unreadCount(me) };
+    // Actor pictures are the actor's current ones (a changed avatar shows on old notifications too).
+    const pics = new Map<string, string | null>();
+    const pic = (id: string) => { if (!pics.has(id)) pics.set(id, getUserRow(id)?.avatar_asset_id ?? null); return pics.get(id)!; };
+    const items = rows.map(toNotification).map((n) => (n.actor?.userId ? { ...n, actor: { ...n.actor, avatarAssetId: pic(n.actor.userId) } } : n));
+    return { items, unread: unreadCount(me) };
   },
   /** Returns the remaining unread count. */
   markRead(me: string, ids: string[] | 'all'): number {

@@ -115,7 +115,7 @@ const NoticeRow = memo(function NoticeRow({ n }: { n: AppNotification }) {
     >
       <span className="notice-unread" />
       <span className="notice-media">
-        {n.actor ? <Avatar name={n.actor.name} assetId={n.actor.avatarAssetId} size={34} /> : <span className="notice-icon"><IconView icon={n.icon} size={16} fallback={CircleDot} /></span>}
+        {n.actor ? <Avatar userId={n.actor.userId} name={n.actor.name} assetId={n.actor.avatarAssetId} size={34} /> : <span className="notice-icon"><IconView icon={n.icon} size={16} fallback={CircleDot} /></span>}
         {ai && <span className="mono-notice-badge"><Spark size={9} /></span>}
       </span>
       <span className="notice-text">
@@ -169,7 +169,7 @@ function SpaceRequests({ space }: { space: SpaceRecord }) {
       <AnimatePresence initial={false}>
         {reqs.map((r) => (
           <motion.div key={r.userId} className="member" layout exit={{ opacity: 0, height: 0 }}>
-            <Avatar name={r.user?.name ?? '?'} assetId={r.user?.avatarAssetId} size={30} />
+            <Avatar userId={r.userId} name={r.user?.name ?? '?'} assetId={r.user?.avatarAssetId} size={30} />
             <div className="member-text"><div className="member-name">{r.user?.name}</div><div className="member-sub">{r.message || `@${r.user?.username ?? ''}`}</div></div>
             <Button size="sm" variant="ghost" icon={X} onClick={() => void act(r.userId, false)}>Deny</Button>
             <Button size="sm" variant="primary" icon={Check} onClick={() => void act(r.userId, true)}>Approve</Button>

@@ -3,8 +3,9 @@
 import type { Change, ServerWsMsg } from '@monolith/shared';
 import { userColor } from '@monolith/shared';
 import type { WebSocket } from 'ws';
-import { canReadScope, readersOf } from './access.ts';
+import { canReadScope, coworkerIds, readersOf } from './access.ts';
 import { getUserRow } from './auth.ts';
+import { onProfileChange } from './profile-events.ts';
 import { get } from './db.ts';
 import { onChanges } from './records.ts';
 
@@ -72,6 +73,15 @@ export function sendToUsers(userIds: Iterable<string>, msg: ServerWsMsg) {
 export function sendTo(c: Conn, msg: ServerWsMsg) {
   send(c, msg);
 }
+
+// Name / picture changes reach the user's other devices and everyone who shares a space or workspace with them,
+// so avatars refresh everywhere (members, person cells, AI presence, notifications) without a reload.
+onProfileChange((user) => {
+  for (const c of byUser.get(user.id) ?? []) c.name = user.name;
+  const to = coworkerIds(user.id);
+  to.add(user.id);
+  sendToUsers(to, { t: 'profile', user });
+});
 
 /** Close every socket of a device session (revoked device). */
 export function closeSid(userId: string, sid: string, code = 4401, reason = 'revoked') {

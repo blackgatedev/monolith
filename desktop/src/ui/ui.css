@@ -68,12 +68,27 @@
 
 /* ── Avatar ─────────────────────────────────────────────────────────────── */
 .mono-avatar {
+  position: relative; box-sizing: border-box;
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden;
   border-radius: 50%; background: linear-gradient(145deg, var(--surface-3), var(--surface-1));
   box-shadow: inset 0 0 0 1px var(--line-strong);
-  color: var(--text); font-weight: 500; letter-spacing: 0.02em;
+  color: var(--text); font-weight: 500; letter-spacing: 0.02em; line-height: 1;
+  user-select: none; vertical-align: middle;
 }
-.mono-avatar img { width: 100%; height: 100%; object-fit: cover; }
+/* initials: a quiet, stable per-user tint (same hue as their collab caret) */
+.mono-avatar.initials {
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--avatar-tint) 30%, var(--surface-3)),
+    color-mix(in srgb, var(--avatar-tint) 14%, var(--surface-1)));
+  color: color-mix(in srgb, var(--avatar-tint) 35%, var(--text));
+}
+.mono-avatar-text { pointer-events: none; }
+.mono-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+/* hairline ring drawn above the picture (an inset shadow on the box would sit under the image) */
+.mono-avatar.has-img::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
 .mono-avatar.ring { box-shadow: 0 0 0 2px var(--bg-sidebar); }
 .mono-avatar.more { color: var(--text-3); }
 .mono-avatar-stack { display: inline-flex; }

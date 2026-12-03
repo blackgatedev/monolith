@@ -387,7 +387,7 @@ function Snip({ text, ranges }: { text: string; ranges: HitRange[] }) {
 }
 
 function KindIcon({ item }: { item: Item }) {
-  if (item.person) return <Avatar name={item.person.name} assetId={item.person.avatarAssetId} size={22} />;
+  if (item.person) return <Avatar userId={item.person.id} name={item.person.name} assetId={item.person.avatarAssetId} size={22} />;
   if (item.command) { const I = item.command.icon; return <I size={16} strokeWidth={1.6} />; }
   const fb = item.kind === 'database' ? Table2 : item.kind === 'task' ? CircleCheckBig : item.kind === 'space' ? LayoutGrid : item.kind === 'workspace' ? Building2
     : item.kind === 'file' ? (/\.(png|jpe?g|gif|webp|svg|avif)$/i.test(item.title) ? ImageIcon : Paperclip) : item.kind === 'more' ? ArrowRight : item.kind === 'continue' ? Laptop : FileText;
@@ -431,7 +431,7 @@ const ResultRow = memo(function ResultRow({ item, idx, top, h, selected, rowKey,
       <span className="us-side">
         {small && item.crumbs[0] ? <span className="us-hint mono">{item.crumbs[0]}</span>
           : item.updatedAt ? <span className="us-time">{relTime(item.updatedAt)}</span> : null}
-        {!small && item.updatedByName && <Avatar name={item.updatedByName} size={16} />}
+        {!small && item.updatedByName && <Avatar userId={item.updatedById} name={item.updatedByName} size={16} />}
         <CornerDownLeft size={13} className="us-enter" />
       </span>
     </div>
@@ -462,7 +462,7 @@ function SideCard({ item, empty, onExample }: { item: Item | undefined; empty: b
   if (item?.person) {
     return (
       <div className="us-card">
-        <Avatar name={item.person.name} assetId={item.person.avatarAssetId} size={56} />
+        <Avatar userId={item.person.id} name={item.person.name} assetId={item.person.avatarAssetId} size={56} />
         <div className="us-card-title">{item.person.name}</div>
         {item.person.username && <div className="us-card-sub mono">@{item.person.username}</div>}
         <div className="us-card-sub">Press <span className="mono">↵</span> to see everything assigned to {item.person.name.split(' ')[0]}</div>

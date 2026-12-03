@@ -129,6 +129,32 @@ export function workspaceAdminIds(workspaceId: string): Set<string> {
   );
 }
 
+/** Everyone who shares a live workspace or an accessible space with `userId` (excluding the user). */
+export function coworkerIds(userId: string): Set<string> {
+  const out = new Set(all<{ u: string }>(
+    `SELECT y.user_id AS u FROM workspace_members x JOIN workspace_members y ON x.workspace_id = y.workspace_id
+       JOIN workspaces w ON w.id = x.workspace_id AND w.deleted = 0 WHERE x.user_id = ?1
+     UNION SELECT m.user_id AS u FROM members m WHERE m.space_id IN (${ACCESSIBLE_SPACES_SQL})`,
+    userId,
+  ).map((r) => r.u));
+  out.delete(userId);
+  return out;
+}
+
+/**
+ * `owner` has a pending join request that `reader` can review (space admin / workspace admin): the reviewer sees
+ * the requester's name and picture before they share anything.
+ */
+export function reviewsRequestOf(reader: string, owner: string): boolean {
+  if (get(
+    `SELECT 1 FROM workspace_requests r JOIN workspace_members wm ON wm.workspace_id = r.workspace_id AND wm.user_id = ?1
+       JOIN workspaces w ON w.id = r.workspace_id AND w.deleted = 0
+      WHERE r.user_id = ?2 AND wm.role IN ('owner','admin') LIMIT 1`, reader, owner,
+  )) return true;
+  return all<{ space_id: string }>(`SELECT space_id FROM join_requests WHERE user_id = ?`, owner)
+    .some((r) => atLeast(roleOf(reader, r.space_id), 'admin'));
+}
+
 /** True if the two users share any live space (explicitly or implicitly) or workspace. */
 export function sharesSpace(a: string, b: string): boolean {
   if (a === b) return true;

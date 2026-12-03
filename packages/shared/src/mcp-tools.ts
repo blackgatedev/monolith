@@ -2093,10 +2093,12 @@ async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
   const finished = !!cur?.endedAt && !!cur.outcome && cur.outcome !== 'abandoned';
   const revivable = cur && !finished && now - (cur.endedAt ?? cur.updatedAt) < HOOK_REVIVE_MS;
   let next: AiSession;
+  // The owner's current name and picture (a revived session must not keep a stale avatar).
+  const me = await myName(s);
   if (cur && (live || revivable)) {
     // A claimed task keeps its title and status line; otherwise the latest prompt is the task.
     next = {
-      ...cur, phase, updatedAt: now, endedAt: null, outcome: null, summary: null, externalId: ext,
+      ...cur, userName: me.name, userAvatarAssetId: me.avatar, phase, updatedAt: now, endedAt: null, outcome: null, summary: null, externalId: ext,
       status: cur.pageId && working ? cur.status : status,
       ...(task && !cur.pageId && ev !== 'beat' ? { task, detail } : {}),
       ...(model ? { model } : {}), ...(project ? { project } : {}), ...(branch ? { branch } : {}),
@@ -2104,7 +2106,6 @@ async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
     };
   } else {
     const agent = typeof a.agent === 'string' && a.agent in AGENT_LABEL ? (a.agent as AiAgentKind) : detectAgent(String(a.agent ?? ''));
-    const me = await myName(s);
     next = {
       id: newId(), userId: s.userId, userName: me.name, userAvatarAssetId: me.avatar, agent, agentLabel: AGENT_LABEL[agent],
       model: model ?? 'unknown model', status, task: task ?? (project ? `Working in ${project}` : 'Working'), detail,

@@ -20,7 +20,7 @@ const PHASE_LABEL: Record<AiSession['phase'], string> = { starting: 'Starting', 
 
 /** Everything the popover shows, from a live session or a last-active entry. */
 interface View {
-  userName: string; userAvatarAssetId: ID | null; agent: AiSession['agent']; agentLabel: string; model: string;
+  userId: ID; userName: string; userAvatarAssetId: ID | null; agent: AiSession['agent']; agentLabel: string; model: string;
   task: string; detail: string | null; status: string; phase: AiSession['phase'] | null; progress: number | null;
   project: string | null; branch: string | null; startedAt: number | null; updatedAt: number; endedAt: number | null;
   live: boolean; outcome: AiSession['outcome']; summary: string | null; steps: number | null; pageId: ID | null; pageTitle: string | null;
@@ -28,7 +28,7 @@ interface View {
 
 function fromSession(s: AiSession): View {
   return {
-    userName: s.userName, userAvatarAssetId: s.userAvatarAssetId, agent: s.agent, agentLabel: s.agentLabel, model: s.model,
+    userId: s.userId, userName: s.userName, userAvatarAssetId: s.userAvatarAssetId, agent: s.agent, agentLabel: s.agentLabel, model: s.model,
     task: s.task, detail: s.detail ?? null, status: s.status, phase: s.phase, progress: s.progress, project: s.project, branch: s.branch,
     startedAt: s.startedAt, updatedAt: s.updatedAt, endedAt: s.endedAt, live: isActive(s), outcome: s.outcome, summary: s.summary,
     steps: s.steps, pageId: s.pageId, pageTitle: null,
@@ -36,7 +36,7 @@ function fromSession(s: AiSession): View {
 }
 function fromLastActive(x: AiLastActive): View {
   return {
-    userName: x.userName, userAvatarAssetId: x.userAvatarAssetId, agent: x.agent, agentLabel: x.agentLabel, model: x.model,
+    userId: x.userId, userName: x.userName, userAvatarAssetId: x.userAvatarAssetId, agent: x.agent, agentLabel: x.agentLabel, model: x.model,
     task: x.task, detail: x.detail ?? null, status: x.status, phase: x.phase ?? null, progress: x.progress ?? null,
     project: x.project ?? null, branch: x.branch ?? null, startedAt: x.startedAt ?? null, updatedAt: x.lastActiveAt,
     endedAt: x.active ? null : x.endedAt ?? x.lastActiveAt, live: x.active, outcome: x.outcome, summary: x.summary,

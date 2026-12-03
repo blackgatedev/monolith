@@ -106,7 +106,10 @@ function visibleTo(userId: string, s: AiSession): boolean {
 
 /** A session as one viewer gets it: a teammate's 'all' session carries the workspaces they share (UI scoping). */
 function forViewer(viewer: string, s: AiSession, co?: Map<string, string[]>): AiSession {
-  const { workspaceIds: _drop, ...base } = s;
+  const { workspaceIds: _drop, ...stored } = s;
+  // Name and picture are the owner's current ones, not the snapshot taken when the session started.
+  const u = getUserRow(s.userId);
+  const base = u ? { ...stored, userName: u.name, userAvatarAssetId: u.avatar_asset_id } : stored;
   if (!isAllScope(s) || s.userId === viewer) return base;
   return { ...base, workspaceIds: (co ?? coworkersOf(s.userId)).get(viewer) ?? [] };
 }
