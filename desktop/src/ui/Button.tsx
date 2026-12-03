@@ -1,6 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import './ui.css';
+import { keys } from '@/lib/platform';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -35,5 +36,5 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
 });
 
 export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="mono-kbd">{children}</kbd>;
+  return <kbd className="mono-kbd">{typeof children === 'string' ? keys(children) : children}</kbd>;
 }

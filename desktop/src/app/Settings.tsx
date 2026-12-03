@@ -24,6 +24,7 @@ import { QUICK_ACTIONS, WIDGET_LABEL } from './Home';
 import { WIDGETS } from './HomeWidgets';
 import { AiToolsSection, DevicesTab, NotificationsTab } from './SettingsExtra';
 import { AboutUpdates } from './UpdateChip';
+import { IS_MAC, keyCaps, OS } from '@/lib/platform';
 
 const TABS = [
   { id: 'account', label: 'Account', icon: User },
@@ -184,7 +185,7 @@ function BackgroundRows() {
       <Row title="Launch at startup (in the background)" body="Starts hidden when you sign in to your computer, so sync, notifications and AI tools are ready.">
         <Switch checked={!!auto} disabled={auto === null} onChange={(on) => { setAuto(on); void bridge.app.autostart.set(on).catch((e) => { setAuto(!on); toast.error(`Couldn’t change startup: ${e}`); }); }} />
       </Row>
-      <Row title="Keep running in the tray when closed" body="Closing the window hides Monolith to the tray. Quit from the tray icon.">
+      <Row title={`Keep running in the ${OS.tray} when closed`} body={IS_MAC ? 'Closing the window keeps Monolith running in the menu bar. Quit from its menu bar icon or with ⌘Q.' : 'Closing the window hides Monolith to the tray. Quit from the tray icon.'}>
         <Switch checked={tray !== false} disabled={tray === null} onChange={(on) => { setTray(on); void bridge.app.tray.set(on); }} />
       </Row>
     </>
@@ -462,7 +463,7 @@ function ShortcutsTab() {
   return (
     <div className="shortcut-list">
       {SHORTCUTS.map((s) => (
-        <div key={s.keys} className="shortcut"><span>{s.label}</span><span className="shortcut-keys">{s.keys.split(' ').map((k, i) => <Kbd key={i}>{k}</Kbd>)}</span></div>
+        <div key={s.keys} className="shortcut"><span>{s.label}</span><span className="shortcut-keys">{keyCaps(s.keys).map((k, i) => <Kbd key={i}>{k}</Kbd>)}</span></div>
       ))}
       <div className="shortcut"><span>Slash commands in the editor</span><span className="shortcut-keys"><Kbd>/</Kbd></span></div>
     </div>

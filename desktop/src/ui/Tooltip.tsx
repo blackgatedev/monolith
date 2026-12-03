@@ -1,6 +1,7 @@
 import { cloneElement, isValidElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import './ui.css';
+import { keys } from '@/lib/platform';
 
 // Shared warm-up: once one tooltip has shown, neighbours open instantly (no delay, no animation).
 let warmUntil = 0;
@@ -50,7 +51,7 @@ export function Tooltip({ content, shortcut, children, side = 'bottom', delay = 
       {tip && createPortal(
         <div className={`mono-tooltip side-${side} ${tip.instant ? 'instant' : ''}`} style={{ left: tip.x, top: tip.y }} role="tooltip">
           <span>{content}</span>
-          {shortcut && <span className="mono-tooltip-kbd">{shortcut}</span>}
+          {shortcut && <span className="mono-tooltip-kbd">{keys(shortcut)}</span>}
         </div>,
         document.body,
       )}

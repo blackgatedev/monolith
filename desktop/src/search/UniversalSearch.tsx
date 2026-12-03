@@ -19,6 +19,7 @@ import { needlesFor, TABS, useSearch, type Group, type Item, type TabKey } from 
 import { Preview, type PreviewHandle } from './Preview';
 import { installRevealListener, revealBlock } from './reveal';
 import './search.css';
+import { keyCaps } from '@/lib/platform';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const EXAMPLES = ['Search everything…', 'status:bugged in:golf', '@john edited:week', 'is:task priority:high', '"exact phrase" has:image', 'Settings: shortcuts'];
@@ -454,7 +455,7 @@ function SideCard({ item, empty, onExample }: { item: Item | undefined; empty: b
       <div className="us-card">
         <span className="us-card-ico"><I size={22} strokeWidth={1.5} /></span>
         <div className="us-card-title">{item.command.label}</div>
-        {item.command.hint && <div className="us-card-kbd">{item.command.hint.split(' ').map((k) => <Kbd key={k}>{k}</Kbd>)}</div>}
+        {item.command.hint && <div className="us-card-kbd">{keyCaps(item.command.hint).map((k) => <Kbd key={k}>{k}</Kbd>)}</div>}
         <div className="us-card-sub">{item.kind === 'setting' ? 'Opens settings' : 'Runs the command'} <span className="mono">↵</span></div>
       </div>
     );

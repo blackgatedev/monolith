@@ -7,6 +7,7 @@ import { Switch } from '@/ui/Switch';
 import { confirm } from '@/ui/Modal';
 import { useFeature } from '@/lib/features';
 import { DiscordIcon } from './icon';
+import { OS } from '@/lib/platform';
 import { loadDiscordPrefs, openDiscord, setDiscordPref, useDiscord } from './state';
 import './discord.css';
 
@@ -49,7 +50,7 @@ export function DiscordPanel() {
       <Row title="Stay connected in the background" sub="Keeps Discord running after you leave the Discord view and after restarts, so mentions, DMs and calls keep working.">
         <Switch checked={prefs.background} onChange={(v) => void setDiscordPref('background', v)} label="Stay connected in the background" />
       </Row>
-      <Row title="Show Discord notifications as Monolith popups" sub="Discord decides what notifies you (your Discord notification settings); Monolith shows it and respects Focus Assist.">
+      <Row title="Show Discord notifications as Monolith popups" sub={`Discord decides what notifies you (your Discord notification settings); Monolith shows it and respects ${OS.focus}.`}>
         <Switch checked={prefs.notify} onChange={(v) => void setDiscordPref('notify', v)} label="Route Discord notifications through Monolith" />
       </Row>
       {isTauri && (

@@ -2,6 +2,7 @@
 // and a Tasks database wired up as the Quick Capture inbox.
 import { keyBetween, newPage } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
+import { keys } from '@/lib/platform';
 import { defaultHomeWithAi, getState, mutateMany, selectSettings, selectSpaces, updateSettings } from '@/store';
 import { createDatabase, createSpace } from './actions';
 
@@ -10,6 +11,8 @@ const t = (text: string, ...marks: (string | N)[]): N => ({ type: 'text', text, 
 const p = (...c: (string | N)[]): N => ({ type: 'paragraph', ...(c.length ? { content: c.map((x) => (typeof x === 'string' ? t(x) : x)) } : {}) });
 const h = (level: number, text: string): N => ({ type: 'heading', attrs: { level }, content: [t(text)] });
 const li = (...c: (string | N)[]): N => ({ type: 'listItem', content: [p(...c)] });
+/** A shortcut as this platform's keyboard shows it ("Ctrl N" on Windows, "⌘N" on a Mac). */
+const k = (hint: string): N => t(keys(hint), 'code');
 const task = (checked: boolean, ...c: (string | N)[]): N => ({ type: 'taskItem', attrs: { checked }, content: [p(...c)] });
 
 export const GETTING_STARTED: N = {
@@ -18,8 +21,8 @@ export const GETTING_STARTED: N = {
     p('Monolith is a quiet place for everything you’re working on. Notes, docs, tasks and databases all live in ', t('spaces', 'bold'), ', and everything is saved on this device first.'),
     h(2, 'The basics'),
     { type: 'bulletList', content: [
-      li('Press ', t('Ctrl Space', 'code'), ' to search, jump anywhere or run a command.'),
-      li('Press ', t('Ctrl N', 'code'), ' for a new page, and ', t('Ctrl \\', 'code'), ' to hide the sidebar.'),
+      li('Press ', k('Ctrl Space'), ' to search, jump anywhere or run a command.'),
+      li('Press ', k('Ctrl N'), ' for a new page, and ', k('Ctrl \\'), ' to hide the sidebar.'),
       li('Type ', t('/', 'code'), ' on an empty line to insert headings, lists, tables, code, math and more.'),
       li('Drag pages in the sidebar to reorder them or nest them inside each other.'),
     ] },
@@ -30,7 +33,7 @@ export const GETTING_STARTED: N = {
     { type: 'taskList', content: [
       task(true, 'Open Monolith'),
       task(false, 'Give this space an icon and a banner (hover the top of the page)'),
-      task(false, 'Create a page with ', t('Ctrl N', 'code')),
+      task(false, 'Create a page with ', k('Ctrl N')),
       task(false, 'Capture a thought from Home with Quick Capture'),
       task(false, 'Customize Home: hit ', t('Edit home', 'bold'), ' and drag the widgets around'),
     ] },

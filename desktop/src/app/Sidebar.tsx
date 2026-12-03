@@ -48,6 +48,7 @@ export function Sidebar() {
   return (
     <motion.aside
       className="sidebar"
+      data-open={shown || undefined}
       initial={false}
       animate={{ width: shown ? w : 0 }}
       transition={dragW !== null ? { duration: 0 } : { duration: 0.32, ease: EASE }}

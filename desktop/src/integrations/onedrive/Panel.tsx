@@ -8,6 +8,7 @@ import { Switch } from '@/ui/Switch';
 import { useOneDrive, loadPrefs, setPrefs, openOneDriveBrowser } from './state';
 import { NoOneDrive, RootIcon, groupSharePoint } from './Browser';
 import { OneDriveGlyph } from './Glyph';
+import { OS } from '@/lib/platform';
 import './onedrive.css';
 
 export function OneDrivePanel() {
@@ -45,7 +46,7 @@ export function OneDrivePanel() {
                 <div className="odx-acct-name">{r.kind === 'sharepoint' ? <><span className="odx-acct-org">SharePoint · {r.group ?? 'Library'}</span> {r.label}</> : r.label}</div>
                 <div className="odx-acct-path odx-ellipsis" title={r.path}>{r.path}</div>
               </div>
-              <button className="odx-iconbtn" onClick={() => void bridge.onedrive.reveal(r.path).catch(() => {})} aria-label="Show in File Explorer" title="Show in File Explorer"><FolderOpen size={14} strokeWidth={1.7} /></button>
+              <button className="odx-iconbtn" onClick={() => void bridge.onedrive.reveal(r.path).catch(() => {})} aria-label={`Show in ${OS.fileManager}`} title={`Show in ${OS.fileManager}`}><FolderOpen size={14} strokeWidth={1.7} /></button>
             </div>
           ))}
           <div className="odx-set-row">

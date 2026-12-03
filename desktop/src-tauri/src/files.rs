@@ -1,6 +1,7 @@
 //! File import/export helpers for the UI: folder picker (Markdown folder import), native "save as"
 //! for exports (bytes arrive as the raw IPC body, so no fs scope is exposed to JS), and a direct
-//! "save as PDF" of the calling webview through WebView2's PrintToPdf (no print dialog).
+//! "save as PDF" of the calling webview with no print dialog: WebView2's PrintToPdf on Windows,
+//! WKWebView's print operation on macOS.
 
 use crate::util::{new_id, AppResult, S};
 use crate::window::PickedFiles;
@@ -172,7 +173,7 @@ impl Default for PdfPage {
 }
 
 /// Asks for a path, then prints the calling webview (its `@media print` rendering) straight to a PDF
-/// with WebView2's PrintToPdf: no print dialog. Null when the user cancels. Errors (e.g. a WebView2
+/// (WebView2's PrintToPdf, or WKWebView's print operation on macOS): no print dialog. Null when the user cancels. Errors (e.g. a WebView2
 /// runtime without PrintToPdf) let the UI fall back to `window.print()`.
 #[tauri::command]
 pub async fn win_print_pdf<R: Runtime>(
@@ -190,7 +191,7 @@ pub async fn win_print_pdf<R: Runtime>(
 }
 
 #[cfg(windows)]
-async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
+pub(crate) async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
     use std::sync::Arc;
     type Tx = tokio::sync::oneshot::Sender<Result<bool, String>>;
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<bool, String>>();
@@ -249,9 +250,33 @@ async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfP
     }
 }
 
-#[cfg(not(windows))]
-async fn print_to_pdf<R: Runtime>(_w: &tauri::Webview<R>, _path: &Path, _page: PdfPage) -> AppResult<()> {
-    Err("Direct PDF export is only available on Windows".into())
+/// macOS: WKWebView's print operation, saved to the file with no print or progress panel.
+#[cfg(target_os = "macos")]
+pub(crate) async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let target = path.to_string_lossy().to_string();
+    let page = crate::mac::PdfPage { width: page.width, height: page.height, margin_x: page.margin_x, margin_y: page.margin_y };
+    w.with_webview(move |pw| unsafe {
+        crate::mac::print_pdf(
+            pw.inner(),
+            &target,
+            page,
+            Box::new(move |result| {
+                let _ = tx.send(result);
+            }),
+        );
+    })
+    .s()?;
+    match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("PDF printing was cancelled".into()),
+        Err(_) => Err("PDF printing timed out".into()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) async fn print_to_pdf<R: Runtime>(_w: &tauri::Webview<R>, _path: &Path, _page: PdfPage) -> AppResult<()> {
+    Err("Direct PDF export is only available on Windows and macOS".into())
 }
 
 #[cfg(test)]

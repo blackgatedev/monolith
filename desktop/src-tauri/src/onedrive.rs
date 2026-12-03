@@ -3,6 +3,8 @@
 //! No Microsoft Graph / OAuth: Windows ships the OneDrive client, which mirrors the cloud into a
 //! local folder and handles Files On-Demand (reading a cloud-only placeholder downloads it). So the
 //! integration is a guarded file browser plus read / atomic write / change polling over that folder.
+//! macOS works the same way with the OneDrive app for Mac: it syncs through File Provider into
+//! `~/Library/CloudStorage/OneDrive-*`, and a cloud-only file is a "dataless" file there.
 //!
 //! SECURITY: the webview may only touch files inside a detected OneDrive root. Every path argument
 //! is canonicalized (symlinks / junctions / `..` resolved) and must lie inside a canonicalized root;
@@ -31,6 +33,8 @@ const BLOCKED_OPEN_EXTS: &[&str] = &[
     "exe", "com", "bat", "cmd", "msi", "msix", "msp", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta",
     "scr", "pif", "cpl", "lnk", "url", "reg", "inf", "jar", "dll", "sys", "appx", "appxbundle", "application",
     "gadget", "msc", "sct", "shb", "shs", "ws", "xbap", "library-ms", "settingcontent-ms", "sh", "app", "command",
+    // macOS: installers, Terminal launchers, Automator and script bundles
+    "pkg", "mpkg", "tool", "terminal", "workflow", "action", "scpt", "scptd", "osax", "prefpane",
 ];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -89,10 +93,14 @@ pub struct OneDrive {
 
 // ── Root detection ─────────────────────────────────────────────────────────
 
-/// OneDrive sync roots on this machine (env vars + the OneDrive client's registry accounts),
-/// deduplicated by canonical path. Empty on non-Windows.
+/// OneDrive sync roots on this machine, deduplicated by canonical path. Windows: env vars + the
+/// OneDrive client's registry accounts. macOS: the OneDrive folders under `~/Library/CloudStorage`.
 pub fn detect_roots() -> Vec<OneDriveRoot> {
     let mut found: Vec<OneDriveRoot> = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        mac_roots(&mut found, Path::new(&home));
+    }
     #[cfg(windows)]
     {
         for (sub, id) in std::iter::once(("Personal".to_string(), "personal".to_string()))
@@ -149,7 +157,58 @@ fn sharepoint_roots(found: &mut Vec<OneDriveRoot>, account_key: &str, account_id
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+/// OneDrive for Mac (File Provider) keeps one folder per account in `~/Library/CloudStorage`:
+/// `OneDrive-Personal`, `OneDrive-<Organisation>` for work or school, and
+/// `OneDrive-SharedLibraries-<Organisation>` holding one folder per synced SharePoint / Teams library.
+/// Installs from before File Provider used `~/OneDrive` and `~/OneDrive - <Organisation>`; where both
+/// exist the old ones are links into CloudStorage and drop out as duplicates.
+#[cfg(any(target_os = "macos", test))]
+fn mac_roots(found: &mut Vec<OneDriveRoot>, home: &Path) {
+    let dirs = |p: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let mut business = 0;
+    let mut add_account = |found: &mut Vec<OneDriveRoot>, path: PathBuf, org: Option<&str>| {
+        let raw = path.to_string_lossy().to_string();
+        match org.map(str::trim).filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case("personal")) {
+            None => push_root(found, "personal".into(), "Personal".into(), "personal", &raw, None),
+            Some(org) => {
+                let before = found.len();
+                push_root(found, format!("business{}", business + 1), org.to_string(), "business", &raw, None);
+                if found.len() > before {
+                    business += 1;
+                }
+            }
+        }
+    };
+    let storage = home.join("Library").join("CloudStorage");
+    for name in dirs(&storage) {
+        if let Some(org) = name.strip_prefix("OneDrive-SharedLibraries-") {
+            for library in dirs(&storage.join(&name)) {
+                let path = storage.join(&name).join(&library).to_string_lossy().to_string();
+                let id = format!("sp:{}:{}", org.to_lowercase(), library.to_lowercase());
+                push_root(found, id, folder_label(&library), "sharepoint", &path, Some(org.to_string()));
+            }
+        } else if name == "OneDrive" {
+            add_account(found, storage.join(&name), None);
+        } else if let Some(org) = name.strip_prefix("OneDrive-") {
+            add_account(found, storage.join(&name), Some(org));
+        }
+    }
+    for name in dirs(home) {
+        if name == "OneDrive" {
+            add_account(found, home.join(&name), None);
+        } else if let Some(org) = name.strip_prefix("OneDrive - ") {
+            add_account(found, home.join(&name), Some(org));
+        }
+    }
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
 fn folder_label(path: &str) -> String {
     Path::new(path.trim()).file_name().map(|n| n.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Library".into())
 }
@@ -348,7 +407,24 @@ fn attrs(meta: &std::fs::Metadata) -> u32 {
     use std::os::windows::fs::MetadataExt;
     meta.file_attributes()
 }
-#[cfg(not(windows))]
+/// macOS file flags mapped onto the attribute bits used below.
+#[cfg(target_os = "macos")]
+fn attrs(meta: &std::fs::Metadata) -> u32 {
+    use std::os::macos::fs::MetadataExt;
+    const UF_HIDDEN: u32 = 0x8000;
+    /// File Provider placeholder: the bytes are only in the cloud, and reading the file downloads them.
+    const SF_DATALESS: u32 = 0x4000_0000;
+    let flags = meta.st_flags();
+    let mut a = 0;
+    if flags & UF_HIDDEN != 0 {
+        a |= ATTR_HIDDEN;
+    }
+    if flags & SF_DATALESS != 0 {
+        a |= ATTR_RECALL_ON_DATA_ACCESS;
+    }
+    a
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn attrs(_meta: &std::fs::Metadata) -> u32 {
     0
 }
@@ -595,7 +671,7 @@ fn start_poller<R: Runtime>(app: AppHandle<R>, od: Arc<OneDrive>) {
     });
 }
 
-/// Show the file selected in Explorer.
+/// Show the file selected in Explorer (Finder on macOS).
 #[tauri::command]
 pub async fn onedrive_reveal(path: String) -> AppResult<()> {
     let p = blocking(move || resolve_existing(&current_roots(), &path)).await?;
@@ -608,7 +684,8 @@ pub async fn onedrive_open<R: Runtime>(app: AppHandle<R>, path: String) -> AppRe
     use tauri_plugin_opener::OpenerExt;
     let p = blocking(move || resolve_existing(&current_roots(), &path)).await?;
     if !p.is_file() || !open_allowed(&p) {
-        return Err("Monolith won’t launch programs or scripts. Open it from File Explorer instead.".into());
+        let files = if cfg!(target_os = "macos") { "Finder" } else { "File Explorer" };
+        return Err(format!("Monolith won’t launch programs or scripts. Open it from {files} instead."));
     }
     app.opener().open_path(display_path(&p), None::<&str>).s()
 }
@@ -725,6 +802,38 @@ mod tests {
         let st = stat_file(&roots, &s(&root.path().join("Notes/gone.md"))).unwrap();
         assert!(!st.exists);
         assert!(stat_file(&roots, &s(&root.path().join("Notes/todo.md"))).unwrap().exists);
+    }
+
+    #[test]
+    fn mac_cloud_storage_roots() {
+        let home = tempfile::tempdir().unwrap();
+        let storage = home.path().join("Library").join("CloudStorage");
+        for d in ["OneDrive-Personal", "OneDrive-Contoso", "Dropbox", "GoogleDrive-ada@example.com"] {
+            std::fs::create_dir_all(storage.join(d)).unwrap();
+        }
+        for library in ["Marketing - Documents", "Design - Assets"] {
+            std::fs::create_dir_all(storage.join("OneDrive-SharedLibraries-Contoso").join(library)).unwrap();
+        }
+        std::fs::create_dir_all(home.path().join("OneDrive - Fabrikam")).unwrap();
+        std::fs::write(storage.join("OneDrive-notes.txt"), "a file, not an account").unwrap();
+        let mut found = Vec::new();
+        mac_roots(&mut found, home.path());
+        let got: Vec<(&str, &str, &str, Option<&str>)> = found.iter().map(|r| (r.id.as_str(), r.label.as_str(), r.kind, r.group.as_deref())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("business1", "Contoso", "business", None),
+                ("personal", "Personal", "personal", None),
+                ("sp:contoso:design - assets", "Design - Assets", "sharepoint", Some("Contoso")),
+                ("sp:contoso:marketing - documents", "Marketing - Documents", "sharepoint", Some("Contoso")),
+                ("business2", "Fabrikam", "business", None),
+            ]
+        );
+        // Nothing but OneDrive is picked up, and an empty home finds nothing.
+        let empty = tempfile::tempdir().unwrap();
+        let mut none = Vec::new();
+        mac_roots(&mut none, empty.path());
+        assert!(none.is_empty());
     }
 
     #[test]

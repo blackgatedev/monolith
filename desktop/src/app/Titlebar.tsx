@@ -1,10 +1,11 @@
-// 40px custom titlebar: history, breadcrumb, sync pill, + New, window controls.
+// 40px custom titlebar: history, breadcrumb, sync pill, + New, window controls (Windows; macOS has native ones).
 import { memo, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { relTime } from './format';
 import { ArrowLeft, ArrowRight, Plus, PanelLeft, Minus, Square, X, Copy, ChevronRight, Cloud, CloudOff, RefreshCw, AlertTriangle, HardDrive, Check } from 'lucide-react';
 import type { PageRecord } from '@monolith/shared';
 import { bridge, isTauri } from '@/lib/bridge';
+import { MAC_WINDOW } from '@/lib/platform';
 import { forceSync, useSyncStatus, useSyncStore } from '@/lib/sync';
 import { goBack, goForward, navigate, openSettings, selectAncestors, toggleSidebar, useRoute, useStore, useUi, usePage, useSpace } from '@/store';
 import { IconView } from '@/ui/IconView';
@@ -51,7 +52,8 @@ export function Titlebar() {
         <Tooltip content="New page" shortcut="Ctrl N">
           <button className="tb-new" onClick={() => void openNew()}><Plus size={15} strokeWidth={1.8} /><span>New</span></button>
         </Tooltip>
-        {isTauri && <WindowControls />}
+        {/* macOS draws its own close / minimize / zoom buttons (top left). */}
+        {isTauri && !MAC_WINDOW && <WindowControls />}
       </div>
     </header>
   );

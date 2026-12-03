@@ -9,6 +9,7 @@ import { relTime } from '@/app/format';
 import { useOneDrive, loadPrefs, openOneDriveBrowser } from './state';
 import { reimport, retry, reveal, syncFromFile, unlink } from './engine';
 import { OneDriveGlyph } from './Glyph';
+import { OS } from '@/lib/platform';
 import './onedrive.css';
 
 export function OneDriveChip({ page }: { page: PageRecord }) {
@@ -37,7 +38,7 @@ export function OneDriveChip({ page }: { page: PageRecord }) {
   const items: MenuItem[] = [
     { id: 'path', label: ext.name, disabled: true, section: mine ? (sync ? 'Two-way sync with OneDrive' : 'Imported from OneDrive') : `Linked on ${ext.device || 'another device'}` },
     ...(mine ? [
-      { id: 'reveal', label: 'Show in File Explorer', icon: FolderOpen, separatorBefore: true, onSelect: () => void reveal(page.id) },
+      { id: 'reveal', label: `Show in ${OS.fileManager}`, icon: FolderOpen, separatorBefore: true, onSelect: () => void reveal(page.id) },
       ...(sync
         ? [st?.missing
           ? { id: 'retry', label: 'Try again', icon: RefreshCw, onSelect: () => void retry(page.id) }

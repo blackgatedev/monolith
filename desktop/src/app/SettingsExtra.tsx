@@ -15,6 +15,7 @@ import { confirm } from '@/ui/Modal';
 import { toast } from '@/ui/Toast';
 import { Row } from './SpaceView';
 import { relTime } from './format';
+import { IS_MAC } from '@/lib/platform';
 import { DeviceGlyph } from './Handoff';
 import { autoInstallEnabled, installTools, setAutoInstall } from './aiTools';
 
@@ -49,7 +50,7 @@ export function NotificationsTab() {
       <Row title="Sound" body="A soft chime with desktop popups.">
         <Switch checked={p.sound} onChange={(sound) => set({ sound })} />
       </Row>
-      <Row title="Respect Focus and fullscreen" body="Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.">
+      <Row title="Respect Focus and fullscreen" body={IS_MAC ? 'Stay quiet while a Focus (Do Not Disturb) is on, or an app is fullscreen or presenting.' : 'Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.'}>
         <Switch checked={p.respectFocusAssist} onChange={(respectFocusAssist) => set({ respectFocusAssist })} />
       </Row>
       <Row title="Quiet hours" body={p.quietHours.enabled ? `No desktop popups from ${p.quietHours.start} to ${p.quietHours.end}.` : 'Pause desktop popups every night.'}>

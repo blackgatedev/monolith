@@ -5,6 +5,10 @@
 #
 #   bash mac-smoke.sh <path/to/Monolith.app> <out-dir>
 #
+# The run starts from an EMPTY profile, so the app must be built with a QA identifier:
+#   npx tauri build --debug --bundles app --features qa --config '{"identifier":"app.monolith.qa"}'
+# The script refuses the production identifier, so it can never touch a real Monolith profile.
+#
 # The QA script writes "STEP <name>" markers to the trace log; this script takes a picture at each.
 set -u
 
@@ -14,6 +18,11 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+if [ -z "$ID" ] || [ "$ID" = "app.monolith.desktop" ]; then
+  echo "refusing to run: '$ID' is the production identifier and this script wipes the app's profile" >&2
+  exit 2
+fi
 BIN="$APP/Contents/MacOS/$EXE"
 LOG="$OUT/trace.log"
 FAILED=0
@@ -26,13 +35,20 @@ FAILED=0
   /usr/libexec/PlistBuddy -c Print "$APP/Contents/Info.plist"
   echo "--- codesign"
   codesign -dv --verbose=2 "$APP" 2>&1 || true
+  # What this macOS exposes about Focus (mac.rs reads these; a runner has no Focus on, so this only
+  # shows which of them exist on this version).
+  echo "--- focus probes"
+  defaults read com.apple.controlcenter 2>&1 | grep -i focus || echo "(no Focus keys in com.apple.controlcenter)"
+  defaults -currentHost read com.apple.controlcenter 2>&1 | grep -i focus || echo "(no Focus keys in the per-host com.apple.controlcenter)"
+  ls -la "$HOME/Library/DoNotDisturb/DB" 2>&1 | head -8
 } > "$OUT/system.txt" 2>&1
 
 # A clean profile every run, away from any real one.
 export MONOLITH_TRACE="$LOG"
 export RUST_LOG="monolith_lib=debug,warn"
 export MONOLITH_QA_SCRIPT="$HERE/mac-smoke.js"
-rm -rf "$HOME/Library/Application Support/app.monolith.desktop" "$HOME/Library/WebKit/app.monolith.desktop" "$HOME/Library/Caches/app.monolith.desktop"
+rm -rf "$HOME/Library/Application Support/$ID" "$HOME/Library/WebKit/$ID" "$HOME/Library/Caches/$ID"
+rm -f /tmp/monolith-smoke.pdf
 
 windows() {
   osascript -l JavaScript -e '
@@ -99,9 +115,16 @@ grep -q 'SMOKE-FAIL' "$LOG" 2>/dev/null && { echo "the QA script reported failur
 } > "$OUT/final.txt" 2>&1
 
 # Quit the way a user would (Cmd+Q goes through the app's own flush), then make sure it is gone.
-osascript -e 'tell application id "app.monolith.desktop" to quit' 2>/dev/null || true
+osascript -e "tell application id \"$ID\" to quit" 2>/dev/null || true
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
 if kill -0 "$PID" 2>/dev/null; then echo "still running 12 s after Cmd+Q: killed" >> "$OUT/final.txt"; kill "$PID" 2>/dev/null || true; fi
+
+[ -f /tmp/monolith-smoke.pdf ] && cp /tmp/monolith-smoke.pdf "$OUT/export.pdf"
+# The Rust observer must have decoded the gateway's hello frame that the QA script provoked.
+if grep -q 'platform macos' "$LOG" 2>/dev/null && ! grep -q 'discord: gateway op 10' "$LOG" 2>/dev/null; then
+  echo "the gateway hello frame never reached the Rust observer" | tee -a "$OUT/problems.txt"; FAILED=1
+fi
+grep -q 'power event' "$LOG" 2>/dev/null && echo "(power events were seen)" >> "$OUT/final.txt"
 
 echo "--- smoke lines"
 grep -E '\[smoke' "$LOG" 2>/dev/null | tail -150 || true

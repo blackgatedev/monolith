@@ -67,7 +67,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 # are explicit on purpose: the crates' default features pull in frameworks that are not in Cargo.lock.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSObject", "NSArray", "NSDictionary", "NSNotification", "NSDistributedNotificationCenter", "NSURL", "NSData", "NSError", "NSThread", "NSGeometry", "NSValue", "NSOperation", "NSDate", "NSUserDefaults", "NSProcessInfo", "NSEnumerator", "NSKeyValueCoding", "NSRunLoop"] }
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSString", "NSObject", "NSArray", "NSDictionary", "NSNotification", "NSDistributedNotificationCenter", "NSURL", "NSData", "NSError", "NSThread", "NSGeometry", "NSValue", "NSOperation", "NSDate", "NSUserDefaults", "NSProcessInfo", "NSEnumerator", "NSKeyValueCoding", "NSRunLoop"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSWindow", "NSView", "NSResponder", "NSScreen", "NSGraphics", "NSColor", "NSVisualEffectView", "NSPrintInfo", "NSPrintOperation", "NSEvent", "NSImage", "NSPanel"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessageHandler", "WKScriptMessage", "WKUserScript", "WKPreferences", "WKFrameInfo"] }
 

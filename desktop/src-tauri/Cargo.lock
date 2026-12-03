@@ -2418,6 +2418,7 @@ dependencies = [
  "axum",
  "block2",
  "chrono",
+ "dispatch2",
  "flate2",
  "hex",
  "keyring",

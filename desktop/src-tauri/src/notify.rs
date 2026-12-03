@@ -2,6 +2,10 @@
 //! card, each with real acrylic blur of the desktop behind it, rounded corners and no activation.
 //! Rust owns the stack: the card pages (`desktop/src/notify/`) report their height, and Rust pins
 //! the stack to the bottom-right of the work area of the main window's monitor and animates moves.
+//!
+//! Windows: acrylic through the accent policy, DWM corners, WS_EX_NOACTIVATE. macOS: a transparent
+//! window over an always-active HUD material (NSVisualEffectView) with the same 8 px corners, never
+//! key, on every Space; Focus and fullscreen come from `mac::attention`.
 
 use crate::store::Store;
 use crate::util::AppResult;
@@ -272,7 +276,21 @@ pub fn sys_focus() -> SysFocus {
     {
         win::sys_focus()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let a = crate::mac::attention();
+        SysFocus {
+            focus_assist: match a.focus {
+                Some(true) => "priority",
+                Some(false) => "off",
+                None => "unknown",
+            },
+            fullscreen: a.fullscreen,
+            presentation: a.presenting,
+            quiet: false,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         SysFocus { focus_assist: "unknown", ..Default::default() }
     }
@@ -411,16 +429,30 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, slot: usize) -> tauri::Result<Webv
         .shadow(true)
         .visible(false)
         .inner_size(CARD_W, 96.0)
-        .background_color(tauri::window::Color(0, 0, 0, 0));
-    #[cfg(not(target_os = "macos"))]
-    {
-        b = b.transparent(true);
-    }
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .transparent(true);
     #[cfg(windows)]
     {
         b = b.additional_browser_args(BROWSER_ARGS);
     }
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::window::{Effect, EffectState, EffectsBuilder};
+        // The counterpart of the acrylic accent policy below: real blur of whatever is behind the
+        // card, active even though the card never becomes the key window, clipped to its 8 px corners.
+        b = b
+            .focusable(false)
+            .accept_first_mouse(true)
+            .visible_on_all_workspaces(true)
+            .theme(Some(tauri::Theme::Dark))
+            .effects(EffectsBuilder::new().effect(Effect::HudWindow).state(EffectState::Active).radius(8.0).build());
+    }
     let w = b.build()?;
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = w.ns_window() {
+        let ptr = ptr as usize;
+        let _ = w.run_on_main_thread(move || unsafe { crate::mac::style_popup(ptr as *mut std::ffi::c_void) });
+    }
     #[cfg(windows)]
     if let Ok(h) = w.hwnd() {
         let effect = win::frosted(h.0 as _);

@@ -9,11 +9,15 @@ pub mod files;
 pub mod github;
 pub mod hook;
 pub mod ics;
+#[cfg(target_os = "macos")]
+pub mod mac;
 pub mod mcp;
 pub mod notify;
 pub mod oauth;
 pub mod onedrive;
 pub mod power;
+#[cfg(feature = "qa")]
+pub mod qa;
 pub mod search;
 pub mod secrets;
 pub mod shell;
@@ -60,6 +64,8 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("monolith", assets::protocol)
         .setup(|app| {
             stack::register_main_thread();
+            #[cfg(target_os = "macos")]
+            mac::mark_app_running();
             #[cfg(windows)]
             if trace::enabled() {
                 stack::msghook::install();
@@ -263,6 +269,10 @@ pub fn run() {
             shell::app_quit_ready,
             shell::app_quit,
         ]);
+            // QA builds only (CI smoke run): see qa.rs.
+            #[cfg(feature = "qa")]
+            let qa_handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+                Box::new(tauri::generate_handler![qa::qa_print_pdf, qa::qa_discord_cdp, qa::qa_file_head]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 // Defense in depth: the remote Discord app never reaches app commands (Tauri's ACL
                 // already rejects remote origins; this also covers a future capability mistake).
@@ -271,6 +281,10 @@ pub fn run() {
                     return true;
                 }
                 trace::ipc(invoke.message.command());
+                #[cfg(feature = "qa")]
+                if invoke.message.command().starts_with("qa_") {
+                    return qa_handler(invoke);
+                }
                 handler(invoke)
             }
         })
@@ -278,6 +292,13 @@ pub fn run() {
         .expect("error while building Monolith");
 
     app.run(|handle, event| {
+        // macOS: clicking the Dock icon (or opening the app again) brings back a window that was
+        // closed to the menu bar, like a second launch does on Windows.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            shell::reveal(handle);
+            return;
+        }
         if let RunEvent::Exit = event {
             // Agent hooks must not find a dead endpoint (they would just time out faster, but still).
             if let Ok(dir) = handle.path().app_data_dir() {

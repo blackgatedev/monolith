@@ -13,6 +13,7 @@ import {
   channelById, dmName, dmUser, jumpTo, openPins, roleColor, searchMessages, setPanel, setReveal, useDc, type MLItem,
 } from './store';
 import { CH, isThread, isVoice, type DChannel, type DMessage, type DUser } from './types';
+import { keys } from '@/lib/platform';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -58,7 +59,7 @@ function NoChannel() {
     <div className="dcl-main"><div className="dcl-empty">
       <span className="dsc-mark big"><MessageCircle size={26} strokeWidth={1.4} /></span>
       <h2>{pane.kind === 'guild' ? 'Pick a channel' : 'Pick a conversation'}</h2>
-      <p>Your servers and direct messages are in the sidebar. Ctrl+Space finds any of them.</p>
+      <p>Your servers and direct messages are in the sidebar. {keys('Ctrl+Space')} finds any of them.</p>
     </div></div>
   );
 }

@@ -11,6 +11,7 @@ import {
 } from './engine';
 import { DEMO, PEOPLE, allDemoRecords, firstName, me, pageRecords, spaceRecords, workspaceHome, workspaceRecord } from './demoData';
 import { dropMemory, enterSandbox, exitSandbox, ingestMemory, inSandbox, setCreateWorkspaceHook, setDemoMembers, showTourDesktopNotice } from './sandbox';
+import { keys, MAC_WINDOW } from '@/lib/platform';
 
 export const TOUR_SEEN_KEY = 'onboarding.tourSeen';
 
@@ -388,10 +389,10 @@ const scenes: Scene[] = [
     id: 'search', est: 26000,
     prepare: async () => { await ensureWorkspace(); setUi({ searchOpen: false }); useDevices.setState({ offer: null }); navigate({ name: 'page', id: DEMO.spec }); },
     async run() {
-      caption('6 · Search that forgives typos', 'Press Ctrl Space and type it however it comes out.');
+      caption('6 · Search that forgives typos', `Press ${keys('Ctrl Space')} and type it however it comes out.`);
       await wait(1400);
       await beat('search', async () => {
-        keycap('Ctrl Space');
+        keycap(keys('Ctrl Space'));
         await wait(900);
         setUi({ searchOpen: true, paletteMode: 'all' });
         await wait(400);
@@ -582,7 +583,8 @@ function installInput() {
  * minimizable and closable during the tour: the top strip drags, its right end maps to the window buttons. */
 function windowChrome(e: Event) {
   if (bridge.kind !== 'tauri' || !(e instanceof MouseEvent) || e.button !== 0 || e.clientY > 40) return;
-  const btn = Math.floor((innerWidth - e.clientX) / 46); // 0 close · 1 maximize · 2 minimize (46 px .winbtn)
+  // macOS: the traffic lights are native and sit above the page, so only dragging needs help here.
+  const btn = MAC_WINDOW ? 3 : Math.floor((innerWidth - e.clientX) / 46); // 0 close · 1 maximize · 2 minimize (46 px .winbtn)
   if (btn <= 2) {
     if (e.type === 'click') void (btn === 0 ? bridge.win.close() : btn === 1 ? bridge.win.toggleMaximize() : bridge.win.minimize());
   } else if (e.type === 'mousedown' && e.detail === 1) void bridge.win.startDrag();

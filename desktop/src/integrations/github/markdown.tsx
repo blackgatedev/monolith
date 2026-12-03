@@ -9,6 +9,7 @@ import { api } from './api';
 import { errorText } from './client';
 import { goGh } from './nav';
 import { highlightBlocks } from './highlight';
+import { keys, MOD_KEY } from '@/lib/platform';
 
 const TAGS = new Set([
   'a', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'del', 's', 'ins', 'u', 'mark', 'code', 'pre', 'kbd', 'samp', 'var',
@@ -236,10 +237,10 @@ export function Composer({ initial = '', placeholder = 'Leave a comment', contex
         </div>
         {tab === 'write' && (
           <div className="ghc-tools">
-            <ToolBtn icon={Bold} label="Bold (Ctrl B)" onClick={() => wrap('**')} />
-            <ToolBtn icon={Italic} label="Italic (Ctrl I)" onClick={() => wrap('_')} />
-            <ToolBtn icon={Code} label="Code (Ctrl E)" onClick={() => wrap('`')} />
-            <ToolBtn icon={Link2} label="Link (Ctrl K)" onClick={() => wrap('[', '](url)')} />
+            <ToolBtn icon={Bold} label={keys('Bold (Ctrl B)')} onClick={() => wrap('**')} />
+            <ToolBtn icon={Italic} label={keys('Italic (Ctrl I)')} onClick={() => wrap('_')} />
+            <ToolBtn icon={Code} label={keys('Code (Ctrl E)')} onClick={() => wrap('`')} />
+            <ToolBtn icon={Link2} label={keys('Link (Ctrl K)')} onClick={() => wrap('[', '](url)')} />
             <ToolBtn icon={Quote} label="Quote" onClick={() => wrap('', '', '> ')} />
             <ToolBtn icon={List} label="List" onClick={() => wrap('', '', '- ')} />
             <ToolBtn icon={ListChecks} label="Task list" onClick={() => wrap('', '', '- [ ] ')} />
@@ -254,7 +255,7 @@ export function Composer({ initial = '', placeholder = 'Leave a comment', contex
       )}
       {err && <div className="ghc-err">{err}</div>}
       <div className="ghc-foot">
-        <span className="ghc-hint">Markdown supported · <kbd>Ctrl</kbd> <kbd>Enter</kbd> to submit</span>
+        <span className="ghc-hint">Markdown supported · <kbd>{MOD_KEY}</kbd> <kbd>Enter</kbd> to submit</span>
         <div className="ghc-actions">
           {onCancel && <button className="ghx-btn ghost" onClick={onCancel} disabled={!!busy}>Cancel</button>}
           {secondary?.map((s) => (

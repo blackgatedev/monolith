@@ -8,6 +8,9 @@
 //!   (`app://quit-requested` → `app_quit_ready`), then the process exits (on-exit backup runs).
 //! * Registry writes are limited to the production identifier, so test builds never register
 //!   themselves at sign-in.
+//! * macOS: the "tray" is the menu bar icon; the Dock icon and a second launch reopen a window that
+//!   was closed to it (`RunEvent::Reopen` in lib.rs), and ⌘Q in the app menu takes the same flushing
+//!   exit as the tray's Quit.
 
 use crate::store::Store;
 use crate::util::{now_ms, AppResult};
@@ -200,9 +203,14 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>) -> bool {
         }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
+            let (title, body) = if cfg!(target_os = "macos") {
+                ("Monolith is still running in the menu bar", "Sync, notifications and AI tools keep working. Quit from the menu bar icon or with ⌘Q.")
+            } else {
+                ("Monolith is still running in the tray", "Sync, notifications and AI tools keep working. Quit from the tray icon.")
+            };
             let n = json!({
-                "id": "tray-notice", "title": "Monolith is still running in the tray",
-                "body": "Sync, notifications and AI tools keep working. Quit from the tray icon.",
+                "id": "tray-notice", "title": title,
+                "body": body,
                 "accent": "default", "durationMs": 8000,
             });
             let _ = crate::notify::notify_show(app, n, Some(crate::notify::ShowOpts { respect_focus: false })).await;
@@ -255,9 +263,16 @@ pub fn setup(app: &AppHandle<Wry>) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&open, &sep1, &sync, &pause, &sep2, &quit_item])?;
+    // The menu bar wants a template image (alpha only; macOS tints it for light and dark bars).
+    #[cfg(target_os = "macos")]
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-mac.png"))?;
+    #[cfg(not(target_os = "macos"))]
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
-    let tray = TrayIconBuilder::with_id("main")
-        .icon(icon)
+    #[cfg(target_os = "macos")]
+    let tray = TrayIconBuilder::with_id("main").icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let tray = TrayIconBuilder::with_id("main").icon(icon);
+    let tray = tray
         .tooltip("Monolith")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -279,6 +294,39 @@ pub fn setup(app: &AppHandle<Wry>) -> tauri::Result<()> {
     let h = app.state::<TrayHandles>();
     *h.tray.lock() = Some(tray);
     *h.pause.lock() = Some(pause);
+    #[cfg(target_os = "macos")]
+    mac_menu(app)?;
+    Ok(())
+}
+
+/// The macOS menu bar. Monolith's own shortcuts stay in the page (the same keys as on Windows, with
+/// ⌘ for Ctrl, and the page sees a key before the menu does); this adds what every Mac app has. The
+/// Edit menu is what makes ⌘C / ⌘V / ⌘X / ⌘A work in a webview, and Quit goes through `quit`, so ⌘Q
+/// flushes like the tray's Quit instead of ending the process at once.
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &AppHandle<Wry>) -> tauri::Result<()> {
+    use tauri::menu::{AboutMetadata, MenuBuilder, SubmenuBuilder};
+    let quit_item = MenuItem::with_id(app, "app-quit", "Quit Monolith", true, Some("CmdOrCtrl+Q"))?;
+    let app_menu = SubmenuBuilder::new(app, "Monolith")
+        .about(Some(AboutMetadata::default()))
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .item(&quit_item)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    let window = SubmenuBuilder::new(app, "Window").minimize().maximize().fullscreen().separator().close_window().build()?;
+    let menu = MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, ev| {
+        if ev.id().as_ref() == "app-quit" {
+            quit(app);
+        }
+    });
     Ok(())
 }
 

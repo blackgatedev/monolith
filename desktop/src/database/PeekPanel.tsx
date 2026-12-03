@@ -8,6 +8,7 @@ import { IconView } from '@/ui/IconView';
 import { RowProperties } from './RowProperties';
 import { contentPreview } from './views/ListGallery';
 import { EASE, Lucide } from './primitives';
+import { keys } from '@/lib/platform';
 
 const editorMods = import.meta.glob(['../editor/index.ts', '../editor/index.tsx']);
 const editorLoader = Object.values(editorMods)[0];
@@ -73,8 +74,8 @@ function PeekContent({ rowId, rowIds, onClose, onNavigate, readOnly }: { rowId: 
         <button className="db-iconbtn" title="Close (Esc)" onClick={onClose}><Lucide name="ChevronsRight" size={16} /></button>
         <button className="db-iconbtn" title="Open as full page" onClick={() => { onClose(); navigate({ name: 'page', id: row.id }); }}><Lucide name="Maximize2" size={14} /></button>
         <span className="db-peek-spacer" />
-        <button className="db-iconbtn" title="Previous (Ctrl+↑)" disabled={i <= 0} onClick={() => i > 0 && onNavigate(rowIds[i - 1]!)}><Lucide name="ChevronUp" size={16} /></button>
-        <button className="db-iconbtn" title="Next (Ctrl+↓)" disabled={i < 0 || i >= rowIds.length - 1} onClick={() => i >= 0 && i < rowIds.length - 1 && onNavigate(rowIds[i + 1]!)}><Lucide name="ChevronDown" size={16} /></button>
+        <button className="db-iconbtn" title={keys('Previous (Ctrl+↑)')} disabled={i <= 0} onClick={() => i > 0 && onNavigate(rowIds[i - 1]!)}><Lucide name="ChevronUp" size={16} /></button>
+        <button className="db-iconbtn" title={keys('Next (Ctrl+↓)')} disabled={i < 0 || i >= rowIds.length - 1} onClick={() => i >= 0 && i < rowIds.length - 1 && onNavigate(rowIds[i + 1]!)}><Lucide name="ChevronDown" size={16} /></button>
       </div>
       <div className="db-peek-scroll">
         <div className="db-peek-inner">

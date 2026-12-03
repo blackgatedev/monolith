@@ -1,8 +1,12 @@
 import { createRoot } from 'react-dom/client';
 import './styles/global.css';
+import { installMacWindow } from './lib/platform';
 
 // Everything loads dynamically so one broken module shows an error instead of a white screen.
 const q = new URLSearchParams(location.search);
+
+// macOS: keep the top-left corner clear of the native window buttons (not in the popup cards).
+if (!q.has('notify')) installMacWindow();
 
 function showError(where: string, e: unknown) {
   console.error(`[monolith] failed to load ${where}`, e);

@@ -7,6 +7,7 @@ import { Check, ChevronRight } from 'lucide-react';
 import type { Icon } from '@monolith/shared';
 import { IconView } from './IconView';
 import './popover.css';
+import { keys } from '@/lib/platform';
 
 export interface PopoverProps {
   open: boolean;
@@ -132,7 +133,7 @@ export function Menu({ items, onClose }: { items: MenuItem[]; onClose: () => voi
           >
             {it.icon && <span className="mono-menu-icon">{renderIcon(it.icon)}</span>}
             <span className="mono-menu-label">{it.label}</span>
-            {it.hint && <span className="mono-menu-hint">{it.hint}</span>}
+            {it.hint && <span className="mono-menu-hint">{typeof it.hint === 'string' ? keys(it.hint) : it.hint}</span>}
             {it.checked && <Check size={14} strokeWidth={2} />}
             {it.submenu && <ChevronRight size={14} className="mono-menu-hint" />}
           </button>

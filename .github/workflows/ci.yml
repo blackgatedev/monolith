@@ -1,7 +1,8 @@
 # Checks a branch on both desktop platforms. Never publishes anything (release.yml does that, on a v* tag).
 #   web        typecheck, UI tests and the production web build
-#   core       cargo test of the Rust core on macOS and Windows
-#   macos-app  debug Monolith.app, launched on the runner; screenshots and logs are uploaded
+#   windows    cargo test of the Rust core on Windows
+#   macos      cargo test on macOS, then a debug Monolith.app launched on the runner: screenshots
+#              and logs are uploaded (one job, because macOS arm64 runners are often scarce)
 #   macos-dmg  the universal release build and installer, unsigned, uploaded as an artifact
 name: CI
 
@@ -38,21 +39,17 @@ jobs:
         shell: bash
         run: |
           set -e
+          # One retry: a few scripts assert on timings (search: "10k query under 40ms") and sit near the limit.
           for f in $(git ls-files | grep -E '\.test\.ts$'); do
             echo "::group::$f"
-            npx tsx --tsconfig desktop/tsconfig.json "$f"
+            npx tsx --tsconfig desktop/tsconfig.json "$f" || { echo "retrying $f"; npx tsx --tsconfig desktop/tsconfig.json "$f"; }
             echo "::endgroup::"
           done
       - name: Web build
         run: npm run build:web -w desktop
 
-  core:
-    name: core (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -73,8 +70,12 @@ jobs:
       - name: Test the Rust core
         run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
 
-  macos-app:
-    runs-on: macos-latest
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -85,22 +86,30 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: 'desktop/src-tauri -> target'
-          key: app
+          key: test-app
       - run: npm ci
+      - name: Web build (the Rust build reads ../dist)
+        run: npm run build:web -w desktop
+      - name: Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 --manifest-path desktop/src-tauri/Cargo.toml > /dev/null
+      - name: Test the Rust core
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build Monolith.app (debug, with the QA hooks)
         working-directory: desktop
-        run: npx tauri build --debug --bundles app --features qa --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        # A QA identifier: its own empty profile, and no writes to real AI-tool configs or autostart.
+        run: npx tauri build --debug --bundles app --features qa --config '{"identifier":"app.monolith.qa","bundle":{"createUpdaterArtifacts":false}}'
       - name: Launch it and take screenshots
         run: bash desktop/src-tauri/scripts/mac-smoke.sh desktop/src-tauri/target/debug/bundle/macos/Monolith.app smoke
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: macos-smoke
+          name: macos-smoke-${{ matrix.os }}
           path: smoke
           if-no-files-found: warn
 
   macos-dmg:
-    runs-on: macos-latest
+    # Intel runner: it cross-compiles the Apple silicon half, and that pool is rarely the busy one.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

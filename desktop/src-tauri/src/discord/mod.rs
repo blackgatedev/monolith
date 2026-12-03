@@ -12,9 +12,14 @@
 //! * **Act** by driving the real app's UI (`actions.rs`): routing, genuine CDP key/mouse input, the app's own
 //!   file input. Monolith never calls Discord's API and never handles the token.
 //! * The remote page gets no Tauri IPC (ACL + the label guard in lib.rs). Nothing here logs message content.
+//! * macOS: WKWebView has no DevTools protocol. `mac.rs` answers the same `cdp` calls and delivers the same
+//!   events with WebKit means and a hook inside the page (`hook.js`), so everything below the plumbing is shared.
+//!   There the hook is visible to the page and input events are synthetic; request data is still never read.
 
 pub mod actions;
 pub mod codec;
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod routes;
 pub mod store;
 pub mod trim;
@@ -69,6 +74,8 @@ pub struct DiscordState {
     obs: parking_lot::Mutex<Option<mpsc::UnboundedSender<(&'static str, String)>>>,
     waiters: parking_lot::Mutex<Vec<(u64, Expect, oneshot::Sender<()>)>>,
     wid: AtomicU64,
+    /// Numbers the app's desktop notifications (Windows; the macOS hook numbers its own).
+    #[cfg_attr(not(windows), allow(dead_code))]
     seq: AtomicU64,
     act: tokio::sync::Mutex<()>,
     size: parking_lot::Mutex<Option<(u32, u32)>>,
@@ -293,6 +300,8 @@ fn start_observer<R: Runtime>(app: &AppHandle<R>) {
                     match inf.push(&bytes) {
                         Ok(Some(text)) => {
                             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                            // The opcode only (10 = hello, 0 = dispatch…): never the payload.
+                            tracing::debug!("discord: gateway op {}", v.get("op").and_then(|o| o.as_u64()).unwrap_or(u64::MAX));
                             if v.get("op").and_then(|o| o.as_u64()) == Some(0) {
                                 if let (Some(t), Some(d)) = (v.get("t").and_then(|t| t.as_str()), v.get("d")) {
                                     if let Some(td) = trim::event(t, d) {
@@ -427,12 +436,16 @@ pub async fn cdp<R: Runtime>(app: &AppHandle<R>, method: &str, params: Value) ->
     let (tx, rx) = oneshot::channel::<Result<String, String>>();
     #[cfg(windows)]
     win::call(&w, method.to_string(), params.to_string(), tx);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    mac::call(&w, method.to_string(), params.to_string(), tx);
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (w, params);
         let _ = tx.send(Err("not supported on this platform".into()));
     }
-    let res = tokio::time::timeout(Duration::from_secs(15), rx).await.map_err(|_| format!("{method} timed out"))?.map_err(|_| "cdp dropped".to_string())??;
+    // macOS streams attachments into the page (WebKit takes no file paths), which takes time for large files.
+    let limit = if cfg!(target_os = "macos") && method == "DOM.setFileInputFiles" { 600 } else { 15 };
+    let res = tokio::time::timeout(Duration::from_secs(limit), rx).await.map_err(|_| format!("{method} timed out"))?.map_err(|_| "cdp dropped".to_string())??;
     serde_json::from_str(&res).map_err(|_| format!("{method}: bad result"))
 }
 
@@ -705,6 +718,13 @@ fn ensure<R: Runtime>(app: &AppHandle<R>) -> AppResult<Webview<R>> {
             emit_status(&a3);
         })
         .on_permission_request(|_, kind| permission(kind));
+    // macOS: the observer and input layer live in the page (see mac.rs), the app must look like Safari to be
+    // accepted, and it has to keep running at full speed while it is offscreen or the window is closed.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .initialization_script(mac::HOOK)
+        .user_agent(&mac::user_agent())
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     let r = offscreen(app);
     let (pos, size): (PhysicalPosition<i32>, PhysicalSize<u32>) = match (r.position, r.size) {
         (tauri::Position::Physical(p), tauri::Size::Physical(s)) => (p, s),
@@ -713,6 +733,8 @@ fn ensure<R: Runtime>(app: &AppHandle<R>) -> AppResult<Webview<R>> {
     let w = main.add_child(builder, pos, size).s()?;
     #[cfg(windows)]
     win::install(app, &w);
+    #[cfg(target_os = "macos")]
+    mac::install(app, &w);
     // Attach CDP before the app loads so READY and the first REST pages are observed, keep the page
     // "focused" and lifecycle-active, then load the app.
     let app2 = app.clone();
@@ -1070,7 +1092,9 @@ pub async fn discord_notification_clicked<R: Runtime>(app: AppHandle<R>, id: Str
     }
     #[cfg(windows)]
     app.run_on_main_thread(move || win::report_clicked(&id)).s()?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    mac::report_clicked(&app, &id);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (app, id);
     Ok(())
 }
