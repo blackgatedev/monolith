@@ -5,6 +5,7 @@
 // Otherwise it is installed on the next quit, or on the next launch (state persisted in kv).
 // Before any install: flush the sync outbox (`monolith:before-update`, with waitUntil acks) and
 // write a `pre-update` backup. No-op in the browser mock.
+// "On quit" means the real quit (tray Quit), since closing the window only hides it to the tray.
 import { create } from 'zustand';
 import { bridge, isTauri } from './bridge';
 
@@ -200,14 +201,15 @@ export function startUpdater(): () => void {
       await bridge.kv.set(K.ready, null);
     }
 
-    // Install on quit when an update is ready.
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    unlistenClose = await getCurrentWindow().onCloseRequested(async (e) => {
-      if (useUpdater.getState().status !== 'ready') return;
-      e.preventDefault();
-      await installPending(false);
-      await getCurrentWindow().destroy();
-    });
+    // Install on the real quit (tray "Quit") when an update is ready. Not a JS close-requested
+    // listener: that would take over the window close and defeat close-to-tray in Rust.
+    const onQuit = (ev: Event) => {
+      const d = (ev as CustomEvent<{ reason?: string; waitUntil?: (p: Promise<unknown>) => void }>).detail;
+      if (d?.reason !== 'quit' || useUpdater.getState().status !== 'ready') return;
+      d.waitUntil?.(installPending(false));
+    };
+    window.addEventListener('monolith:before-update', onQuit);
+    unlistenClose = () => window.removeEventListener('monolith:before-update', onQuit);
 
     timers.push(setTimeout(() => void checkNow({ silent: true }), CHECK_DELAY_MS));
     const every = setInterval(() => void checkNow({ silent: true }), CHECK_EVERY_MS);

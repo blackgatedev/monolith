@@ -550,7 +550,7 @@ pub fn demo<R: Runtime>(app: &AppHandle<R>) {
 #[tauri::command]
 pub async fn notify_show<R: Runtime>(app: AppHandle<R>, n: Value, opts: Option<ShowOpts>) -> AppResult<ShowResult> {
     let store = app.state::<Arc<Store>>();
-    if store.kv_get("notify.enabled")?.and_then(|v| v.as_bool()) == Some(false) {
+    if store.kv_get("notify.enabled")?.and_then(|v| v.as_bool()) == Some(false) || crate::shell::notifications_paused(&app) {
         return Ok(ShowResult { shown: false, reason: Some("disabled") });
     }
     let respect = opts.map(|o| o.respect_focus).unwrap_or(true);

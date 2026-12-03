@@ -164,7 +164,30 @@ function AppearanceTab() {
       <Row title="Launch animation" body="Play the full intro when Monolith opens. When off, a short version plays.">
         <Switch checked={theme.introEnabled} onChange={(introEnabled) => set({ introEnabled })} />
       </Row>
+      <BackgroundRows />
     </div>
+  );
+}
+
+/** Desktop only: launch at sign-in (hidden) and keep running in the tray when closed. */
+function BackgroundRows() {
+  const [auto, setAuto] = useState<boolean | null>(null);
+  const [tray, setTray] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (bridge.kind !== 'tauri') return;
+    void bridge.app.autostart.get().then(setAuto).catch(() => setAuto(false));
+    void bridge.app.tray.get().then(setTray).catch(() => setTray(true));
+  }, []);
+  if (bridge.kind !== 'tauri') return null;
+  return (
+    <>
+      <Row title="Launch at startup (in the background)" body="Starts hidden when you sign in to your computer, so sync, notifications and AI tools are ready.">
+        <Switch checked={!!auto} disabled={auto === null} onChange={(on) => { setAuto(on); void bridge.app.autostart.set(on).catch((e) => { setAuto(!on); toast.error(`Couldn’t change startup: ${e}`); }); }} />
+      </Row>
+      <Row title="Keep running in the tray when closed" body="Closing the window hides Monolith to the tray. Quit from the tray icon.">
+        <Switch checked={tray !== false} disabled={tray === null} onChange={(on) => { setTray(on); void bridge.app.tray.set(on); }} />
+      </Row>
+    </>
   );
 }
 

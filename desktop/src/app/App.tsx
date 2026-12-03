@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { initStore, useSession, useSettings, useStore } from '@/store';
 import { resumeSession } from '@/lib/api';
+import { bridge, isTauri } from '@/lib/bridge';
 import { lazyExport, Lazy, loadIntro, type IntroModule } from './external';
 import { FallbackAuth, FallbackIntro } from './Boot';
 import { Shell } from './Shell';
@@ -22,9 +23,19 @@ if (import.meta.env.DEV) void import('./dev');
 const INTRO_KEY = 'mono.introEnabled';
 const readIntroPref = () => { try { return localStorage.getItem(INTRO_KEY) !== 'false'; } catch { return true; } };
 
+/** Started at sign-in with `--hidden`: no intro (no WebGL while hidden) and no tour autoplay. */
+const launchedHidden: Promise<boolean> = isTauri ? bridge.app.launchedHidden().catch(() => false) : Promise.resolve(false);
+
+/** Default "launch at startup" to on after the first successful sign-in (respects a saved choice). */
+async function defaultAutostartOn() {
+  try { if ((await bridge.kv.get<boolean>('app.autostart')) == null) await bridge.app.autostart.set(true); } catch { /* ignore */ }
+}
+
 export function App() {
   const ready = useStore((s) => s.ready);
   const session = useSession();
+  // null = still asking Rust whether this is a background launch (render nothing heavy yet)
+  const [hidden, setHidden] = useState<boolean | null>(isTauri ? null : false);
   const [introDone, setIntroDone] = useState(false);
   const [introGone, setIntroGone] = useState(false);
   const [short] = useState(() => !readIntroPref());
@@ -34,6 +45,15 @@ export function App() {
   useEffect(() => {
     void initStore().then(() => resumeSession()).catch((e) => console.error('[monolith] store init failed', e));
   }, []);
+
+  useEffect(() => {
+    void launchedHidden.then((h) => {
+      setHidden(h);
+      if (h) { setIntroDone(true); setIntroGone(true); } // straight to the shell when the user opens it
+    });
+  }, []);
+
+  useBackgroundShell(!!session);
 
   // Safety: if the intro never reports exit, drop it shortly after it's done.
   useEffect(() => {
@@ -55,12 +75,16 @@ export function App() {
         <div className="auth-root">
           <Lazy fallback={<div className="boot-black" />}>
             <AuthScreen onDone={async () => {
-              try { await seedIfEmpty(); } catch (e) { console.error(e); } finally { setNeedAuth(false); void import('@/onboarding').then((m) => m.maybeAutoPlayTour()); }
+              try { await seedIfEmpty(); } catch (e) { console.error(e); } finally {
+                setNeedAuth(false);
+                void defaultAutostartOn();
+                void import('@/onboarding').then((m) => m.maybeAutoPlayTour());
+              }
             }} />
           </Lazy>
         </div>
       )}
-      {!introGone && (
+      {!introGone && hidden === false && (
         <div className={`intro-root ${introDone ? 'leaving' : ''}`}>
           <Lazy fallback={<div className="boot-black" />}>
             <Intro short={short} ready={ready} onDone={() => setIntroDone(true)} onExited={() => setIntroGone(true)} />
@@ -72,6 +96,33 @@ export function App() {
       <ConfirmHost />
     </MotionConfig>
   );
+}
+
+/** Tray integration: tooltip mirrors the sync state; tray menu actions (sync now, pause notifications). */
+function useBackgroundShell(signedIn: boolean) {
+  useEffect(() => {
+    if (!isTauri || !signedIn) return;
+    let stop: (() => void) | null = null;
+    let cancelled = false;
+    void import('@/lib/sync').then(({ useSyncStore, forceSync }) => {
+      if (cancelled) return;
+      const label = { synced: 'Synced', syncing: 'Syncing…', offline: 'Offline', error: 'Sync issue', local: 'On this device' } as const;
+      let last = '';
+      const push = () => {
+        const st = useSyncStore.getState();
+        const text = `Monolith · ${label[st.state as keyof typeof label] ?? 'Running'}${st.pending ? ` · ${st.pending} pending` : ''}`;
+        if (text !== last) { last = text; void bridge.app.tray.setTooltip(text).catch(() => {}); }
+      };
+      push();
+      const unsub = useSyncStore.subscribe(push);
+      const offTray = bridge.app.onTrayAction((a) => {
+        if (a === 'syncNow') void forceSync();
+        else void import('@/ui/Toast').then(({ toast }) => toast(a === 'pauseNotifications' ? 'Desktop notifications paused for 1 hour' : 'Desktop notifications resumed'));
+      });
+      stop = () => { unsub(); offTray(); };
+    });
+    return () => { cancelled = true; stop?.(); };
+  }, [signedIn]);
 }
 
 /** Mirrors settings.theme onto the document (reduce motion, density, accent) and remembers the intro pref. */

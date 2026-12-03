@@ -356,6 +356,12 @@ export function createMockBridge(): MonolithBridge {
       async platform() { return 'web'; },
       async deviceName() { return 'Browser'; },
       onPower() { return () => {}; },
+      autostart: { async get() { return false; }, async set() { return false; } },
+      tray: { async get() { return false; }, async set() { return false; }, async setTooltip() {} },
+      async launchedHidden() { return false; },
+      onRevealed() { return () => {}; },
+      onTrayAction() { return () => {}; },
+      async quit() {},
     },
   };
 }

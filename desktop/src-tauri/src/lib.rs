@@ -11,6 +11,7 @@ pub mod oauth;
 pub mod power;
 pub mod search;
 pub mod secrets;
+pub mod shell;
 pub mod stack;
 pub mod store;
 pub mod trace;
@@ -43,13 +44,9 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         // Must be first: a second launch focuses the existing window instead.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }))
+        // Also leaves background mode when the app was started hidden at sign-in.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| shell::reveal(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![shell::HIDDEN_ARG])))
         .plugin(trace::qa_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -92,6 +89,10 @@ pub fn run() {
             app.manage(Arc::new(mcp::Mcp::default()));
             app.manage(Arc::new(window::PickedFiles::default()));
             app.manage(Arc::new(notify::NotifyState::default()));
+            // Tray, autostart refresh, `--hidden` background mode.
+            if let Err(e) = shell::setup(app.handle()) {
+                tracing::error!("tray setup failed: {e}");
+            }
 
             // Auto backup every 30 min when the revision moved.
             tauri::async_runtime::spawn(async move {
@@ -118,11 +119,12 @@ pub fn run() {
                 power::install(app.handle(), &w);
                 #[cfg(any(windows, target_os = "macos"))]
                 let _ = w.set_shadow(true);
-                // Safety net: never leave the window hidden if the page never reports in.
+                // Safety net: never leave the window hidden if the page never reports in
+                // (unless this is a background launch at sign-in).
                 let w2 = w.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(4)).await;
-                    if !w2.is_visible().unwrap_or(true) {
+                    if !shell::holding_hidden(w2.app_handle()) && !w2.is_visible().unwrap_or(true) {
                         let _ = w2.show();
                         let _ = w2.set_focus();
                     }
@@ -134,8 +136,15 @@ pub fn run() {
             // Hidden popup windows (notify) keep the event loop alive after the main window is
             // closed: tauri only exits when *every* window is gone, so the process lingered
             // headless (no exit backup, and the single-instance relaunch found no "main").
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
+            match event {
+                // Close-to-tray: hide instead of exiting (tray Quit is the real exit).
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if shell::on_close_requested(window) {
+                        api.prevent_close();
+                    }
+                }
+                tauri::WindowEvent::Destroyed if window.label() == "main" => window.app_handle().exit(0),
+                _ => {}
             }
         })
         .on_page_load(|webview, payload| {
@@ -202,6 +211,14 @@ pub fn run() {
             aitools::ai_tools_install,
             aitools::ai_tools_uninstall,
             ics::ics_fetch,
+            shell::app_launched_hidden,
+            shell::app_autostart_get,
+            shell::app_autostart_set,
+            shell::app_tray_get,
+            shell::app_tray_set,
+            shell::app_tray_tooltip,
+            shell::app_quit_ready,
+            shell::app_quit,
         ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 trace::ipc(invoke.message.command());

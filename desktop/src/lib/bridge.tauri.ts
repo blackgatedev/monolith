@@ -97,6 +97,15 @@ export function createTauriBridge(): MonolithBridge {
   installIpcTrace();
   const changes = fanout<DbChangeEvent>('db://changes');
   const mcpCalls = fanout<McpCallEvent>('mcp://call');
+  const revealed = fanout<null>('app://revealed');
+  const trayActions = fanout<'syncNow' | 'pauseNotifications' | 'resumeNotifications'>('tray://action');
+  // Real quit (tray): let collab + sync flush (same waitUntil protocol as before-update), then ack.
+  void listen('app://quit-requested', async () => {
+    const waits: Promise<unknown>[] = [];
+    window.dispatchEvent(new CustomEvent('monolith:before-update', { detail: { reason: 'quit', waitUntil: (p: Promise<unknown>) => waits.push(p) } }));
+    await Promise.race([Promise.allSettled(waits), new Promise((r) => setTimeout(r, 7500))]);
+    void invoke('app_quit_ready').catch(() => {});
+  });
   const power = fanout<PowerEvent>('power://event');
 
   // Popup clicks are emitted to the main window only; listen window-scoped.
@@ -302,6 +311,19 @@ export function createTauriBridge(): MonolithBridge {
       platform: () => invoke<'windows' | 'macos' | 'linux'>('app_platform'),
       deviceName: () => invoke<string>('app_device_name'),
       onPower: (cb) => power.on(cb),
+      autostart: {
+        get: () => invoke<boolean>('app_autostart_get'),
+        set: (on: boolean) => invoke<boolean>('app_autostart_set', { on }),
+      },
+      tray: {
+        get: () => invoke<boolean>('app_tray_get'),
+        set: (on: boolean) => invoke<boolean>('app_tray_set', { on }),
+        setTooltip: (text: string) => invoke<void>('app_tray_tooltip', { text }),
+      },
+      launchedHidden: () => invoke<boolean>('app_launched_hidden'),
+      onRevealed: (cb) => revealed.on(() => cb()),
+      onTrayAction: (cb) => trayActions.on(cb),
+      quit: () => invoke<void>('app_quit'),
     },
   };
 

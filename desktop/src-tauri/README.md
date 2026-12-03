@@ -222,3 +222,21 @@ v0.2.1/0.2.2 hang root cause: `-webkit-app-region: drag/no-drag` CSS. wry enable
 non-client region support, which turns every drag rectangle into a native child HWND on the UI
 thread. Animating anything inside the region (the tour camera, titlebar pills) caused up to
 12k `WM_WINDOWPOSCHANGING`/s. Don't use `app-region`; use `data-tauri-drag-region`.
+
+## Background mode (tray, autostart, close-to-tray)
+
+`shell.rs` handles background mode.
+- **Autostart:** registers the Run key (or a LaunchAgent on macOS) with `--hidden`, through
+  tauri-plugin-autostart. Only the production identifier is registered. The UI turns it on after
+  the first sign-in unless the user already chose. Commands: `app_autostart_get/set`.
+- **Hidden launch:** the window stays hidden and WebView2 `IsVisible=false`, so
+  `document.hidden` is true, rAF stops and timers throttle. Sync, notifications, MCP and feeds keep
+  running. There is no intro and no tour. Second launch, tray click or tray Open calls `reveal()`.
+- **Tray:** left click toggles the window. The menu has Open, Sync now, Pause notifications for
+  1 h / Resume, and Quit. Actions reach the UI as `tray://action`. The tooltip comes from
+  `app_tray_tooltip`.
+- **Close-to-tray:** closing hides the window (kv `app.tray`, default on). A notice is shown the
+  first time.
+- **Quit:** `app://quit-requested` → collab, sync and updater flush via
+  `monolith:before-update {reason:'quit'}` → `app_quit_ready` (8 s cap) → `exit(0)`. The exit
+  backup runs and all windows close.

@@ -295,5 +295,17 @@ export interface MonolithBridge {
     deviceName(): Promise<string>;
     /** Fires when the OS is about to suspend/lock or resumes (flush outbox / show handoff). */
     onPower(cb: (e: 'suspend' | 'resume' | 'lock' | 'unlock') => void): () => void;
+    /** Launch at OS sign-in, in the background (`--hidden`). Default on after the first sign-in. */
+    autostart: { get(): Promise<boolean>; set(on: boolean): Promise<boolean> };
+    /** Keep running in the system tray when the window is closed (default on). `setTooltip` feeds the tray hover text. */
+    tray: { get(): Promise<boolean>; set(on: boolean): Promise<boolean>; setTooltip(text: string): Promise<void> };
+    /** True while this process was started hidden at sign-in and the user hasn't opened the window yet. */
+    launchedHidden(): Promise<boolean>;
+    /** Fires when a hidden (background) launch is opened by the user (tray / second launch). */
+    onRevealed(cb: () => void): () => void;
+    /** Tray menu actions handled by the UI. */
+    onTrayAction(cb: (a: 'syncNow' | 'pauseNotifications' | 'resumeNotifications') => void): () => void;
+    /** Real exit (tray "Quit"): flushes, backs up, closes all windows. */
+    quit(): Promise<void>;
   };
 }

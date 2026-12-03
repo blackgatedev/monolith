@@ -190,12 +190,14 @@ export const useHasAiOnPage = (pageId: ID) => useAiStore((s) => Object.values(s.
 
 // ── 1 s ticker: only subscribers (timer texts) re-render ────────────────────
 const useTick = create<{ now: number }>(() => ({ now: Date.now() }));
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden) useTick.setState({ now: Date.now() }); });
 let tickers = 0;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 export function useNow1s(): number {
   useEffect(() => {
     tickers++;
-    if (!tickTimer) tickTimer = setInterval(() => useTick.setState({ now: Date.now() }), 1000);
+    // No re-renders while the window is hidden (background/tray mode); catch up on show.
+    if (!tickTimer) tickTimer = setInterval(() => { if (!document.hidden) useTick.setState({ now: Date.now() }); }, 1000);
     return () => { tickers--; if (!tickers && tickTimer) { clearInterval(tickTimer); tickTimer = null; } };
   }, []);
   return useTick((s) => s.now);

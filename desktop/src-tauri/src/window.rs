@@ -19,6 +19,10 @@ pub struct PickedFile {
 }
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    // Started hidden at sign-in: stay in the background until the user opens it.
+    if crate::shell::holding_hidden(app) {
+        return;
+    }
     if let Some(w) = app.get_webview_window("main") {
         if !w.is_visible().unwrap_or(true) {
             let _ = w.show();
