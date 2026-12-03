@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { MoreHorizontal, Maximize2, Type, Pin, PinOff, CopyPlus, FolderInput, FileDown, Trash2, PencilLine, Link2, FilePlus, LayoutTemplate } from 'lucide-react';
 import type { PageRecord } from '@monolith/shared';
 import { getState, selectSettings, selectSpaces, updatePage, usePage } from '@/store';
+import { useSyncStore } from '@/lib/sync';
 import { useMenu, type MenuItem } from '@/ui/Popover';
 import { Tooltip } from '@/ui/Tooltip';
 import { copyText, deletePage, duplicatePage, exportMarkdown, movePage, openNew, togglePin } from './actions';
@@ -30,10 +31,15 @@ export function pageMenuItems(page: PageRecord, opts: { inSidebar?: boolean } = 
     { id: 'dup', label: 'Duplicate', icon: CopyPlus, onSelect: () => void duplicatePage(page) },
     {
       id: 'move', label: 'Move to', icon: FolderInput,
-      submenu: spaces.map((sp) => ({
-        id: sp.id, label: sp.name, icon: sp.icon ?? undefined, checked: sp.id === page.spaceId && !page.parentId,
-        onSelect: () => void movePage(page, sp.id, null),
-      })),
+      submenu: spaces.map((sp) => {
+        // Viewers can't receive pages: shown, but refused up front.
+        const viewOnly = sp.storage === 'cloud' && useSyncStore.getState().roles[sp.id] === 'viewer';
+        return {
+          id: sp.id, label: sp.name, icon: sp.icon ?? undefined, checked: sp.id === page.spaceId && !page.parentId,
+          disabled: viewOnly, hint: viewOnly ? 'View only' : undefined,
+          onSelect: () => void movePage(page, sp.id, null),
+        };
+      }),
     },
     { id: 'link', label: 'Copy page ID', icon: Link2, onSelect: () => void copyText(`monolith://page/${page.id}`, 'Page link copied') },
     { id: 'md', label: 'Export as Markdown', icon: FileDown, onSelect: () => void exportMarkdown(page) },

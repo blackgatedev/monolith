@@ -115,6 +115,39 @@ export interface Change {
 //   On newly-joined spaces client should pull with since=0 for that space:
 // GET  /sync/pull?since=0&spaceId=<id>
 // GET  /sync/snapshot/:spaceId → gzip(JSON { records: AnyRecord[]; cursor }) — fast initial load
+// POST /sync/lookup { ids: ID[] (≤1000) } → { records: AnyRecord[] }  current server copy of each id the caller can
+//   read (unknown/unreadable ids are omitted). Used by clients to self-heal records stuck on a wrong spaceId.
+//
+// Global pulls also return `removed?: ID[]`: records the caller could read that were MOVED (POST /pages/move)
+// into a space they can't read, with the move's seq in (since, cursor]. Clients tombstone them locally
+// (db.applyRemote, never the outbox). The same reaches online clients as WS { t:'removed', ids, cursor }.
+
+// ── Page moves between spaces ───────────────────────────────────────────────
+// POST /pages/move MovePagesReq → MovePagesRes & { records: AnyRecord[]; cursor: number }
+//   Cloud → cloud true move that KEEPS ids (links, mentions, pins, AI history and Y history survive): the root and
+//   every descendant (sub-pages, databases and their rows, trashed ones too) change `spaceId` in one transaction;
+//   the root gets `parentId`/`sortKey`. Needs editor+ in BOTH spaces (403 'forbidden'); 404 unknown root/parent;
+//   400 'same_space'. Asset records of the old space referenced by moved content (body images/files incl. Y state,
+//   image icons/banners, `files` props) are copied into the new space (new ids, same sha256: no byte upload) and
+//   the references rewritten (`assetMap` old → new) — asset reads stay gated by the asset's own space.
+//   `records` = moved pages + new asset records. Fan-out: readers of the new space get normal `changes`;
+//   readers of the old space who can't read the new one get { t:'removed' } (and `removed` on later pulls).
+//   Patches still addressed to the old space (offline edits from another device) are applied to the moved record
+//   when the author can edit its current space.
+// Local ↔ cloud and local → local moves never reach this endpoint: local → local just patches `spaceId`; the
+// others copy the subtree with new ids (full records + bodies + asset bytes), then tombstone the originals.
+export interface MovePagesReq { rootId: ID; toSpaceId: string; parentId: ID | null; sortKey: string }
+export interface MovePagesRes {
+  /** 'move' = ids kept; 'copy' = new ids (see idMap), originals tombstoned; 'local' = local-only patch. */
+  mode: 'move' | 'copy' | 'local';
+  rootId: ID;
+  /** old → new page ids (empty for 'move'/'local'). */
+  idMap: Record<ID, ID>;
+  /** old → new asset ids copied into the target space. */
+  assetMap: Record<ID, ID>;
+  /** pages moved or copied, root included */
+  count: number;
+}
 
 // ── WebSocket /sync/ws?token=<accessToken> ──────────────────────────────────
 export type ClientWsMsg =
@@ -172,6 +205,7 @@ export type ServerWsMsg =
   | { t: 'notification'; notification: AppNotification }
   | { t: 'devices'; activities: DeviceActivity[] } // snapshot on connect + whenever another device of mine updates
   | { t: 'welcome'; features: string[] } // right after connect; 'yjs' = real-time page bodies (see below)
+  | { t: 'removed'; ids: ID[]; cursor: number } // records moved out of my reach (POST /pages/move): tombstone locally
   | YServerMsg
   | { t: 'pong' };
 
@@ -264,6 +298,11 @@ export interface RecordSource {
     approve(spaceId: ID, userId: ID, role?: Role): Promise<Member>;
     deny(spaceId: ID, userId: ID): Promise<void>;
     rotateInvite(spaceId: ID): Promise<string>;
+  };
+  /** Cross-space page move (root + all descendants) with the app's semantics: cloud→cloud keeps ids,
+   *  local↔cloud copies with new ids and tombstones the originals (see "Page moves"). */
+  pages?: {
+    move(req: MovePagesReq): Promise<MovePagesRes>;
   };
   assets?: {
     /** Store bytes and create the asset record in `spaceId` (use `user:<id>` for avatars). */

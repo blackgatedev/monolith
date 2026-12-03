@@ -99,39 +99,49 @@ function subtree(rootId: ID): PageRecord[] {
   return out;
 }
 
+/** Deep copy next to the original: sub-pages, databases with rows, current bodies (from the Y state, never
+ *  sharing the original's Y doc), in-set links remapped. Same space, so assets are shared. */
 export async function duplicatePage(page: PageRecord) {
-  const map = new Map<ID, ID>([[page.id, newId()]]);
-  const all = [page, ...subtree(page.id)];
-  for (const p of all.slice(1)) map.set(p.id, newId());
   const siblings = selectChildren(getState(), page.spaceId, page.parentId);
   const idx = siblings.findIndex((x) => x.id === page.id);
   const next = siblings[idx + 1]?.sortKey ?? null;
-  const now = Date.now();
-  const copies = all.map((p) => ({
-    ...p, id: map.get(p.id)!, parentId: p.id === page.id ? p.parentId : map.get(p.parentId!) ?? p.parentId,
-    title: p.id === page.id ? `${p.title || 'Untitled'} (copy)` : p.title,
-    sortKey: p.id === page.id ? keyBetween(page.sortKey, next) : p.sortKey,
-    createdAt: now, updatedAt: now, createdBy: uid(), seq: 0,
-  }));
-  await mutateMany(copies.map((c) => ({ type: 'page', id: c.id, spaceId: c.spaceId, patch: c })));
+  const sortKey = next !== null && next > page.sortKey ? keyBetween(page.sortKey, next) : keyBetween(page.sortKey, null);
+  const [{ createAppMoveHost }, { duplicateTree }] = await Promise.all([import('@/lib/moveHost'), import('@/lib/move')]);
+  const { root } = await duplicateTree(await createAppMoveHost(), page, { sortKey });
   toast.success('Page duplicated');
-  return copies[0]!;
+  return root;
 }
 
+/**
+ * Move a page (with its sub-pages, databases and rows) under `parentId` in `spaceId`. Same space: a reorder.
+ * Across spaces see lib/move.ts: cloud→cloud keeps ids (server move, queued offline), local→local patches
+ * locally, local↔cloud copies with new ids and removes the originals.
+ */
 export async function movePage(page: PageRecord, spaceId: string, parentId: ID | null, before?: { prev: string | null; next: string | null }) {
-  if (parentId === page.id) return;
+  if (parentId === page.id) return null;
   // refuse moving into own descendant
-  const desc = subtree(page.id);
-  if (parentId && desc.some((d) => d.id === parentId)) return;
+  if (parentId && subtree(page.id).some((d) => d.id === parentId)) return null;
   let sortKey: string;
   if (before) sortKey = keyBetween(before.prev, before.next);
   else {
     const sib = selectChildren(getState(), spaceId, parentId).filter((x) => x.id !== page.id);
     sortKey = keyBetween(sib[sib.length - 1]?.sortKey ?? null, null);
   }
-  const items = [{ type: 'page' as const, id: page.id, spaceId, patch: { parentId, sortKey, spaceId } }];
-  if (spaceId !== page.spaceId) for (const d of desc) items.push({ type: 'page', id: d.id, spaceId, patch: { ...d, spaceId } as never });
-  await mutateMany(items);
+  const cross = spaceId !== page.spaceId;
+  const [{ createAppMoveHost }, { movePageTree }] = await Promise.all([import('@/lib/moveHost'), import('@/lib/move')]);
+  try {
+    const res = await movePageTree(await createAppMoveHost({ flush: cross }), page, spaceId, parentId, sortKey);
+    if (!cross) return res;
+    const r = getState().route;
+    if (res.mode === 'copy' && r.name === 'page' && res.idMap[r.id]) navigate({ name: 'page', id: res.idMap[r.id]! });
+    const name = (getState().records.get(spaceId) as SpaceRecord | undefined)?.name ?? 'the space';
+    const what = res.count > 1 ? `${res.count} pages` : `“${page.title || 'Untitled'}”`;
+    toast.success(res.queued ? `Moved ${what} to ${name} · syncs when you’re back online` : `Moved ${what} to ${name}`);
+    return res;
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : 'Couldn’t move the page');
+    return null;
+  }
 }
 
 export async function deletePage(page: PageRecord) {

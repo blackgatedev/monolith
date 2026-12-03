@@ -298,3 +298,30 @@ export function currentContent(pageId: string): unknown {
   maybeEvict(e);
   return out;
 }
+
+// ── cross-space moves (moves.ts) ────────────────────────────────────────────
+/** Rewrite a page's Y body (e.g. remapped asset ids after a move). Returns the new body JSON, or null without Y state. */
+export function rewriteBody(pageId: string, fn: (body: unknown) => unknown): unknown {
+  if (!hasState(pageId)) return null;
+  const e = load(pageId);
+  const cur = docToPm(e.doc);
+  const next = fn(cur);
+  if (!samePmContent(cur, next)) applyPmToDoc(e.doc, next, { origin: 'move' });
+  const out = docToPm(e.doc);
+  maybeEvict(e);
+  return out;
+}
+
+/** After pages changed space: drop subscriptions of sockets whose user can't read them anymore. */
+export function revalidateSubs(pageIds: string[]) {
+  for (const id of pageIds) {
+    const e = live.get(id);
+    if (!e) continue;
+    for (const c of [...e.subs]) {
+      const sp = spaceOf(id);
+      if (sp && canReadScope(c.userId, sp)) continue;
+      unsubscribe(c, id);
+      send(c, { t: 'yerror', pageId: id, error: 'forbidden' });
+    }
+  }
+}

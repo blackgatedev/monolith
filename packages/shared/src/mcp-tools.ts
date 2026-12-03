@@ -17,6 +17,7 @@ import { redactFeedUrl } from './ics';
 import { buildDatabaseTemplate, defaultViewFor, newView, TITLE_PROPERTY, type DatabaseTemplateId } from './templates';
 import { applyView, convertValue } from './query';
 import { createFromTemplate, findTemplate, listTemplates, saveAsTemplate, searchTemplates, type TemplateCategory, type TemplateEntry } from './page-templates';
+import { remapPinsRecent } from './page-moves';
 
 export class McpToolError extends Error {
   constructor(message: string, public code: 'not_found' | 'invalid' | 'forbidden' = 'invalid') { super(message); }
@@ -100,7 +101,7 @@ const DEFS_CORE: McpToolDef[] = [
     mode: E(['replace', 'append', 'prepend', 'insert_after_heading', 'replace_section'], 'How markdown is applied', 'replace'),
     heading: S('Heading text for insert_after_heading / replace_section (case-insensitive)'),
   }, ['page_id']),
-  D('move_page', 'Move a page: new parent and/or space, positioned before/after a sibling or at an index. Cross-space moves also move descendants (they get new ids).', { page_id: S('Page id'), parent_id: S('New parent id, or "root" for top level'), space_id: S('Target space'), before_id: S('Place before this sibling'), after_id: S('Place after this sibling'), index: I('0-based position among siblings', 0) }, ['page_id']),
+  D('move_page', 'Move a page: new parent and/or space, positioned before/after a sibling or at an index. Cross-space moves take descendants along (ids kept between cloud spaces; new ids to/from a local space).', { page_id: S('Page id'), parent_id: S('New parent id, or "root" for top level'), space_id: S('Target space'), before_id: S('Place before this sibling'), after_id: S('Place after this sibling'), index: I('0-based position among siblings', 0) }, ['page_id']),
   D('duplicate_page', 'Deep-copy a page with all sub-pages and database rows.', { page_id: S('Page id'), title: S('Title for the copy (default "<title> (copy)")') }, ['page_id']),
   D('delete_page', 'Move a page (or row) to the trash. Restorable with restore_page.', { page_id: S('Page id') }, ['page_id']),
   D('restore_page', 'Restore a page from the trash.', { page_id: S('Page id') }, ['page_id']),
@@ -480,13 +481,23 @@ const TOOLS_CORE = {
       await s.write([{ type: 'page', id: page.id, spaceId: page.spaceId, patch: { parentId, sortKey } }]);
       return { moved: { id: page.id, parent_id: parentId, space_id: targetSpace, position: idx } };
     }
-    // cross-space: copy the subtree into the target space, then trash the originals
+    // Cross-space: the host's move (cloud→cloud keeps ids; local↔cloud copies with new ids, originals tombstoned).
+    if (s.pages) {
+      let r: Awaited<ReturnType<NonNullable<RecordSource['pages']>['move']>>;
+      try { r = await s.pages.move({ rootId: page.id, toSpaceId: targetSpace, parentId, sortKey }); } catch (e) { throw new McpToolError(`Move failed: ${e instanceof Error ? e.message : String(e)}`, 'forbidden'); }
+      const newId_ = r.idMap[page.id] ?? page.id;
+      return { moved: { id: newId_, ...(newId_ !== page.id ? { old_id: page.id } : {}), space_id: targetSpace, parent_id: parentId, pages_moved: r.count, ids_kept: r.mode !== 'copy' } };
+    }
+    // Host without a move capability: copy with new ids, then tombstone the originals.
     const src = await spaceContext(s, page.spaceId);
     const { writes, idMap } = copySubtree(page, src.pages, s.userId, targetSpace, parentId, sortKey, page.title);
-    await s.write(writes);
+    for (let k = 0; k < writes.length; k += 200) await s.write(writes.slice(k, k + 200));
     const trash = [page, ...descendants(page.id, src.pages)].map((p) => ({ type: 'page' as const, id: p.id, spaceId: p.spaceId, patch: { deleted: true } }));
-    await s.write(trash);
-    return { moved: { old_id: page.id, new_id: idMap.get(page.id), space_id: targetSpace, parent_id: parentId, pages_moved: idMap.size, note: 'Cross-space moves create new ids; the originals are in the trash.' } };
+    for (let k = 0; k < trash.length; k += 200) await s.write(trash.slice(k, k + 200));
+    const st = await settings(s);
+    const pins = remapPinsRecent(st, idMap);
+    if (pins) await writeSettings(s, st, pins);
+    return { moved: { id: idMap.get(page.id), old_id: page.id, space_id: targetSpace, parent_id: parentId, pages_moved: idMap.size, ids_kept: false } };
   },
 
   async duplicate_page(a, s) {
@@ -1693,6 +1704,8 @@ function copySubtree(root: PageRecord, pages: PageRecord[], userId: ID, spaceId:
       title: p.id === root.id ? title : p.title,
       content: remap(p.content),
     };
+    // A copy has no Y state yet: `yjs` would make the first opener wait for state nobody holds.
+    delete copy.yjs;
     if (copy.props) for (const [k, v] of Object.entries(copy.props)) if (Array.isArray(v) && v.some((x) => idMap.has(String(x)))) copy.props[k] = v.map((x) => idMap.get(String(x)) ?? x);
     return { type: 'page' as const, id: copy.id, spaceId, patch: copy as unknown as Record<string, unknown> };
   });

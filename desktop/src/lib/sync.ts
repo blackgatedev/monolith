@@ -56,6 +56,8 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let attempt = 0;
+let repaired = false;
+const repairTried = new Set<ID>();
 let cycling: Promise<void> | null = null;
 let again = false;
 const cleanups: (() => void)[] = [];
@@ -72,6 +74,7 @@ export function startSync() {
   if (!isCloudSession()) { setS({ state: 'local' }); return; }
   running = true;
   attempt = 0;
+  repaired = false;
   const onOnline = () => { attempt = 0; void kick(); };
   const onOffline = () => { setS({ state: 'offline' }); closeWs(); };
   window.addEventListener('online', onOnline);
@@ -155,6 +158,12 @@ async function drain(): Promise<void> {
   }
 }
 
+/** Push pending changes now and wait for them (move engine: pages must exist on the server before it moves them). */
+export function flushOutboxNow(): Promise<void> {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  return drain();
+}
+
 function scheduleFlush() {
   if (!running) return;
   if (flushTimer) clearTimeout(flushTimer);
@@ -171,8 +180,10 @@ function kick(flushOnly = false): Promise<void> {
       setS({ state: 'syncing', error: null });
       if (!flushOnly || !ws) {
         await refreshSpaces();
+        await replayMoves();
         await pullAll();
-      }
+        if (!repaired) { repaired = true; await repairStuck([]); }
+      } else await replayMoves();
       await flush();
       await uploadPendingAssets();
       void downloadMissingAssets();
@@ -246,6 +257,54 @@ async function newlyAccessible(key: string, ids: ID[], known: Map<ID, AnyRecord>
   return ids.filter((id) => (had ? !had.has(id) : !known.has(id)));
 }
 
+// ── Page moves & self-healing (move.ts) ─────────────────────────────────────
+async function moveKit(flush = false) {
+  const [{ createAppMoveHost }, m] = await Promise.all([import('./moveHost'), import('./move')]);
+  return { h: await createAppMoveHost({ flush }), m };
+}
+
+/** Cross-space moves queued while offline: replay before pulling; refused ones are reverted locally. */
+async function replayMoves() {
+  const pending = await bridge.kv.get<unknown[]>('sync.pendingMoves').catch(() => null);
+  if (!pending?.length) return;
+  const { h, m } = await moveKit();
+  const r = await m.replayPendingMoves(h);
+  if (r.reverted.length) {
+    const { toast } = await import('@/ui/Toast');
+    const n = r.reverted.reduce((a, x) => a + x.op.prev.length, 0);
+    toast.error(`A move you made offline was undone (${n} page${n === 1 ? '' : 's'}): ${r.reverted[0]!.error.message}`, { duration: 8000 });
+  }
+}
+
+/** Records stuck on a wrong spaceId (older builds, rejected patches): server copy wins / full create re-queued. */
+async function repairStuck(extraIds: ID[]) {
+  try {
+    const { h, m } = await moveKit();
+    await m.repairStuckRecords(h, extraIds);
+  } catch (e) {
+    console.warn('[sync] repair skipped', e);
+  }
+}
+
+/** Records moved into a space I can't read: tombstone locally (never the outbox), drop their Y state. */
+async function applyRemovedIds(ids: ID[]) {
+  if (!ids.length) return;
+  const { h, m } = await moveKit();
+  const gone = await m.applyRemovals(h, ids);
+  for (const r of gone) await bridge.docs.remove(r.id).catch(() => {});
+  const route = getStore().route;
+  if (route.name === 'page' && gone.some((r) => r.id === route.id)) {
+    const [{ navigate }, { toast }] = await Promise.all([import('@/store'), import('@/ui/Toast')]);
+    navigate({ name: 'home' });
+    toast('This page was moved to a space you don’t have access to');
+  }
+}
+
+/** Server records → local store through the serialized, stale-filtered apply (move engine, MCP). */
+export function applyServerRecords(records: AnyRecord[]): Promise<void> {
+  return applyRemote(records);
+}
+
 // ── Remote apply (serialized, stale-filtered) ───────────────────────────────
 let applyChain: Promise<unknown> = Promise.resolve();
 /**
@@ -286,7 +345,8 @@ async function pullAll() {
   if (first) setS({ initialPull: { received: 0 } });
   try {
     for (;;) {
-      const r = await apiJson<{ changes: Change[]; cursor: number; more: boolean }>(`/sync/pull?since=${cursor}&limit=1000`);
+      const r = await apiJson<{ changes: Change[]; cursor: number; more: boolean; removed?: ID[] }>(`/sync/pull?since=${cursor}&limit=1000`);
+      if (r.removed?.length) await applyRemovedIds(r.removed);
       if (r.changes.length) await applyRemote(r.changes.map((c) => c.record));
       if (first) { received += r.changes.length; setS({ initialPull: { received } }); }
       if (r.cursor > cursor) { cursor = r.cursor; await bridge.kv.set('sync.cursor', cursor); }
@@ -322,8 +382,10 @@ async function flush() {
     const byMid = new Map(batch.map((b) => [b.mid, b]));
     const ok: ID[] = [];
     const failed: ID[] = [];
+    const forbidden: ID[] = [];
     for (const r of results) {
       const entry = byMid.get(r.mid);
+      if (!r.ok && r.error === 'forbidden' && entry && !repairTried.has(entry.id)) forbidden.push(entry.id);
       if (r.ok) ok.push(r.mid);
       // permanent rejections are dropped after enough attempts so one bad mutation can't wedge the queue
       else if (entry && entry.attempts + 1 >= MAX_ATTEMPTS) ok.push(r.mid);
@@ -336,6 +398,8 @@ async function flush() {
     if (ok.length) await bridge.outbox.ack(ok);
     if (failed.length) await bridge.outbox.fail(failed);
     await uploadPendingAssets();
+    // Rejected for permission: maybe a record whose space differs between here and the server (stuck move).
+    if (forbidden.length) { for (const id of forbidden) repairTried.add(id); await repairStuck(forbidden); }
     await refreshPending();
     // pull merged state (server may have merged concurrent edits)
     if (cursor) await pullAll();
@@ -478,6 +542,10 @@ async function connectWs() {
 async function onWsMessage(msg: ServerWsMsg) {
   switch (msg.t) {
     case 'changes': await applyChanges(msg.changes, msg.cursor); break;
+    case 'removed':
+      await applyRemovedIds(Array.isArray(msg.ids) ? msg.ids : []);
+      await applyChanges([], msg.cursor);
+      break;
     case 'pushResult': break;
     case 'presence': setS({ presence: { ...useSyncStore.getState().presence, [msg.spaceId]: msg.users } }); break;
     case 'aiPresence':

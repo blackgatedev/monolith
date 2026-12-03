@@ -75,7 +75,7 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   e.g. {"op":"update_page","args":{"page_id":"#a1b2c3","markdown":"- [ ] follow-up","mode":"append"}}  
 
 - `move_page(page_id, parent_id?, space_id?, before_id?, after_id?, index?: num)`*  
-  Move a page: new parent and/or space, positioned before/after a sibling or at an index. Cross-space moves also move descendants (they get new ids).  
+  Move a page: new parent and/or space, positioned before/after a sibling or at an index. Cross-space moves take descendants along (ids kept between cloud spaces; new ids to/from a local space).  
   e.g. {"op":"move_page","args":{"page_id":"#a1b2c3"}}  
 
 - `duplicate_page(page_id, title?)`*  

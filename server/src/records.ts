@@ -2,16 +2,30 @@
 import type { AnyRecord, Change, Mutation, MutationResult, PageRecord, RecordType, SpaceRecord } from '@monolith/shared';
 import { inviteCode, PROTECTED_FIELDS } from '@monolith/shared';
 import { atLeast, PULL_SCOPES_SQL, roleOf, userScopeOf, workspaceRoleOf, workspaceScopeOf, wsAtLeast } from './access.ts';
-import { afterCommit, all, currentSeq, get, nextSeq, run, tx } from './db.ts';
+import { afterCommit, all, currentSeq, db, get, nextSeq, run, tx } from './db.ts';
 import { forbidden, HttpError } from './http.ts';
 
 export const RECORD_TYPES: readonly RecordType[] = ['workspace', 'space', 'page', 'asset', 'settings'];
 const VISIBILITIES = new Set(['open', 'restricted', 'private']);
 
 /** field -> [ts, clientId] of the winning write. */
-type FieldTs = Record<string, [number, string]>;
+export type FieldTs = Record<string, [number, string]>;
 
-interface Row {
+// Cross-space moves (moves.ts): one row per moved record, keyed by the seq the move gave it. Lets pulls hand out
+// removal markers and lets stale patches addressed to the old space find the record.
+db.exec(`
+CREATE TABLE IF NOT EXISTS moved_records (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL,
+  from_space TEXT NOT NULL,
+  to_space TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS moved_records_id ON moved_records(id);
+`);
+const movedFrom = (id: string, spaceId: string) => !!get(`SELECT 1 AS x FROM moved_records WHERE id = ? AND from_space = ? LIMIT 1`, id, spaceId);
+
+export interface Row {
   id: string;
   type: RecordType;
   space_id: string;
@@ -31,7 +45,7 @@ const FIELD_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 const BAD_FIELDS = new Set(['__proto__', 'constructor', 'prototype']);
 /** Tolerated client clock skew into the future (prevents "locking" a field with a far-future ts). */
 const MAX_FUTURE_MS = 60_000;
-const SERVER_CLIENT = '~server';
+export const SERVER_CLIENT = '~server';
 
 // ── Change fan-out (hub subscribes) ─────────────────────────────────────────
 type Listener = (changes: Change[]) => void;
@@ -67,6 +81,7 @@ export const setContentInterceptor = (fn: ContentInterceptor) => { interceptCont
 
 // ── Row helpers ─────────────────────────────────────────────────────────────
 const loadRow = (id: string) => get<Row>(`SELECT * FROM records WHERE id = ?`, id);
+export const loadRecordRow = loadRow;
 
 export function rowToRecord(row: Pick<Row, 'data' | 'seq'>): AnyRecord {
   const rec = JSON.parse(row.data) as AnyRecord;
@@ -79,14 +94,15 @@ export function getRecord(id: string): AnyRecord | null {
   return r ? rowToRecord(r) : null;
 }
 
-function writeRow(rec: Record<string, unknown>, fts: FieldTs, seq: number, exists: boolean) {
+export function writeRow(rec: Record<string, unknown>, fts: FieldTs, seq: number, exists: boolean) {
   const { seq: _drop, ...data } = rec;
   const json = JSON.stringify(data);
   const updatedAt = Number(rec.updatedAt) || Date.now();
   const deleted = rec.deleted ? 1 : 0;
   if (exists) {
-    run(`UPDATE records SET data = ?, field_ts = ?, seq = ?, updated_at = ?, deleted = ? WHERE id = ?`,
-      json, JSON.stringify(fts), seq, updatedAt, deleted, rec.id as string);
+    // space_id follows the record (only a server move changes it; client patches can't touch spaceId)
+    run(`UPDATE records SET data = ?, field_ts = ?, seq = ?, updated_at = ?, deleted = ?, space_id = ? WHERE id = ?`,
+      json, JSON.stringify(fts), seq, updatedAt, deleted, rec.spaceId as string, rec.id as string);
   } else {
     run(`INSERT INTO records (id, type, space_id, data, field_ts, seq, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       rec.id as string, rec.type as string, rec.spaceId as string, json, JSON.stringify(fts), seq, updatedAt, deleted);
@@ -205,6 +221,9 @@ function applyOne(userId: string, m: Mutation, bases?: Map<string, unknown>): Ou
     return { ok: false, error: 'invalid' };
   }
   const row = loadRow(m.id);
+  // A patch addressed to the space a record was moved out of (offline edit, or queued before the move):
+  // apply it to the record where it lives now, authorized against that space.
+  if (row && row.type === m.type && row.space_id !== m.spaceId && movedFrom(m.id, m.spaceId)) m = { ...m, spaceId: row.space_id };
   if (row && (row.type !== m.type || row.space_id !== m.spaceId)) return { ok: false, error: 'forbidden' };
 
   const auth = authorize(userId, m, !!row);
@@ -395,7 +414,24 @@ export function pull(userId: string, since: number, limit: number, spaceId?: str
   const last = changes.at(-1)?.seq;
   // Global pulls with nothing left jump to the global head; space pulls never advance past what they saw.
   const cursor = more ? last! : spaceId ? Math.max(since, last ?? 0) : Math.max(currentSeq(), since);
-  return { changes, cursor, more };
+  if (spaceId) return { changes, cursor, more };
+  return { changes, cursor, more, ...removedSince(userId, since, cursor, changes) };
+}
+
+/** Removal markers: records I could read that a move took into a space I can't read (seq in (since, cursor]). */
+function removedSince(userId: string, since: number, cursor: number, changes: Change[]): { removed?: string[] } {
+  if (cursor <= since) return {};
+  const ids = all<{ id: string }>(
+    `SELECT DISTINCT mr.id FROM moved_records mr JOIN records r ON r.id = mr.id
+      WHERE mr.seq > ?2 AND mr.seq <= ?3
+        AND mr.from_space IN (${PULL_SCOPES_SQL})
+        AND r.space_id NOT IN (${PULL_SCOPES_SQL})`,
+    userId, since, cursor,
+  ).map((r) => r.id);
+  if (!ids.length) return {};
+  const seen = new Set(changes.map((c) => c.record.id));
+  const removed = ids.filter((id) => !seen.has(id));
+  return removed.length ? { removed } : {};
 }
 
 export function snapshot(spaceId: string) {

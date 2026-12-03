@@ -3,13 +3,13 @@ import { gzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ClientWsMsg, Mutation, MutationResult } from '@monolith/shared';
-import { canPullScope } from './access.ts';
+import { canPullScope, canReadScope } from './access.ts';
 import { aiPresence } from './ai.ts';
 import { authenticate, getUserRow, sessionAlive, uid, verifyAccess } from './auth.ts';
 import { deviceService, touchDevice } from './devices.ts';
 import { forbidden, parse } from './http.ts';
 import { addConn, removeConn, sendTo, setPresence } from './hub.ts';
-import { applyMutations, correctSkew, pull, RECORD_TYPES, snapshot } from './records.ts';
+import { applyMutations, correctSkew, getRecord, pull, RECORD_TYPES, snapshot } from './records.ts';
 import * as ydocs from './ydocs.ts';
 
 const gzipAsync = promisify(gzip);
@@ -45,6 +45,7 @@ function push(userId: string, raw: unknown[], clientNow: number | undefined) {
   const merged = raw.map((_m, i) => bad.get(i) ?? results[j++]!);
   return { results: merged, cursor };
 }
+const LookupSchema = z.object({ ids: z.array(z.string().min(1).max(128)).max(1000) });
 const PullSchema = z.object({
   since: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(5000).default(1000),
@@ -66,6 +67,14 @@ export async function syncRoutes(app: FastifyInstance) {
       const p = parse(PullSchema, req.query);
       if (p.spaceId && !canPullScope(uid(req), p.spaceId)) throw forbidden();
       return pull(uid(req), p.since, p.limit, p.spaceId);
+    });
+
+    // Current server copy of records the caller can read (self-healing of records stuck on a wrong spaceId).
+    r.post('/sync/lookup', async (req) => {
+      const { ids } = parse(LookupSchema, req.body);
+      const me = uid(req);
+      const records = [...new Set(ids)].map((id) => getRecord(id)).filter((rec) => !!rec && canReadScope(me, rec.spaceId));
+      return { records };
     });
 
     r.get<{ Params: { spaceId: string }; Querystring: { raw?: string } }>('/sync/snapshot/:spaceId', async (req, reply) => {
@@ -111,6 +120,7 @@ export async function syncRoutes(app: FastifyInstance) {
             let since = Math.max(0, Number(msg.cursor) || 0);
             for (let i = 0; i < 50; i++) {
               const page = pull(c.userId, since, 500);
+              if (page.removed?.length) sendTo(c, { t: 'removed', ids: page.removed, cursor: page.cursor });
               if (page.changes.length) sendTo(c, { t: 'changes', changes: page.changes, cursor: page.cursor });
               since = page.cursor;
               if (!page.more) break;

@@ -8,6 +8,7 @@ import { authRoutes } from './auth.ts';
 import { config } from './config.ts';
 import { HttpError, sendError } from './http.ts';
 import { mcpRoutes } from './mcp.ts';
+import { moveRoutes } from './moves.ts';
 import { notificationRoutes } from './notify.ts';
 import { opsRoutes } from './ops.ts';
 import { spaceRoutes } from './spaces.ts';
@@ -59,6 +60,7 @@ export async function buildApp() {
   await app.register(notificationRoutes);
   await app.register(aiRoutes);
   await app.register(syncRoutes);
+  await app.register(moveRoutes);
   await app.register(assetRoutes);
   await app.register(mcpRoutes);
   return app;

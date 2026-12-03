@@ -660,6 +660,110 @@ async function main() {
   ok((await api('GET', '/me', undefined, laptop.accessToken)).status === 401, 'revoked device access token rejected');
   wsPc.ws.close();
 
+  // ── Cross-space page moves (POST /pages/move) ────────────────────────────
+  console.log('  -- page moves');
+  {
+    const mover = (await reg('mover')).body;
+    const newOnly = (await reg('newonly')).body; // member of the target space only
+    const oldOnly = (await reg('oldonly')).body; // member of the source space only
+    const viewer = (await reg('viewer')).body; // editor in the source, viewer in the target
+    const M = mover.accessToken, N = newOnly.accessToken, O = oldOnly.accessToken, V = viewer.accessToken;
+    const mkSpace = async (name: string) => {
+      const rec = { ...newSpace({ name, storage: 'cloud', userId: mover.user.id }), requireApproval: false };
+      return (await api<SpaceRecord>('POST', '/spaces', { record: rec }, M)).body;
+    };
+    const spA = await mkSpace('Move source');
+    const spB = await mkSpace('Move target');
+    await api('POST', '/spaces/join', { inviteCode: spA.inviteCode }, O);
+    await api('POST', '/spaces/join', { inviteCode: spB.inviteCode }, N);
+    await api('POST', '/spaces/join', { inviteCode: spA.inviteCode }, V);
+    await api('POST', '/spaces/join', { inviteCode: spB.inviteCode }, V);
+    await api('PATCH', `/spaces/${spB.id}/members/${viewer.user.id}`, { role: 'viewer' }, M);
+    ok((await api('GET', '/spaces', undefined, V)).body.roles[spB.id] === 'viewer', 'move setup: viewer role in target');
+
+    // Subtree: root page › sub-page with an image, database › two rows (files prop → the image).
+    const imgId = newId();
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, ...new TextEncoder().encode('img ' + suffix)]);
+    ok((await api('PUT', `/assets/${imgId}`, png, M, { 'content-type': 'image/png', 'x-space-id': spA.id, 'x-asset-name': 'pic.png' })).status === 200, 'move setup: image uploaded to source space');
+    const root = newPage({ spaceId: spA.id, userId: mover.user.id, title: 'Move root', content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'root body' }] }] } });
+    const sub = newPage({ spaceId: spA.id, userId: mover.user.id, parentId: root.id, title: 'Sub', content: { type: 'doc', content: [{ type: 'image', attrs: { assetId: imgId, alt: null, width: null, align: 'center' } }, { type: 'paragraph', content: [{ type: 'pageMention', attrs: { id: root.id, title: 'Move root' } }] }] } });
+    const dbp = newPage({ spaceId: spA.id, userId: mover.user.id, parentId: root.id, kind: 'database', title: 'Tasks', database: { properties: [{ id: 'title', name: 'Name', type: 'title' }, { id: 'f', name: 'Files', type: 'files' }], views: [], activeViewId: '' } });
+    const row1 = newPage({ spaceId: spA.id, userId: mover.user.id, parentId: dbp.id, title: 'Row 1', props: { f: [imgId] } });
+    const row2 = newPage({ spaceId: spA.id, userId: mover.user.id, parentId: dbp.id, title: 'Row 2' });
+    const tree = [root, sub, dbp, row1, row2];
+    const pushed = await api('POST', '/sync/push', { mutations: tree.map((p) => mut({ type: 'page', id: p.id, spaceId: spA.id, patch: p })) }, M);
+    ok(pushed.body.results.every((r: any) => r.ok), 'move setup: subtree pushed');
+
+    // Y bodies: the root gets live typing, the sub-page's image lives in Y state.
+    const wsM = new WsClient(M); await wsM.open();
+    const yRoot = new YPeer(wsM, root.id); await yRoot.sub();
+    yRoot.para(0).insert(0, 'typed live · ');
+    const ySub = new YPeer(wsM, sub.id); await ySub.sub();
+    await sleep(300);
+    ok(yRoot.acks.size > 0 && ySub.synced, 'move setup: Y state on the server');
+
+    // Old-space-only member: online socket subscribed to the root, plus a pull cursor for an "offline device".
+    const wsO = new WsClient(O); await wsO.open();
+    const yO = new YPeer(wsO, root.id); await yO.sub();
+    let curO = 0;
+    for (;;) { const pg = await api('GET', `/sync/pull?since=${curO}&limit=1000`, undefined, O); curO = pg.body.cursor; if (!pg.body.more) break; }
+    const wsN = new WsClient(N); await wsN.open();
+
+    const req = { rootId: root.id, toSpaceId: spB.id, parentId: null, sortKey: 'V' };
+    ok((await api('POST', '/pages/move', req, V)).status === 403, 'viewer in the target space cannot move into it');
+    ok((await api('POST', '/pages/move', req, N)).status === 404, 'non-member of the source cannot move');
+    const mv = await api('POST', '/pages/move', req, M);
+    ok(mv.status === 200 && mv.body.mode === 'move' && mv.body.count === 5, `cloud→cloud move ok (${mv.status}, count ${mv.body?.count})`);
+    const movedIds = new Set((mv.body.records ?? []).filter((r: any) => r.type === 'page').map((r: any) => r.id));
+    ok(tree.every((p) => movedIds.has(p.id)), 'ids kept for root, sub-page, database and rows');
+    const newImg: string = mv.body.assetMap?.[imgId];
+    ok(newImg && newImg !== imgId, 'image asset copied into the target space');
+
+    // New-space member sees everything, image readable, references rewritten.
+    const pullN = await api('GET', `/sync/pull?since=0&spaceId=${spB.id}&limit=1000`, undefined, N);
+    const byId = new Map<string, any>(pullN.body.changes.map((c: any) => [c.record.id, c.record]));
+    ok(tree.every((p) => byId.get(p.id)?.spaceId === spB.id), 'new-space member pulls the whole subtree');
+    ok(byId.get(root.id)?.parentId === null && byId.get(row1.id)?.parentId === dbp.id, 'tree shape preserved');
+    const subJson = JSON.stringify(byId.get(sub.id)?.content);
+    ok(subJson.includes(newImg) && !subJson.includes(imgId), 'body image reference rewritten');
+    ok(byId.get(row1.id)?.props?.f?.[0] === newImg, 'row files prop rewritten');
+    ok(subJson.includes(root.id), 'page mention kept (same ids)');
+    const imgN = await fetch(`${BASE}/assets/${newImg}`, { headers: { authorization: `Bearer ${N}` } });
+    ok(imgN.status === 200 && new Uint8Array(await imgN.arrayBuffer()).length === png.length, 'new-space member reads the image');
+    ok((await fetch(`${BASE}/assets/${imgId}`, { headers: { authorization: `Bearer ${N}` } })).status === 404, 'old asset still gated by the old space');
+    ok((await wsN.wait((m) => m.t === 'changes' && m.changes.some((c) => c.record.id === root.id))) !== null, 'new-space member WS receives the moved records');
+    const yN = new YPeer(wsN, root.id); await yN.sub();
+    ok(yN.role === 'editor' && yN.text().includes('typed live · root body'), 'new-space member gets the Y body (history kept)');
+    const yNs = new YPeer(wsN, sub.id); await yNs.sub();
+    ok(JSON.stringify(docToPm(yNs.doc)).includes(newImg), 'Y state image reference rewritten');
+
+    // Old-space-only member: removal over WS, can't read anymore, Y subscription dropped.
+    const rm = await wsO.wait((m) => m.t === 'removed');
+    ok(rm?.t === 'removed' && tree.every((p) => rm.ids.includes(p.id)), 'old-space member WS gets { t:removed }');
+    ok(yO.errors.some((e) => e.error === 'forbidden'), 'old-space member Y subscription revoked');
+    ok((await api('POST', '/sync/lookup', { ids: [root.id] }, O)).body.records.length === 0, 'old-space member cannot read the moved page');
+    yO.errors = [];
+    await yO.sub();
+    ok(yO.errors.some((e) => e.error === 'forbidden'), 'old-space member Y re-subscribe forbidden');
+    // An offline device of that member pulls the removal markers afterwards.
+    const pullO = await api('GET', `/sync/pull?since=${curO}&limit=1000`, undefined, O);
+    ok(tree.every((p) => pullO.body.removed?.includes(p.id)) && !pullO.body.changes.some((c: any) => movedIds.has(c.record.id)), 'offline client pulls the removals');
+    const pullM = await api('GET', `/sync/pull?since=${curO}&limit=1000`, undefined, M);
+    ok(!pullM.body.removed?.length, 'no removal markers for a member of both spaces');
+    ok((await api('GET', `/sync/pull?since=0&spaceId=${spA.id}&limit=1000`, undefined, O)).body.changes.every((c: any) => !movedIds.has(c.record.id)), 'source space no longer lists the pages');
+
+    // A patch still addressed to the old space (queued offline) lands on the moved record.
+    const late = await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row2.id, spaceId: spA.id, patch: { title: 'Edited offline' } })] }, M);
+    ok(late.body.results[0].ok, 'stale-space patch accepted for the moved record');
+    const look = await api('POST', '/sync/lookup', { ids: [row2.id] }, M);
+    ok(look.body.records[0]?.title === 'Edited offline' && look.body.records[0]?.spaceId === spB.id, 'lookup returns the current copy');
+    ok((await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: row2.id, spaceId: spA.id, patch: { title: 'x' } })] }, O)).body.results[0].error === 'forbidden', 'old-space-only member cannot patch it via the old space');
+    // Moving back restores the old-space readers.
+    const back = await api('POST', '/pages/move', { rootId: root.id, toSpaceId: spA.id, parentId: null, sortKey: 'W' }, M);
+    ok(back.status === 200 && (await wsO.wait((m) => m.t === 'changes' && m.changes.some((c) => c.record.id === root.id))) !== null, 'move back: old-space member receives the pages again');
+    wsM.ws.close(); wsO.ws.close(); wsN.ws.close();
+  }
+
   // Leave / delete.
   ok((await api('DELETE', `/spaces/${space.id}`, undefined, B)).status === 403, 'non-owner cannot delete space');
   ok((await api('DELETE', `/spaces/${space.id}`, undefined, A)).body.ok, 'owner deletes space');

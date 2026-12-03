@@ -20,6 +20,7 @@ import { config } from './config.ts';
 import { all } from './db.ts';
 import { applyMutations, getRecord, rowToRecord } from './records.ts';
 import { flushDerived } from './ydocs.ts';
+import { movePages } from './moves.ts';
 
 /** Live scopes readable by ?1 (effective space access + own user scope + workspace scopes). Must appear first in a query. */
 const SCOPES = `(${ACCESSIBLE_SPACES_SQL}
@@ -284,6 +285,13 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
       },
       async rotateInvite(spaceId: string) {
         return spaceService.rotateInvite(userId, spaceId);
+      },
+    },
+    // Same transaction as POST /pages/move (the server only holds cloud spaces: always a true move).
+    pages: {
+      async move(req) {
+        const { records: _r, cursor: _c, ...res } = movePages(userId, req);
+        return res;
       },
     },
     assets: {

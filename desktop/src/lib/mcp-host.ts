@@ -121,6 +121,18 @@ export function storeSource(client: { name: string; version: string } | null = n
     },
     search(text, limit) { return bridge.db.search(text, limit); },
 
+    // Same engine as drag-and-drop / "Move to": cloud→cloud keeps ids, local↔cloud copies + tombstones.
+    pages: {
+      async move(req) {
+        const page = getState().records.get(req.rootId);
+        if (!page || page.type !== 'page' || page.deleted) throw new Error('not_found');
+        const [{ createAppMoveHost }, { movePageTree }] = await Promise.all([import('@/lib/moveHost'), import('@/lib/move')]);
+        const res = await movePageTree(await createAppMoveHost(), page, req.toSpaceId, req.parentId, req.sortKey);
+        noteActivity([getState().records.get(res.idMap[page.id] ?? page.id) ?? page]);
+        return res;
+      },
+    },
+
     assets: {
       async upload(input) { return bridge.assets.put(input); },
     },
