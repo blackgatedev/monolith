@@ -516,11 +516,17 @@ aiSessions.delete('s-rival');
   const h1 = await hook({ event: 'prompt', task: 'Fix the login loop', project: 'golf-app', branch: 'main' });
   let hs = aiSessions.get(h1.session_id)!;
   check(hs && hs.externalId === 'hk_test1' && hs.task === 'Fix the login loop' && hs.model === 'claude-opus-5-5' && hs.project === 'golf-app' && hs.phase === 'working' && hs.scope === 'all', 'hook prompt starts a session (model from SessionStart)');
+  await hook({ event: 'prompt', task: 'Fix the login loop', detail: 'Fix the login loop\r\n\r\n\r\nsee /home/john/app/auth.ts   for   the refresh\n' + 'x'.repeat(900) });
+  hs = aiSessions.get(h1.session_id)!;
+  check(hs.detail?.startsWith('Fix the login loop\n\nsee auth.ts for the refresh\nxxx') === true && hs.detail.length <= 800 && hs.detail.endsWith('…'), 'hook detail keeps line breaks, drops paths, is clipped');
   const h2 = await hook({ event: 'prompt', task: 'Now add tests' });
   check(h2.session_id === h1.session_id && aiSessions.get(h1.session_id)!.task === 'Now add tests', 'next prompt updates the same row');
+  check(aiSessions.get(h1.session_id)!.detail == null, 'a new task without detail clears the old detail');
+  await hook({ event: 'prompt', task: 'Now add tests', detail: 'Now add tests\nfor the refresh race' });
   await hook({ event: 'stop' });
   hs = aiSessions.get(h1.session_id)!;
   check(hs.phase === 'waiting' && hs.status === 'Waiting for you' && !hs.endedAt, 'stop = idle, not ended');
+  check(hs.detail === 'Now add tests\nfor the refresh race', 'stop keeps the detail');
   await hook({ event: 'beat' });
   check(aiSessions.get(h1.session_id)!.phase === 'working', 'heartbeat marks it working again');
   // The model claims a task: merges into the hook row instead of a second one.

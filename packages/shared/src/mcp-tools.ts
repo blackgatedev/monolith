@@ -1944,8 +1944,8 @@ const DEFS_WAVE2: McpToolDef[] = [
   D('switch_workspace', 'Switch the app\'s active workspace (or "personal").', { workspace: S('Workspace id/name, or "personal"') }, ['workspace']),
   // AI presence & tasks
   D('whoami', 'Who you act for, their workspaces, the detected AI client, and endpoint capabilities. Call once at the start.'),
-  D('presence_start', 'Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.', { task: S('The overall job, <=120 chars, e.g. "Fix: login loops on expired token"'), status: S('What you are doing right now, present tense, <=80 chars'), page_id: S('Page/row being worked on'), agent: E(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other'], 'Your agent kind (auto-detected when omitted)'), model: S('Your model id, e.g. claude-opus-5-5'), project: S('Repo/project name (never a full path)'), branch: S('Git branch'), workspace: scopeArg }, ['task']),
-  D('presence_update', 'Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).', { session_id: S('Default: your current session'), status: S('Present tense, <=80 chars'), phase: E(['starting', 'working', 'testing', 'waiting', 'finishing'], 'Phase'), progress: { type: 'number', minimum: 0, maximum: 1, description: '0..1 if known' }, page_id: S('Switch to another page/row'), workspace: scopeArg }, ['status']),
+  D('presence_start', 'Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.', { task: S('The overall job, <=120 chars, e.g. "Fix: login loops on expired token"'), detail: S('Optional longer task text'), status: S('What you are doing right now, present tense, <=80 chars'), page_id: S('Page/row being worked on'), agent: E(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other'], 'Your agent kind (auto-detected when omitted)'), model: S('Your model id, e.g. claude-opus-5-5'), project: S('Repo/project name (never a full path)'), branch: S('Git branch'), workspace: scopeArg }, ['task']),
+  D('presence_update', 'Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).', { session_id: S('Default: your current session'), status: S('Present tense, <=80 chars'), detail: S('Optional longer task text'), phase: E(['starting', 'working', 'testing', 'waiting', 'finishing'], 'Phase'), progress: { type: 'number', minimum: 0, maximum: 1, description: '0..1 if known' }, page_id: S('Switch to another page/row'), workspace: scopeArg }, ['status']),
   D('presence_end', 'End your session (finish_task does this for you).', { session_id: S('Default: your current session'), outcome: E(['done', 'implemented_untested', 'bugged', 'blocked', 'abandoned'], 'Outcome'), summary: S('One-line result') }, ['outcome']),
   D('list_ai_activity', 'AI agents working now (yours and teammates\') plus each person+agent\'s last activity ("Maya\'s Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).', { workspace: wsFilterArg, space: S('Space id or name'), page: S('Page id'), user: S('Person (username, name, id or "me")'), history: B('Include ended sessions, newest first', false), limit: I('Max history sessions', 1, 200, 30) }),
   D('claim_task', 'Start working on a task: assigns it to the user you work for, sets status to In progress, adds a note, and links your presence session. Refuses if another AI is on it (unless force).', { task: taskArg, space: S('Space id/name to search in'), database: S('Database id/name to search in'), model: S('Your model id (shown on the live indicator)'), session_id: S('Presence session (default: started automatically)'), force: B('Claim even if another AI is working on it', false) }, ['task']),
@@ -2077,6 +2077,7 @@ async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
   if (ev === 'stop' && !live) return { ok: true }; // nothing to idle
   const working = ev === 'prompt' || ev === 'beat';
   const task = optStr(a.task) ? clean(String(a.task), 120) : null;
+  const detail = task ? cleanDetail(a.detail) : null;
   const project = optStr(a.project) ? clean(String(a.project), 60) : null;
   const branch = optStr(a.branch) ? clean(String(a.branch), 80) : null;
   const model = hookModels.get(ext);
@@ -2091,7 +2092,7 @@ async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
     next = {
       ...cur, phase, updatedAt: now, endedAt: null, outcome: null, summary: null, externalId: ext,
       status: cur.pageId && working ? cur.status : status,
-      ...(task && !cur.pageId && ev !== 'beat' ? { task } : {}),
+      ...(task && !cur.pageId && ev !== 'beat' ? { task, detail } : {}),
       ...(model ? { model } : {}), ...(project ? { project } : {}), ...(branch ? { branch } : {}),
       ...(live ? {} : { startedAt: now, steps: 0 }),
     };
@@ -2100,7 +2101,7 @@ async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
     const me = await myName(s);
     next = {
       id: newId(), userId: s.userId, userName: me.name, userAvatarAssetId: me.avatar, agent, agentLabel: AGENT_LABEL[agent],
-      model: model ?? 'unknown model', status, task: task ?? (project ? `Working in ${project}` : 'Working'),
+      model: model ?? 'unknown model', status, task: task ?? (project ? `Working in ${project}` : 'Working'), detail,
       pageId: null, spaceId: null, workspaceId: null, scope: 'all', project, branch, externalId: ext,
       phase, progress: null, steps: 0, startedAt: now, updatedAt: now, endedAt: null, outcome: null, summary: null,
     };
@@ -2134,6 +2135,14 @@ function agentOf(s: RecordSource, explicit?: unknown): { agent: AiAgentKind; lab
   const client = s.presence?.client() ?? null;
   const agent = typeof explicit === 'string' && explicit in AGENT_LABEL ? (explicit as AiAgentKind) : detectAgent(client?.name);
   return { agent, label: agent === 'other' && client?.name ? client.name : AGENT_LABEL[agent] };
+}
+/** Multi-line, path-free task text for the details view (line breaks kept, blank runs collapsed). */
+const DETAIL_MAX = 800;
+function cleanDetail(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.replace(/\r\n?/g, '\n').split('\n').map((l) => clean(l, DETAIL_MAX)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!t) return null;
+  return t.length > DETAIL_MAX ? t.slice(0, DETAIL_MAX - 1).trimEnd() + '…' : t;
 }
 /** Short, path-free status text. */
 function clean(text: string, max: number): string {
@@ -2551,7 +2560,7 @@ const TOOLS_WAVE2 = {
     const hook = await mergeableHook(s, optStr(a.project));
     if (hook) {
       const merged = await cap.upsert({
-        ...hook, task: clean(reqStr(a.task, 'task'), 120), status: clean(optStr(a.status) ?? hook.status, 80), updatedAt: Date.now(), phase: 'working',
+        ...hook, task: clean(reqStr(a.task, 'task'), 120), detail: cleanDetail(a.detail) ?? hook.detail ?? null, status: clean(optStr(a.status) ?? hook.status, 80), updatedAt: Date.now(), phase: 'working',
         ...(optStr(a.model) ? { model: clean(String(a.model), 60) } : {}), ...(optStr(a.branch) ? { branch: clean(String(a.branch), 80) } : {}),
         ...(pageId || optStr(a.workspace) ? { pageId, ...loc } : {}),
       });
@@ -2563,7 +2572,7 @@ const TOOLS_WAVE2 = {
     const t = Date.now();
     const sess: AiSession = {
       id: newId(), userId: s.userId, userName: me.name, userAvatarAssetId: me.avatar, agent: ag.agent, agentLabel: ag.label,
-      model: clean(optStr(a.model) ?? 'unknown model', 60), status: clean(optStr(a.status) ?? 'Working', 80), task: clean(reqStr(a.task, 'task'), 120),
+      model: clean(optStr(a.model) ?? 'unknown model', 60), status: clean(optStr(a.status) ?? 'Working', 80), task: clean(reqStr(a.task, 'task'), 120), detail: cleanDetail(a.detail),
       pageId, spaceId: loc.spaceId, workspaceId: loc.workspaceId, scope: loc.scope ?? 'workspace',
       project: optStr(a.project) ? clean(String(a.project), 60) : null, branch: optStr(a.branch) ? clean(String(a.branch), 80) : null,
       phase: 'starting', progress: null, steps: 0, startedAt: t, updatedAt: t, endedAt: null, outcome: null, summary: null,
@@ -2580,6 +2589,7 @@ const TOOLS_WAVE2 = {
     const next: AiSession = { ...cur, status: clean(reqStr(a.status, 'status'), 80), steps: cur.steps + 1, updatedAt: Date.now(), phase: cur.phase === 'starting' ? 'working' : cur.phase };
     if (typeof a.phase === 'string' && ['starting', 'working', 'testing', 'waiting', 'finishing'].includes(a.phase)) next.phase = a.phase as AiSession['phase'];
     if (typeof a.progress === 'number') next.progress = Math.max(0, Math.min(1, a.progress));
+    if (optStr(a.detail)) next.detail = cleanDetail(a.detail);
     if (optStr(a.page_id) && a.page_id !== cur.pageId) { await mustPage(s, String(a.page_id)); next.pageId = String(a.page_id); Object.assign(next, await locate(s, next.pageId)); }
     else if (optStr(a.workspace) && !next.pageId) Object.assign(next, await presenceScope(s, a.workspace));
     const saved = await cap.upsert(next);

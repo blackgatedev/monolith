@@ -31,6 +31,12 @@ const live = new Map<string, Entry>();
 
 const clip = (v: unknown, n: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
 const clipOrNull = (v: unknown, n: number): string | null => (typeof v === 'string' && v.trim() ? clip(v, n) : null);
+/** Multi-line text (details view): line breaks kept, blank-line runs collapsed, other whitespace squeezed. */
+const clipLines = (v: unknown, n: number): string | null => {
+  if (typeof v !== 'string') return null;
+  const t = v.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, n);
+  return t || null;
+};
 
 // ── Persistence ─────────────────────────────────────────────────────────────
 function persist(s: AiSession) {
@@ -157,7 +163,7 @@ function flush(e: Entry) {
   // Scope narrowed (e.g. "all" -> "personal"): viewers who lost access see it end (redacted) instead of lingering.
   const dropped = e.audience ? [...e.audience].filter((u) => !audience.has(u)) : [];
   if (dropped.length && !s.endedAt) {
-    sendToUsers(new Set(dropped), { t: 'aiPresenceUpdate', session: { ...s, task: '', status: '', project: null, branch: null, endedAt: e.lastBroadcast, outcome: null, summary: null } });
+    sendToUsers(new Set(dropped), { t: 'aiPresenceUpdate', session: { ...s, task: '', detail: null, status: '', project: null, branch: null, endedAt: e.lastBroadcast, outcome: null, summary: null } });
   }
   e.audience = audience;
   if (s.endedAt) live.delete(s.id);
@@ -229,6 +235,8 @@ export const aiPresence = {
       model: clip(input.model, 60) || prev?.model || '',
       status: clip(input.status, 80) || prev?.status || '',
       task: clip(input.task, 120) || prev?.task || '',
+      // Sent explicitly (string or null) = replace; omitted = keep.
+      detail: 'detail' in input ? clipLines(input.detail, 800) : prev?.detail ?? null,
       ...target,
       project: clipOrNull(input.project, 80) ?? prev?.project ?? null,
       branch: clipOrNull(input.branch, 80) ?? prev?.branch ?? null,
@@ -314,6 +322,9 @@ export const aiPresence = {
           scope: s.scope, workspaceIds: visible ? s.workspaceIds : undefined,
           outcome: s.outcome,
           summary: visible ? s.summary : null,
+          detail: visible ? s.detail ?? null : null,
+          project: visible ? s.project : null, branch: visible ? s.branch : null,
+          phase: s.phase, progress: visible ? s.progress : null, steps: s.steps, startedAt: s.startedAt, endedAt: s.endedAt,
         };
       })
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt);

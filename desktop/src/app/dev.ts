@@ -120,7 +120,10 @@ function devices() {
 async function demo() {
   await workspace();
   const rs = rows();
-  aiSession({ pageId: rs[0]?.id ?? null, spaceId: rs[0]?.spaceId ?? null, workspaceId: null });
+  aiSession({
+    pageId: rs[0]?.id ?? null, spaceId: rs[0]?.spaceId ?? null, workspaceId: null,
+    detail: 'Fix: login loops on expired token (BUG-12)\nWhen the refresh token expires while the app is in the background, the next request gets a 401, the refresh call races the retry and the user ends up on the login screen in a loop.\n\nRepro: sign in as …, wait for the token to expire, resume. Make the refresh single-flight, add a test for the race, and keep the session if the refresh succeeds.',
+  });
   aiSession({ pageId: rs[1]?.id ?? null, spaceId: rs[1]?.spaceId ?? null, workspaceId: null, userName: 'Maya Chen', userId: 'u-maya', agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.5-codex', status: 'Running the test suite', task: 'Migrate billing webhooks to v2', phase: 'testing', progress: 0.78, branch: 'feat/webhooks-v2', startedAt: Date.now() - 31 * 60_000 });
   const ended = aiSession({ pageId: rs[2]?.id ?? null, workspaceId: null, userName: 'Leo Park', userId: 'u-leo', task: 'Draft onboarding emails', status: '', startedAt: Date.now() - 20 * 60_000 });
   endAiSession(ended.id, 'implemented_untested', 'Wrote 4 emails and a test plan; not sent yet');

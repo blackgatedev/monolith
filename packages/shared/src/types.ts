@@ -462,6 +462,11 @@ export interface AiSession {
   status: string;
   /** Overall job, <= 120 chars: "Fix: login loops on expired token (BUG-12)". */
   task: string;
+  /**
+   * Fuller task text for the details view, <= 800 chars, line breaks kept. Redacted like `task`
+   * (hooks send it only in "summary" share mode). Optional for back-compat.
+   */
+  detail?: string | null;
   /** Page/row being worked on (the indicator shows on it). */
   pageId: ID | null;
   spaceId: string | null;
@@ -581,4 +586,13 @@ export interface AiLastActive {
   workspaceIds?: ID[];
   outcome: AiSession['outcome'];
   summary: string | null;
+  /** Details-view extras (optional: older servers omit them; blank/null when the session isn't visible). */
+  detail?: string | null;
+  project?: string | null;
+  branch?: string | null;
+  phase?: AiSession['phase'];
+  progress?: number | null;
+  steps?: number;
+  startedAt?: Millis;
+  endedAt?: Millis | null;
 }

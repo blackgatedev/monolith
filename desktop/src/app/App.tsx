@@ -10,6 +10,7 @@ import { Shell } from './Shell';
 import { seedIfEmpty } from './seed';
 import { ConfirmHost } from '@/ui/Modal';
 import { Toaster } from '@/ui/Toast';
+import { AiDetailsHost } from '@/ui/AiDetails';
 import { DemoTour } from '@/onboarding';
 import './app.css';
 import './wave2.css';
@@ -92,6 +93,7 @@ export function App() {
         </div>
       )}
       <Toaster />
+      <AiDetailsHost />
       <DemoTour />
       <ConfirmHost />
     </MotionConfig>

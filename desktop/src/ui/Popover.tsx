@@ -19,6 +19,10 @@ export interface PopoverProps {
   className?: string;
 }
 
+// Escape closes only the topmost open popover (a details popover opened from inside another one
+// must not take its parent down with it).
+const escLayers: object[] = [];
+
 export function Popover({ open, onClose, anchor, children, placement = 'bottom-start', offset = 6, width, className }: PopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number; origin: string } | null>(null);
@@ -38,6 +42,15 @@ export function Popover({ open, onClose, anchor, children, placement = 'bottom-s
     setPos({ x, y, origin });
   }, [open, anchor, placement, offset, children]);
 
+  // The layer lives as long as the popover is open (onClose/anchor changes must not reorder it).
+  const layer = useRef<object>({});
+  useLayoutEffect(() => {
+    if (!open) return;
+    const l = (layer.current = {});
+    escLayers.push(l);
+    return () => { const i = escLayers.indexOf(l); if (i >= 0) escLayers.splice(i, 1); };
+  }, [open]);
+
   useLayoutEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => {
@@ -48,10 +61,15 @@ export function Popover({ open, onClose, anchor, children, placement = 'bottom-s
       if ((t as HTMLElement).closest?.('.mono-popover')) return;
       onClose();
     };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || escLayers[escLayers.length - 1] !== layer.current) return;
+      e.stopPropagation(); onClose();
+    };
     window.addEventListener('pointerdown', down, true);
     window.addEventListener('keydown', key, true);
-    return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true); };
+    return () => {
+      window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true);
+    };
   }, [open, onClose, anchor]);
 
   const w = width === 'anchor' && anchor ? (anchor instanceof HTMLElement ? anchor.offsetWidth : anchor.width) : width;

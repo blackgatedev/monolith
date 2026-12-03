@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight } from 'lucide-react';
 import type { AiSession, ID } from '@monolith/shared';
-import { navigate, useActiveWorkspaceId, getState } from '@/store';
+import { useActiveWorkspaceId } from '@/store';
 import { useFeature } from '@/lib/features';
 import { formatElapsed, modelLabel, useAiLastActive, useAiOnPage, useAiSessions, useEndedAiSessions, useLastAiOnPage, useLastEndedOnPage, OUTCOME_LABEL } from '@/store/ai';
 import { AiHistoryTimeline, AiTeamRow, LastWorkedLine } from '@/ui/AiHistory';
@@ -13,13 +13,10 @@ import { Popover } from '@/ui/Popover';
 import { Spark } from '@/ui/Spark';
 import { Elapsed, OutcomeChip, SessionCard, ShimmerText, AiAvatar } from '@/ui/AiPresence';
 import { Tooltip } from '@/ui/Tooltip';
+import { detailsTrigger } from '@/ui/aiDetailsStore';
 import './ai.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
-
-function openSession(s: AiSession) {
-  if (s.pageId && getState().records.has(s.pageId)) navigate({ name: 'page', id: s.pageId });
-}
 
 function uniqueUsers(list: AiSession[]) {
   const m = new Map<string, { id: string; name: string; avatarAssetId: string | null }>();
@@ -58,13 +55,13 @@ export function AiPill() {
         )}
       </AnimatePresence>
       <Popover open={!!anchor} anchor={anchor} onClose={() => setAnchor(null)} placement="bottom-end" width={420} className="ai-popover">
-        <AiPanel active={active} ended={ended} onPick={(s) => { setAnchor(null); openSession(s); }} team={<AiTeam ws={ws} onPick={() => setAnchor(null)} />} />
+        <AiPanel active={active} ended={ended} team={<AiTeam ws={ws} />} />
       </Popover>
     </>
   );
 }
 
-function AiPanel({ active, ended, onPick, team }: { active: AiSession[]; ended: AiSession[]; onPick: (s: AiSession) => void; team?: React.ReactNode }) {
+function AiPanel({ active, ended, team }: { active: AiSession[]; ended: AiSession[]; team?: React.ReactNode }) {
   const presenceOn = useFeature('aiPresence');
   const [showEnded, setShowEnded] = useState(active.length === 0);
   return (
@@ -79,7 +76,7 @@ function AiPanel({ active, ended, onPick, team }: { active: AiSession[]; ended: 
         <AnimatePresence initial={false}>
           {active.map((s) => (
             <motion.div key={s.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.28, ease: EASE }}>
-              <SessionCard s={s} onOpen={s.pageId ? () => onPick(s) : undefined} />
+              <SessionCard s={s} />
             </motion.div>
           ))}
         </AnimatePresence>
@@ -94,7 +91,7 @@ function AiPanel({ active, ended, onPick, team }: { active: AiSession[]; ended: 
           <AnimatePresence initial={false}>
             {showEnded && (
               <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.24, ease: EASE }} style={{ overflow: 'hidden' }}>
-                {ended.slice(0, 8).map((s) => <SessionCard key={s.id} s={s} onOpen={s.pageId ? () => onPick(s) : undefined} />)}
+                {ended.slice(0, 8).map((s) => <SessionCard key={s.id} s={s} />)}
               </motion.div>
             )}
           </AnimatePresence>
@@ -123,7 +120,7 @@ export const AiPageBar = memo(function AiPageBar({ pageId }: { pageId: ID }) {
     <div className="ai-pagebar-slot">
       <AnimatePresence mode="wait" initial={false}>
         {s ? (
-          <motion.div key={`live-${s.id}`} className="ai-pagebar"
+          <motion.div key={`live-${s.id}`} className="ai-pagebar ai-clickable-bar" {...detailsTrigger(s)}
             initial={{ opacity: 0, y: -12, filter: 'blur(4px)' }} animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
             exit={{ opacity: 0, y: -12, filter: 'blur(4px)', transition: { duration: 0.2 } }} transition={{ duration: 0.36, ease: EASE }}>
             <span className="ai-pagebar-glow" />
@@ -135,6 +132,7 @@ export const AiPageBar = memo(function AiPageBar({ pageId }: { pageId: ID }) {
             <Elapsed since={s.startedAt} />
             <span className="ai-pagebar-sep" />
             <span className="ai-pagebar-status"><Spark size={13} spin /><ShimmerText text={s.status || s.task} /></span>
+            <ChevronRight size={13} className="ai-pagebar-more" aria-hidden />
           </motion.div>
         ) : showOutcome ? (
           <motion.div key={`end-${showOutcome.id}`} className="ai-pagebar ended"
@@ -158,7 +156,7 @@ function PageHistoryPill({ pageId }: { pageId: ID }) {
   return (
     <motion.div key={`hist-${pageId}`} className="ai-pagebar history"
       initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }} transition={{ duration: 0.3, ease: EASE }}>
-      <LastWorkedLine x={last} />
+      <Tooltip content="Click for details" delay={400}><span className="ai-pagebar-last" {...detailsTrigger(last)}><LastWorkedLine x={last} /></span></Tooltip>
       <button className="ai-pagebar-btn" onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}><History size={12} /> View history</button>
       <Popover open={!!anchor} anchor={anchor} onClose={() => setAnchor(null)} placement="bottom-end" width={420} className="ai-popover">
         <div className="ai-panel">
@@ -170,11 +168,11 @@ function PageHistoryPill({ pageId }: { pageId: ID }) {
   );
 }
 
-function AiTeam({ ws, onPick }: { ws: ID | null; onPick: () => void }) {
+function AiTeam({ ws }: { ws: ID | null }) {
   const team = useAiLastActive(ws);
   if (!team.length) return null;
   return (
-    <div className="ai-team" onClick={(e) => { if ((e.target as HTMLElement).closest('.ai-team-task')) onPick(); }}>
+    <div className="ai-team">
       <div className="ai-team-head">AI team <span className="ai-panel-count">{team.filter((t) => t.active).length} live · {team.length}</span></div>
       {team.slice(0, 12).map((x) => <AiTeamRow key={`${x.userId}:${x.agent}`} x={x} />)}
     </div>
@@ -198,7 +196,7 @@ export function AiActivityWidget() {
   return (
     <div className="ai-widget">
       {active.length ? (
-        <div className="ai-widget-list">{active.slice(0, 4).map((s) => <SessionCard key={s.id} s={s} compact onOpen={s.pageId ? () => openSession(s) : undefined} />)}</div>
+        <div className="ai-widget-list">{active.slice(0, 4).map((s) => <SessionCard key={s.id} s={s} compact />)}</div>
       ) : (
         <div className="ai-widget-quiet"><Spark size={14} /> {presenceOn ? 'No agents working right now' : 'Teammates’ AI activity is hidden here by an admin'}</div>
       )}

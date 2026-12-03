@@ -4,9 +4,9 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight, History } from 'lucide-react';
 import type { AiLastActive, AiSession, ID } from '@monolith/shared';
-import { getState, navigate } from '@/store';
 import { fetchAiPageHistory, formatElapsed, modelLabel, useAiOnPage, useLastAiOnPage, usePageHistory } from '@/store/ai';
-import { AiAvatar, AiRowIndicator, ModelChip, OutcomeChip } from './AiPresence';
+import { AiAvatar, AiRowIndicator, ModelChip, MoreHint, OutcomeChip } from './AiPresence';
+import { detailsTrigger } from './aiDetailsStore';
 import { Popover } from './Popover';
 import { Spark } from './Spark';
 import { Tooltip } from './Tooltip';
@@ -25,14 +25,12 @@ export function ago(t: number): string {
 const first = (name: string) => name.split(' ')[0] ?? name;
 const endOf = (x: AiSession | AiLastActive) => ('lastActiveAt' in x ? x.lastActiveAt : x.endedAt ?? x.updatedAt);
 
-function openPage(pageId: ID | null) {
-  if (pageId && getState().records.has(pageId)) navigate({ name: 'page', id: pageId });
-}
-
 /** One AI identity in the "AI team" list. */
 export const AiTeamRow = memo(function AiTeamRow({ x, compact }: { x: AiLastActive; compact?: boolean }) {
   return (
-    <div className={`ai-team-row ${compact ? 'compact' : ''}`}>
+    <Tooltip content="Click for details" delay={400}>
+    <div className={`ai-team-row ai-clickable ${compact ? 'compact' : ''}`} {...detailsTrigger(x)}>
+      <MoreHint />
       <AiAvatar s={x} size={compact ? 22 : 26} live={x.active} />
       <div className="ai-team-main">
         <div className="ai-team-top">
@@ -44,15 +42,12 @@ export const AiTeamRow = memo(function AiTeamRow({ x, compact }: { x: AiLastActi
             : <span className="ai-last">Last active {ago(x.lastActiveAt)}</span>}
         </div>
         <div className="ai-team-what">
-          <button className="ai-team-task" disabled={!x.pageId} onClick={() => openPage(x.pageId)} title={x.pageTitle ?? undefined}>
-            {x.task || x.pageTitle || 'Untitled task'}
-          </button>
-          {!x.active && x.outcome && (
-            x.summary ? <Tooltip content={x.summary}><span><OutcomeChip outcome={x.outcome} /></span></Tooltip> : <OutcomeChip outcome={x.outcome} />
-          )}
+          <span className="ai-team-task">{x.task || x.pageTitle || 'Untitled task'}</span>
+          {!x.active && x.outcome && <OutcomeChip outcome={x.outcome} />}
         </div>
       </div>
     </div>
+    </Tooltip>
   );
 });
 
@@ -78,7 +73,10 @@ export function AiHistoryTimeline({ pageId }: { pageId: ID }) {
   return (
     <ol className="ai-timeline">
       {list.slice(0, 20).map((s, i) => (
-        <motion.li key={s.id} className="ai-tl-item" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.26, ease: EASE, delay: Math.min(i, 8) * 0.03 }}>
+        <Tooltip key={s.id} content="Click for details" delay={400}>
+        <motion.li className="ai-tl-item ai-clickable" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.26, ease: EASE, delay: Math.min(i, 8) * 0.03 }}
+          {...detailsTrigger(s)}>
+          <MoreHint />
           <span className="ai-tl-rail" />
           <AiAvatar s={s} size={20} live={!s.endedAt} />
           <div className="ai-tl-main">
@@ -96,16 +94,19 @@ export function AiHistoryTimeline({ pageId }: { pageId: ID }) {
             </div>
           </div>
         </motion.li>
+        </Tooltip>
       ))}
     </ol>
   );
 }
 
 /** Hover-card content for history: last line + collapsible timeline. */
-export function AiHistoryCard({ pageId, last }: { pageId: ID; last: AiSession | AiLastActive }) {
+export function AiHistoryCard({ pageId, last, anchor, before }: { pageId: ID; last: AiSession | AiLastActive; anchor?: () => HTMLElement | null; before?: () => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="ai-hist-card">
+      <div className="ai-hist-main ai-clickable" {...detailsTrigger(last, { anchor, before })}>
+      <MoreHint />
       <div className="ai-hist-head">
         <AiAvatar s={last} size={26} live={false} />
         <div className="ai-hist-text">
@@ -116,6 +117,8 @@ export function AiHistoryCard({ pageId, last }: { pageId: ID; last: AiSession | 
       </div>
       <div className="ai-hist-task">{last.task}</div>
       {last.summary && <div className="ai-card-summary">{last.summary}</div>}
+      <div className="ai-hover-hint inline">Click for details</div>
+      </div>
       <button className="ai-hist-toggle" onClick={() => setOpen(!open)}>
         <History size={12} /> View history <ChevronRight size={12} style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 200ms var(--ease-out)' }} />
       </button>
@@ -146,14 +149,16 @@ function HistorySpark({ pageId, last }: { pageId: ID; last: AiSession | AiLastAc
   const enter = () => { if (t.current) clearTimeout(t.current); t.current = setTimeout(() => setAnchor(ref.current), 300); };
   const leave = () => { if (t.current) clearTimeout(t.current); t.current = setTimeout(() => setAnchor(null), 200); };
   useEffect(() => () => { if (t.current) clearTimeout(t.current); }, []);
+  const close = () => { if (t.current) clearTimeout(t.current); setAnchor(null); };
   return (
     <>
-      <span ref={ref} className="ai-row-ind history" onPointerEnter={enter} onPointerLeave={leave} onClick={(e) => e.stopPropagation()} aria-label="AI history">
+      <span ref={ref} className="ai-row-ind history clickable" onPointerEnter={enter} onPointerLeave={leave} aria-label="AI history: details"
+        {...detailsTrigger(last, { before: close })}>
         <Spark size={12} />
       </span>
       <Popover open={!!anchor} anchor={anchor} onClose={() => setAnchor(null)} placement="bottom-start" width={380} className="ai-hovercard">
         <div onPointerEnter={() => { if (t.current) clearTimeout(t.current); }} onPointerLeave={leave}>
-          <AiHistoryCard pageId={pageId} last={last} />
+          <AiHistoryCard pageId={pageId} last={last} anchor={() => ref.current} before={close} />
         </div>
       </Popover>
     </>

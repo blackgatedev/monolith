@@ -2,12 +2,14 @@
 // and the row indicator + hover card used by database views, the tree and page view.
 import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Terminal, Code2, MousePointer2, Monitor, Bot, GitBranch, FolderGit2, CircleCheck, FlaskConical, Bug, Ban, CircleSlash } from 'lucide-react';
+import { Terminal, Code2, MousePointer2, Monitor, Bot, GitBranch, FolderGit2, CircleCheck, FlaskConical, Bug, Ban, CircleSlash, ChevronRight } from 'lucide-react';
 import type { AiAgentKind, AiSession } from '@monolith/shared';
 import { formatElapsed, modelLabel, OUTCOME_LABEL, useNow1s } from '@/store/ai';
 import { Avatar } from './Avatar';
+import { detailsTrigger } from './aiDetailsStore';
 import { Popover } from './Popover';
 import { Spark } from './Spark';
+import { Tooltip } from './Tooltip';
 import './ai.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -64,13 +66,21 @@ export function ModelChip({ model }: { model: string }) {
   return model ? <span className="ai-chip ai-model">{modelLabel(model)}</span> : null;
 }
 
-/** Full session card (popover rows, hover cards, home widget). */
-export const SessionCard = memo(function SessionCard({ s, onOpen, compact }: { s: AiSession; onOpen?: () => void; compact?: boolean }) {
+/** Chevron that slides in on hover/focus of a clickable AI row. */
+export function MoreHint() {
+  return <span className="ai-more" aria-hidden><ChevronRight size={14} strokeWidth={1.8} /></span>;
+}
+
+/**
+ * Full session card (popover rows, hover cards, home widget). Click / Enter / Space opens the
+ * details popover; `anchor` re-targets it (e.g. the row indicator when the card is in a hover card).
+ */
+export const SessionCard = memo(function SessionCard({ s, compact, anchor, before, tip = true }: { s: AiSession; compact?: boolean; anchor?: () => HTMLElement | null; before?: () => void; tip?: boolean }) {
   const ended = !!s.endedAt;
   const first = s.userName.split(' ')[0] ?? s.userName;
-  return (
-    <div className={`ai-card ${ended ? 'ended' : ''} ${onOpen ? 'clickable' : ''} ${compact ? 'compact' : ''}`} onClick={onOpen} role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined}
-      onKeyDown={(e) => { if (onOpen && e.key === 'Enter') onOpen(); }}>
+  const card = (
+    <div className={`ai-card ai-clickable ${ended ? 'ended' : ''} ${compact ? 'compact' : ''}`} {...detailsTrigger(s, { anchor, before })}>
+      <MoreHint />
       <AiAvatar s={s} size={compact ? 24 : 30} live={!ended} />
       <div className="ai-card-main">
         <div className="ai-card-top">
@@ -99,6 +109,7 @@ export const SessionCard = memo(function SessionCard({ s, onOpen, compact }: { s
       </div>
     </div>
   );
+  return tip ? <Tooltip content="Click for details" delay={400}>{card}</Tooltip> : card;
 });
 
 /** Tiny spark + ring-wrapped avatar that sits beside a row title. Hover → card with full details. */
@@ -109,9 +120,11 @@ export const AiRowIndicator = memo(function AiRowIndicator({ s, showAvatar = tru
   const enter = () => { if (t.current) clearTimeout(t.current); t.current = setTimeout(() => setAnchor(ref.current), 260); };
   const leave = () => { if (t.current) clearTimeout(t.current); t.current = setTimeout(() => setAnchor(null), 160); };
   useEffect(() => () => { if (t.current) clearTimeout(t.current); }, []);
+  const close = () => { if (t.current) clearTimeout(t.current); setAnchor(null); };
   return (
     <>
-      <span ref={ref} className="ai-row-ind" onPointerEnter={enter} onPointerLeave={leave} onClick={(e) => e.stopPropagation()}>
+      <span ref={ref} className="ai-row-ind clickable" onPointerEnter={enter} onPointerLeave={leave} aria-label={`${s.agentLabel} is working here: details`}
+        {...detailsTrigger(s, { before: close })}>
         <Spark size={14} spin className="ai-row-spark" />
         {showAvatar && (
           <span className="ai-mini-avatar">
@@ -122,7 +135,8 @@ export const AiRowIndicator = memo(function AiRowIndicator({ s, showAvatar = tru
       </span>
       <Popover open={!!anchor} anchor={anchor} onClose={() => setAnchor(null)} placement="bottom-start" width={360} className="ai-hovercard">
         <div onPointerEnter={() => { if (t.current) clearTimeout(t.current); }} onPointerLeave={leave}>
-          <SessionCard s={s} />
+          <SessionCard s={s} anchor={() => ref.current} before={close} tip={false} />
+          <div className="ai-hover-hint">Click for details</div>
         </div>
       </Popover>
     </>

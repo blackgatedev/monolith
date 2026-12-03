@@ -22,6 +22,7 @@ const TOTAL_BUDGET: Duration = Duration::from_millis(1500);
 const STDIN_WAIT: Duration = Duration::from_millis(400);
 const STDIN_MAX: u64 = 1 << 20;
 const SUMMARY_MAX: usize = 70;
+const DETAIL_MAX: usize = 800;
 
 /// What the app tells hooks (also the master toggle and the share mode).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -235,8 +236,11 @@ pub fn build_call(event: &str, agent: &str, p: &Value, share: &str) -> Option<Va
     let external_id = external_id(agent, session);
     let mut out = json!({ "event": ev, "external_id": external_id, "agent": agent });
     let o = out.as_object_mut().unwrap();
-    if let Some(m) = s(p, &["model"]) {
-        o.insert("model".into(), json!(clip(m, 60)));
+    // Claude Code only sends `model` on SessionStart (and not always): fall back to the newest
+    // assistant entry in the session transcript, so every event carries it.
+    let model = s(p, &["model"]).map(String::from).or_else(|| s(p, &["transcript_path"]).and_then(|t| model_from_transcript(Path::new(t))));
+    if let Some(m) = model {
+        o.insert("model".into(), json!(clip(&m, 60)));
     }
     let cwd = s(p, &["cwd"]).map(PathBuf::from).or_else(|| {
         p.get("workspace_roots").and_then(|r| r.as_array()).and_then(|r| r.first()).and_then(|x| x.as_str()).map(PathBuf::from)
@@ -253,17 +257,97 @@ pub fn build_call(event: &str, agent: &str, p: &Value, share: &str) -> Option<Va
             // Codex notify: the last user input message.
             p.get("input-messages").and_then(|m| m.as_array()).and_then(|m| m.last()).and_then(|x| x.as_str()).map(String::from)
         });
+        // Prompts that are only harness-injected text (background task notifications, system
+        // reminders, slash-command wrappers) aren't something the user asked: keep the current task.
+        let cleaned = prompt.as_deref().and_then(user_text);
         let task = match (share, &repo) {
-            ("repo", Some((name, _))) => format!("Working in {name}"),
-            ("repo", None) => "Working".to_string(),
-            _ => prompt.as_deref().map(redact_summary).filter(|t| !t.is_empty()).unwrap_or_else(|| match &repo {
-                Some((name, _)) => format!("Working in {name}"),
-                None => "Working".to_string(),
-            }),
+            ("repo", Some((name, _))) => Some(format!("Working in {name}")),
+            ("repo", None) => Some("Working".to_string()),
+            _ => match (&prompt, &cleaned) {
+                (Some(_), None) => None,
+                _ => Some(cleaned.as_deref().map(redact_summary).filter(|t| !t.is_empty()).unwrap_or_else(|| match &repo {
+                    Some((name, _)) => format!("Working in {name}"),
+                    None => "Working".to_string(),
+                })),
+            },
         };
-        o.insert("task".into(), json!(task));
+        if let Some(task) = task {
+            o.insert("task".into(), json!(task));
+        }
+        // The fuller (still redacted) message for the details view: summary mode only.
+        if share != "repo" {
+            if let Some(d) = cleaned.as_deref().map(redact_detail).filter(|d| !d.is_empty()) {
+                o.insert("detail".into(), json!(d));
+            }
+        }
     }
     Some(out)
+}
+
+/// The part of a prompt the user actually typed: `<tag …>…</tag>` blocks (task notifications,
+/// system reminders, pasted content, command wrappers) are removed; a slash command keeps its name.
+/// None when nothing user-written is left.
+pub fn user_text(prompt: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = prompt;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let name: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        let tag_end = after.find('>');
+        if name.is_empty() || tag_end.is_none() {
+            out.push('<');
+            rest = after;
+            continue;
+        }
+        if name == "command-name" {
+            // "<command-name>/review</command-name>" → "/review"
+            let body = &after[tag_end.unwrap() + 1..];
+            if let Some(j) = body.find("</command-name>") {
+                out.push_str(body[..j].trim());
+                out.push(' ');
+                rest = &body[j + "</command-name>".len()..];
+                continue;
+            }
+        }
+        let close = format!("</{name}>");
+        rest = match after.find(&close) {
+            Some(j) => &after[j + close.len()..],
+            // unclosed: drop just the opening tag
+            None => &after[tag_end.unwrap() + 1..],
+        };
+    }
+    out.push_str(rest);
+    let t = out.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Caveat:")).collect::<Vec<_>>().join("\n");
+    (!t.is_empty()).then_some(t)
+}
+
+/// Newest `"model":"…"` in the last 256 KB of a Claude Code transcript (JSONL).
+fn model_from_transcript(path: &Path) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(256 * 1024);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.take(256 * 1024).read_to_end(&mut buf).ok()?;
+    model_in(&String::from_utf8_lossy(&buf))
+}
+
+pub fn model_in(text: &str) -> Option<String> {
+    let key = "\"model\":\"";
+    let mut end = text.len();
+    while let Some(i) = text[..end].rfind(key) {
+        let v = &text[i + key.len()..];
+        if let Some(q) = v.find('"') {
+            let m = &v[..q];
+            if !m.is_empty() && !m.starts_with('<') && m.len() <= 80 && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/[]".contains(c)) {
+                return Some(m.to_string());
+            }
+        }
+        end = i;
+    }
+    None
 }
 
 /// Stable, non-reversible id for (agent, agent session): the raw session id never leaves the machine.
@@ -294,12 +378,34 @@ const SECRET_KEYS: &[&str] = &["password", "passwd", "pwd", "pass", "secret", "t
 /// anything secret-looking replaced by "…".
 pub fn redact_summary(prompt: &str) -> String {
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    // Drop a leading slash command's args? Keep the command itself ("/review").
-    let mut words: Vec<String> = Vec::new();
+    clip(&redact_line(line, &mut false), SUMMARY_MAX)
+}
+
+/// The whole message with the same word-by-word redaction as `redact_summary`, keeping line
+/// breaks (blank-line runs collapsed), clipped to ~800 chars.
+pub fn redact_detail(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
     let mut secret_next = false;
+    for l in text.lines() {
+        let r = redact_line(l.trim(), &mut secret_next);
+        if r.is_empty() && lines.last().map(|x| x.is_empty()).unwrap_or(true) {
+            continue;
+        }
+        lines.push(r);
+    }
+    while lines.last().map(|x| x.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+    clip(&lines.join("\n"), DETAIL_MAX)
+}
+
+/// One line, redacted word by word. `secret_next` carries a trailing "password:" key over to
+/// the first word of the next line.
+fn redact_line(line: &str, secret_next: &mut bool) -> String {
+    let mut words: Vec<String> = Vec::new();
     for raw in line.split_whitespace() {
-        if secret_next {
-            secret_next = false;
+        if *secret_next {
+            *secret_next = false;
             words.push("…".into());
             continue;
         }
@@ -311,7 +417,7 @@ pub fn redact_summary(prompt: &str) -> String {
         let bare = lower.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
         if SECRET_KEYS.contains(&bare) && (raw.ends_with(':') || raw.ends_with('=') || matches!(bare, "password" | "passwd" | "token" | "secret" | "apikey" | "api_key" | "bearer")) {
             words.push(raw.to_string());
-            secret_next = true;
+            *secret_next = true;
             continue;
         }
         if let Some(eq) = core.find(['=', ':']).filter(|&i| i > 0 && !core.contains("://")) {
@@ -339,7 +445,7 @@ pub fn redact_summary(prompt: &str) -> String {
         }
         out.push(w);
     }
-    clip(&out.join(" "), SUMMARY_MAX)
+    out.join(" ")
 }
 
 fn is_sensitive(w: &str) -> bool {
@@ -508,6 +614,26 @@ mod tests {
     }
 
     #[test]
+    fn detail_redaction_is_multiline() {
+        let text = "Fix the login loop\n\n\nsee https://example.com/x?token=1 and mail john@example.com\npassword:\nhunter2 is the old one\nset API_KEY=supersecretvalue123 now\nopen C:\\Users\\john\\proj\\main.rs\nkey sk-ant-REDACTEDexample000000000000 here\n\n";
+        let d = redact_detail(text);
+        assert_eq!(d, "Fix the login loop\n\nsee … and mail …\npassword:\n… is the old one\nset API_KEY=… now\nopen main.rs\nkey … here");
+        for bad in ["example.com", "hunter2", "supersecret", "john", "sk-ant"] {
+            assert!(!d.contains(bad), "{bad} leaked: {d}");
+        }
+        let long = redact_detail(&"word ".repeat(400));
+        assert!(long.chars().count() <= DETAIL_MAX && long.ends_with('…'));
+        assert_eq!(redact_detail("\n  \n"), "");
+        // Sent only in summary mode, never in repo mode; harness tags are stripped first.
+        let p = json!({"session_id": "s", "cwd": "/nonexistent/proj", "prompt": "<system-reminder>x</system-reminder>\nline one\nline two with john@example.com"});
+        let c = build_call("prompt", "claude-code", &p, "summary").unwrap();
+        assert_eq!(c["task"], "line one");
+        assert_eq!(c["detail"], "line one\nline two with …");
+        assert!(build_call("prompt", "claude-code", &p, "repo").unwrap().get("detail").is_none());
+        assert!(build_call("stop", "claude-code", &p, "summary").unwrap().get("detail").is_none());
+    }
+
+    #[test]
     fn heartbeat_throttle() {
         let tmp = tempfile::tempdir().unwrap();
         let st = tmp.path().join(STATE_DIR);
@@ -530,6 +656,25 @@ mod tests {
         let c = build_call("PostToolUse", "claude-code", &p, "summary").unwrap();
         assert_eq!(c["event"], "beat");
         assert!(c.get("task").is_none());
+    }
+
+    #[test]
+    fn harness_text_is_not_a_task() {
+        assert_eq!(user_text("<task-notification>\n<task-id>x</task-id>\n</task-notification>"), None);
+        assert_eq!(user_text("<system-reminder>be nice</system-reminder>\n  "), None);
+        assert_eq!(user_text("<system-reminder>r</system-reminder>\nfix the login bug").as_deref(), Some("fix the login bug"));
+        assert_eq!(user_text("<command-name>/review</command-name>\n<command-args></command-args>").as_deref(), Some("/review"));
+        assert_eq!(user_text("is 2 < 3 really").as_deref(), Some("is 2 < 3 really"));
+        // a notification-only prompt keeps the current task (no "task" field)
+        let p = json!({"session_id": "s1", "prompt": "<task-notification><status>completed</status></task-notification>"});
+        assert!(build_call("prompt", "claude-code", &p, "summary").unwrap().get("task").is_none());
+    }
+
+    #[test]
+    fn model_from_transcript_tail() {
+        let t = "{\"message\":{\"model\":\"claude-opus-5-5\"}}\n{\"message\":{\"model\":\"<synthetic>\"}}\n{\"type\":\"user\"}\n";
+        assert_eq!(model_in(t).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(model_in("{\"type\":\"user\"}"), None);
     }
 
     #[test]

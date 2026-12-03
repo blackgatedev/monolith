@@ -37,6 +37,7 @@ export function lastActiveFromSession(x: AiSession): AiLastActive {
     active: !x.endedAt, sessionId: x.id, lastActiveAt: x.endedAt ?? x.updatedAt, task: x.task, status: x.status, pageId: x.pageId,
     pageTitle: pageTitleOf(x.pageId), spaceId: x.spaceId, workspaceId: x.workspaceId, scope: x.scope, workspaceIds: x.workspaceIds,
     outcome: x.outcome, summary: x.summary,
+    detail: x.detail ?? null, project: x.project, branch: x.branch, phase: x.phase, progress: x.progress, steps: x.steps, startedAt: x.startedAt, endedAt: x.endedAt,
   };
 }
 
