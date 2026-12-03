@@ -74,7 +74,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
+        # Apple silicon on the newest macOS, and Intel on macOS 15 (that runner pool is rarely the busy one).
+        os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -124,9 +125,37 @@ jobs:
           workspaces: 'desktop/src-tauri -> target'
           key: dmg
       - run: npm ci
+      - name: Installer artwork for Retina displays
+        run: tiffutil -cathidpicheck desktop/src-tauri/dmg/background.png desktop/src-tauri/dmg/background@2x.png -out desktop/src-tauri/dmg/background.tiff
       - name: Build the universal app and installer (unsigned)
         working-directory: desktop
-        run: npx tauri build --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        env:
+          # Lay out the installer window (background, icon positions) on CI too, as release.yml does.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: |
+          ARGS=(--target universal-apple-darwin --bundles app,dmg --config src-tauri/dmg/retina.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}')
+          if ! npx tauri build "${ARGS[@]}"; then
+            echo "::warning::The designed installer window could not be laid out on this runner (Finder scripting); building a plain DMG instead."
+            TAURI_BUNDLER_DMG_IGNORE_CI=false npx tauri build "${ARGS[@]}"
+          fi
+      - name: Open the installer and take a picture of its window
+        shell: bash
+        run: |
+          mkdir -p dmg-shots
+          DMG="$(ls desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          hdiutil attach "$DMG" -noautoopen | tee dmg-shots/attach.txt
+          VOL="$(grep -o '/Volumes/.*' dmg-shots/attach.txt | head -1)"
+          ls -la "$VOL" "$VOL/.background" 2>&1 | tee dmg-shots/contents.txt
+          open "$VOL"
+          sleep 6
+          screencapture -x dmg-shots/installer-window.png || true
+          hdiutil detach "$VOL" -force || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-installer-window
+          path: dmg-shots
+          if-no-files-found: warn
       - name: Describe the bundle
         shell: bash
         run: |
@@ -135,6 +164,10 @@ jobs:
           EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$B/macos/Monolith.app/Contents/Info.plist")"
           lipo -archs "$B/macos/Monolith.app/Contents/MacOS/$EXE"
           codesign -dv --verbose=2 "$B/macos/Monolith.app" 2>&1 | head -20
+          codesign --verify --deep --strict --verbose=2 "$B/macos/Monolith.app"
+          codesign -d --entitlements - "$B/macos/Monolith.app" 2>&1 | head -20
+          # Expected to say "rejected" for an ad-hoc signature: this is what Gatekeeper tells the user.
+          spctl -a -vv "$B/macos/Monolith.app" 2>&1 || true
           /usr/libexec/PlistBuddy -c Print "$B/macos/Monolith.app/Contents/Info.plist"
       - uses: actions/upload-artifact@v4
         with:

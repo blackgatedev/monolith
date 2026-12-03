@@ -9,14 +9,14 @@
 
 <p align="center">
   <a href="https://github.com/blackgatedev/monolith/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/blackgatedev/monolith?style=flat-square&color=111111&labelColor=000000&label=release"></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-111111?style=flat-square&labelColor=000000">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-111111?style=flat-square&labelColor=000000">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-111111?style=flat-square&labelColor=000000">
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-111111?style=flat-square&labelColor=000000">
   <img alt="Local-first" src="https://img.shields.io/badge/local--first-yes-111111?style=flat-square&labelColor=000000">
 </p>
 
 <p align="center">
-  <a href="https://github.com/blackgatedev/monolith/releases/latest"><b>Download for Windows</b></a>
+  <a href="https://github.com/blackgatedev/monolith/releases/latest"><b>Download for Windows or macOS</b></a>
   &nbsp;·&nbsp;
   <a href="#-features">Features</a>
   &nbsp;·&nbsp;
@@ -89,22 +89,25 @@
 ### 🖥️ The app
 | | |
 |---|---|
-| **Universal search** | <kbd>Ctrl</kbd> + <kbd>Space</kbd> finds pages, text, rows, people, files, GitHub and Discord in one place. |
-| **Custom notifications** | Frosted-glass desktop notifications that respect Focus Assist and fade after 30 s. |
+| **Universal search** | <kbd>Ctrl</kbd> + <kbd>Space</kbd> (<kbd>⌃</kbd> <kbd>Space</kbd> on a Mac) finds pages, text, rows, people, files, GitHub and Discord in one place. |
+| **Custom notifications** | Frosted-glass desktop notifications that respect Focus Assist (Focus on macOS) and fade after 30 s. |
 | **Auto-update** | Signed updates from GitHub Releases, checked on launch and every 10 minutes. Your data is never touched. |
-| **Starts with Windows** | Optionally launches hidden in the tray. |
+| **Starts with your computer** | Optionally launches hidden in the tray (the menu bar on macOS). |
 | **The intro** | A jaw-dropping opening scene, plus a guided tour on first run. |
 
 ---
 
 ## ✦ Install
 
-1. Grab the latest installer from **[Releases](https://github.com/blackgatedev/monolith/releases/latest)**.
-2. Run it, create an account (or continue offline) and you're in.
+1. Grab the latest installer from **[Releases](https://github.com/blackgatedev/monolith/releases/latest)**: the `.exe` for Windows, the `.dmg` for macOS (one file for Apple silicon and Intel).
+2. **Windows:** run it. **macOS:** open the `.dmg` and drag Monolith into Applications.
+3. Create an account (or continue offline) and you're in.
 
-Updates arrive automatically. Monolith checks GitHub as soon as it launches, then every 10 minutes.
+Updates arrive automatically on both. Monolith checks GitHub as soon as it launches, then every 10 minutes.
 
-> **Requirements:** Windows 10/11 (x64). WebView2 ships with Windows 11 and installs automatically on Windows 10.
+> **Requirements:** Windows 10/11 (x64); WebView2 ships with Windows 11 and installs automatically on Windows 10. macOS 14 Sonoma or later.
+
+> **First launch on macOS:** until releases are signed with an Apple Developer ID, macOS says it cannot verify the app. Open it once from **System Settings › Privacy & Security › Open Anyway** (on macOS 14 you can also right-click the app and choose **Open**). After that it opens normally, and updates install themselves. The Mac and Windows apps are the same app: the only differences are the ones macOS expects (its own window buttons at the top left, ⌘ where Windows uses Ctrl, the menu bar instead of the tray).
 
 ---
 
@@ -170,9 +173,9 @@ npm run dev:server
 npm run typecheck
 ```
 
-**Toolchain:** Node 24+, npm 11, Rust stable, and on Windows the MSVC Build Tools plus WebView2.
+**Toolchain:** Node 24+, npm 11, Rust stable, and on Windows the MSVC Build Tools plus WebView2, on macOS the Xcode command line tools.
 
-Releases are cut by pushing a `v*` tag. GitHub Actions builds, signs and publishes the installer and the updater manifest.
+Releases are cut by pushing a `v*` tag. GitHub Actions builds, signs and publishes the Windows installer, the universal macOS `.dmg` and one updater manifest for both. Every push to a `contributor/*` branch and every pull request runs `ci.yml`: tests on both platforms, plus a Mac build that is launched on the runner and photographed (see `desktop/src-tauri/README.md`).
 
 ---
 
