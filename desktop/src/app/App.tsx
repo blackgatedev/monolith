@@ -11,6 +11,7 @@ import { seedIfEmpty } from './seed';
 import { ConfirmHost } from '@/ui/Modal';
 import { Toaster } from '@/ui/Toast';
 import { AiDetailsHost } from '@/ui/AiDetails';
+import { startUpdater } from '@/lib/updater';
 import { DemoTour } from '@/onboarding';
 import './app.css';
 import './wave2.css';
@@ -42,6 +43,9 @@ export function App() {
   const [short] = useState(() => !readIntroPref());
   const [needAuth, setNeedAuth] = useState(false);
   const reduce = useSettings()?.theme.reduceMotion;
+
+  // Updates are checked from launch on every screen (intro, sign-in, app), not only once signed in.
+  useEffect(() => startUpdater(), []);
 
   useEffect(() => {
     void initStore().then(() => resumeSession()).catch((e) => console.error('[monolith] store init failed', e));

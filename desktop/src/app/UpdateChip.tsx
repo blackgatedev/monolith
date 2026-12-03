@@ -110,7 +110,7 @@ export function UpdateChip() {
 
   useEffect(() => {
     if (!isTauri) return;
-    const stop = startUpdater();
+    const stop = startUpdater(); // no-op when App already started it
     void consumeJustUpdated().then((u) => {
       if (!u) return;
       toast.success(`Updated to v${u.version}`, {
