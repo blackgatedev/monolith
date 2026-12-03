@@ -19,7 +19,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # "unstable": Window::add_child (the Discord panel is a child webview of the main window).
-tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
+# "macos-private-api": transparent windows on macOS (the frosted notification cards); it must match
+# `app.macOSPrivateApi` in tauri.conf.json and does nothing on Windows.
+tauri = { version = "2", features = ["tray-icon", "image-png", "unstable", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
@@ -59,6 +61,15 @@ webview2-com = "=0.39.1"
 # Same windows-core webview2-com uses: Interface::cast / HSTRING for PrintToPdf (files.rs).
 windows-core = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Kernel", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The objc2 stack tauri/wry/tao already use (same versions, so nothing new is compiled). Feature lists
+# are explicit on purpose: the crates' default features pull in frameworks that are not in Cargo.lock.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSObject", "NSArray", "NSDictionary", "NSNotification", "NSDistributedNotificationCenter", "NSURL", "NSData", "NSError", "NSThread", "NSGeometry", "NSValue", "NSOperation", "NSDate", "NSUserDefaults", "NSProcessInfo", "NSEnumerator", "NSKeyValueCoding", "NSRunLoop"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSWindow", "NSView", "NSResponder", "NSScreen", "NSGraphics", "NSColor", "NSVisualEffectView", "NSPrintInfo", "NSPrintOperation", "NSEvent", "NSImage", "NSPanel"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessageHandler", "WKScriptMessage", "WKUserScript", "WKPreferences", "WKFrameInfo"] }
 
 [dev-dependencies]
 tempfile = "3"

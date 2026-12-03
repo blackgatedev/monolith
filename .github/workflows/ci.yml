@@ -1,0 +1,134 @@
+# Checks a branch on both desktop platforms. Never publishes anything (release.yml does that, on a v* tag).
+#   web        typecheck, UI tests and the production web build
+#   core       cargo test of the Rust core on macOS and Windows
+#   macos-app  debug Monolith.app, launched on the runner; screenshots and logs are uploaded
+#   macos-dmg  the universal release build and installer, unsigned, uploaded as an artifact
+name: CI
+
+on:
+  push:
+    branches: ['contributor/**']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: UI and shared tests
+        shell: bash
+        run: |
+          set -e
+          for f in $(git ls-files | grep -E '\.test\.ts$'); do
+            echo "::group::$f"
+            npx tsx --tsconfig desktop/tsconfig.json "$f"
+            echo "::endgroup::"
+          done
+      - name: Web build
+        run: npm run build:web -w desktop
+
+  core:
+    name: core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: test
+      - run: npm ci
+      - name: Web build (the Rust build reads ../dist)
+        run: npm run build:web -w desktop
+      - name: Cargo.lock is up to date
+        shell: bash
+        run: cargo metadata --locked --format-version 1 --manifest-path desktop/src-tauri/Cargo.toml > /dev/null
+      - name: Test the Rust core
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+
+  macos-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: app
+      - run: npm ci
+      - name: Build Monolith.app (debug, with the QA hooks)
+        working-directory: desktop
+        run: npx tauri build --debug --bundles app --features qa --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Launch it and take screenshots
+        run: bash desktop/src-tauri/scripts/mac-smoke.sh desktop/src-tauri/target/debug/bundle/macos/Monolith.app smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-smoke
+          path: smoke
+          if-no-files-found: warn
+
+  macos-dmg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: dmg
+      - run: npm ci
+      - name: Build the universal app and installer (unsigned)
+        working-directory: desktop
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Describe the bundle
+        shell: bash
+        run: |
+          B=desktop/src-tauri/target/universal-apple-darwin/release/bundle
+          ls -la "$B/dmg" "$B/macos"
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$B/macos/Monolith.app/Contents/Info.plist")"
+          lipo -archs "$B/macos/Monolith.app/Contents/MacOS/$EXE"
+          codesign -dv --verbose=2 "$B/macos/Monolith.app" 2>&1 | head -20
+          /usr/libexec/PlistBuddy -c Print "$B/macos/Monolith.app/Contents/Info.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Monolith-macOS-unsigned
+          path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error

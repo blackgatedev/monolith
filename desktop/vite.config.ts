@@ -24,6 +24,12 @@ export default defineConfig({
   build: {
     target: 'es2023',
     minify: 'esbuild',
+    // The UI runs in WebView2 (Chromium) on Windows and WKWebView (WebKit) on macOS. With a named
+    // CSS target esbuild writes both forms of user-select, backdrop-filter, mask… Vite's default
+    // CSS minifier collapsed `backdrop-filter` + `-webkit-backdrop-filter` pairs to the prefixed
+    // one alone, which Chromium ignores, so those blurs were missing from Windows release builds.
+    cssMinify: 'esbuild',
+    cssTarget: ['chrome120', 'safari17'],
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
   },

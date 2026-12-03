@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged into the generated Info.plist of Monolith.app (macOS only). -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Monolith uses the microphone for Discord voice and video calls.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Monolith uses the camera for Discord video calls.</string>
+	<!-- The sync server is self-hosted and may be plain http on a home or office network,
+	     exactly as the Windows app allows. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
