@@ -420,6 +420,33 @@ async function main() {
   const browse = await api('GET', `/workspaces/${wsId}/spaces`, undefined, B);
   ok(browse.body.spaces.some((s: any) => s.id === openSp.id) && !browse.body.spaces.some((s: any) => s.id === privSp.id), 'browse spaces hides private');
 
+  // A new joiner is immediately a person you can assign: effective members include implicit workspace access.
+  console.log('  -- effective members (new joiner)');
+  {
+    const erin = await api<AuthRes>('POST', '/auth/register', { username: `erin_${suffix}`, email: `erin_${suffix}@example.com`, name: 'Erin', password: 'correct horse battery' });
+    const erinId = erin.body.user.id, E = erin.body.accessToken;
+    const before = (await api('GET', `/spaces/${openSp.id}/members`, undefined, A)).body;
+    ok(Array.isArray(before) && before.some((m: any) => m.userId === bobId && m.via === 'workspace' && m.role === 'editor'), 'open space lists implicit members (bob via workspace, editor)');
+    ok(before.some((m: any) => m.userId === aliceId && m.via === 'space' && m.role === 'owner'), 'explicit owner listed via space');
+    ok((await api('POST', '/workspaces/join', { inviteCode: wsRes.body.inviteCode }, E)).body.status === 'pending', 'erin requests to join');
+    ok((await api('POST', `/workspaces/${wsId}/requests/${erinId}/approve`, {}, A)).body.role === 'member', 'erin approved');
+    ok((await wsB.wait((m) => m.t === 'membership' && m.scope === 'workspace' && m.event === 'joined' && m.spaceId === wsId)) !== null, 'teammates get a WS membership event when someone joins');
+    const openM = (await api('GET', `/spaces/${openSp.id}/members`, undefined, B)).body;
+    ok(openM.some((m: any) => m.userId === erinId && m.via === 'workspace' && m.user?.username === `erin_${suffix}`), 'new joiner immediately listed in open space (via workspace)');
+    const privM = (await api('GET', `/spaces/${privSp.id}/members`, undefined, A)).body;
+    ok(!privM.some((m: any) => m.userId === erinId) && !privM.some((m: any) => m.userId === bobId), 'private space lists only explicit members + workspace admins');
+    const lm = await tool('list_members', { space_id: openSp.id });
+    ok(!lm.isError && lm.data.members.some((m: any) => m.user_id === erinId && m.via === 'workspace'), 'MCP list_members shows effective members');
+    const edb = await tool('create_database', { title: 'Onboarding', template: 'todo', space_id: openSp.id });
+    const erow = await tool('create_database_row', { database_id: edb.data?.created?.id, title: 'Welcome Erin', properties: { Assignee: `erin_${suffix}` } });
+    ok(!erow.isError, 'MCP assigns the new joiner by username');
+    await sleep(200);
+    const en = (await api('GET', '/notifications', undefined, E)).body;
+    ok(en.items?.some((n: any) => n.kind === 'task.assigned' && n.body.includes('Welcome Erin')), 'new joiner receives task.assigned');
+    const erow2 = await tool('update_database_row', { row_id: erow.data?.created?.id, properties: { Assignee: ['Erin', 'Bob'] } });
+    ok(!erow2.isError, 'MCP update_row resolves implicit members by name');
+  }
+
   // ── Real-time page bodies (Yjs) ────────────────────────────────────────────
   console.log('  -- yjs collaboration');
   let collabPageId = '';
@@ -592,6 +619,67 @@ async function main() {
     const expired = await wsA.wait((m) => m.t === 'aiPresenceUpdate' && m.session.id === sess2 && m.session.endedAt !== null, ttl + 4000);
     ok(expired?.t === 'aiPresenceUpdate' && expired.session.outcome === 'abandoned', `silent session swept as abandoned after TTL (${ttl} ms)`);
   } else console.log(`  (skipping abandoned check: TTL ${ttl} ms; run server with AI_PRESENCE_TTL_MS=4000)`);
+
+  // ── AI presence scope (page-less sessions) ─────────────────────────────────
+  console.log('  -- ai presence scope');
+  {
+    // Alice is in Blackgate (with bob, carol) and Acme (with dave). Carol owns Carolco (alice not a member).
+    const dave = await reg('dave2');
+    const D = dave.body.accessToken, daveId = dave.body.user.id;
+    const acme = await api('POST', '/workspaces', { record: { id: newId(), name: 'Acme' } }, A);
+    await api('POST', '/workspaces/join', { inviteCode: acme.body.inviteCode }, D);
+    ok((await api('POST', `/workspaces/${acme.body.id}/requests/${daveId}/approve`, {}, A)).body.role === 'member', 'dave joins Acme');
+    const carolco = await api('POST', '/workspaces', { record: { id: newId(), name: 'Carolco' } }, C);
+    const wsD = new WsClient(D);
+    await wsD.open();
+    const got = (c: WsClient, id: string, ms = 1500) => c.wait((m) => m.t === 'aiPresenceUpdate' && m.session.id === id && !m.session.endedAt, ms);
+    const listed = async (tok: string, id: string, q = '') => (await api('GET', `/ai/sessions${q}`, undefined, tok)).body.some((s: any) => s.id === id);
+
+    // Default (no page, no workspace): generic → every workspace alice shares.
+    const g = await tool('presence_start', { task: 'Refactor the CLI repo', status: 'Reading', project: 'cli' });
+    const gId: string = g.data?.session_id;
+    ok(!g.isError && g.data?.scope === 'all', 'page-less presence defaults to scope "all"');
+    const gB = await got(wsB, gId), gD = await got(wsD, gId);
+    ok(gB?.t === 'aiPresenceUpdate' && gB.session.scope === 'all' && gB.session.workspaceIds?.join() === wsId, 'default scope reaches bob (Blackgate) with shared workspace ids');
+    ok(gD?.t === 'aiPresenceUpdate' && gD.session.workspaceIds?.join() === acme.body.id, 'default scope reaches dave (Acme) too');
+    ok(await listed(B, gId, `?workspaceId=${wsId}`) && !(await listed(B, gId, '?workspaceId=null')), "bob: listed in Blackgate, not in his Personal");
+    ok(!(await listed(D, gId, `?workspaceId=${wsId}`)) && await listed(D, gId, `?workspaceId=${acme.body.id}`), 'dave: listed only in the workspace he shares');
+    ok(await listed(A, gId, '?workspaceId=null') && await listed(A, gId, `?workspaceId=${acme.body.id}`), 'alice: her generic session shows in Personal and each workspace');
+    ok((await api('GET', `/ai/last-active?workspaceId=${acme.body.id}`, undefined, D)).body.some((l: any) => l.sessionId === gId && l.task === 'Refactor the CLI repo'), 'last-active respects the scope');
+    await tool('presence_end', { session_id: gId, outcome: 'done', summary: 'ok' });
+
+    // "personal": owner only (all of alice's devices), never fanned out.
+    const p = await tool('presence_start', { task: 'Private errand', workspace: 'personal' });
+    const pId: string = p.data?.session_id;
+    ok(!p.isError && p.data?.scope === 'personal', 'workspace "personal" → private');
+    const pA = await got(wsA, pId);
+    ok(pA !== null && (await got(wsB, pId, 800)) === null && (await got(wsD, pId, 300)) === null, 'owner-only session: alice WS gets it, bob/dave do not');
+    ok(await listed(A, pId) && !(await listed(B, pId, '?userId=' + aliceId)) && !(await listed(D, pId, '?userId=' + aliceId)), 'owner-only session listed for alice only');
+    ok(!(await api('GET', '/ai/last-active', undefined, B)).body.some((l: any) => l.sessionId === pId), "teammates' last-active never shows a private session");
+    await tool('presence_end', { session_id: pId, outcome: 'done', summary: 'ok' });
+
+    // A workspace: its members only.
+    const w = await tool('presence_start', { task: 'Acme migration', workspace: 'acme' });
+    const wId: string = w.data?.session_id;
+    ok(!w.isError && w.data?.scope === 'Acme', 'workspace name → that workspace (fuzzy)');
+    ok((await got(wsD, wId)) !== null && (await got(wsB, wId, 800)) === null, 'workspace scope reaches Acme members only');
+    ok(await listed(D, wId) && !(await listed(B, wId, '?userId=' + aliceId)), 'workspace scope listing follows membership');
+    // Narrowing to personal tells dropped viewers it ended.
+    await tool('presence_update', { session_id: wId, status: 'Going quiet', workspace: 'personal' });
+    const gone = await wsD.wait((m) => m.t === 'aiPresenceUpdate' && m.session.id === wId && !!m.session.endedAt, 3000);
+    ok(gone?.t === 'aiPresenceUpdate' && gone.session.task === '', 'narrowing the scope ends it (redacted) for dropped viewers');
+    await tool('presence_end', { session_id: wId, outcome: 'done', summary: 'ok' });
+
+    // Not a member of the workspace: refused (MCP can't even resolve it; the REST relay gets 403).
+    const bad = await tool('presence_start', { task: 'Sneaky', workspace: 'Carolco' });
+    ok(bad.isError, 'MCP presence_start refuses a workspace you are not in');
+    const rest = await api('POST', '/ai/sessions', { session: { id: newId(), task: 'Sneaky', scope: 'workspace', workspaceId: carolco.body.id } }, A);
+    ok(rest.status === 403, `REST relay refuses a non-member workspace (${rest.status})`);
+    const relayed = await api('POST', '/ai/sessions', { session: { id: newId(), task: 'Desktop relay', agent: 'codex' } }, A);
+    ok(relayed.status === 200 && relayed.body.scope === 'all' && (await got(wsB, relayed.body.id)) !== null, 'REST relay (desktop page-less session) defaults to "all"');
+    ok((await api('POST', `/ai/sessions/${relayed.body.id}/end`, { outcome: 'done', summary: null }, A)).body?.endedAt > 0, 'REST relay end');
+    wsD.ws.close();
+  }
 
   // ── Notifications: assignment ─────────────────────────────────────────────
   console.log('  -- notifications');

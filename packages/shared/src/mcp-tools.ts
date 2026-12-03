@@ -5,7 +5,7 @@
 // Results are concise, LLM-friendly JSON: properties/options/views by NAME.
 // ─────────────────────────────────────────────────────────────────────────────
 import type {
-  AiAgentKind, AiLastActive, AiSession, AppNotification, WorkspaceRecord, WorkspaceRole,
+  AiAgentKind, AiLastActive, AiSession, AiSessionScope, AppNotification, WorkspaceRecord, WorkspaceRole,
   AnyRecord, Banner, BannerPreset, Color, DatabaseSchema, DateValue, FilterRule, HomeWidget, ID, Icon, Member, PageRecord,
   PropertyDef, PropertyType, PropertyValue, QuickAction, Role, SelectOption, SettingsRecord, SortRule, SpaceRecord, ViewDef,
   ViewType, WidgetType,
@@ -54,6 +54,8 @@ const propsArg = {
 const filtersArg = arr(obj({ property: S('Property name (or "title")'), op: E(FILTER_OPS, 'Comparison'), value: { description: 'Value: option name, number, date (ISO or "today"/"tomorrow"/"oneWeekFromNow"…), text, or user' } }, ['property', 'op']), 'Filters by property name');
 const sortsArg = arr(obj({ property: S('Property name'), direction: E(['asc', 'desc'], 'Direction', 'asc') }, ['property']), 'Sorts, first is primary');
 const markdownArg = S('Markdown body. Supports GFM tables/task lists, $math$, $$blocks$$, > [!NOTE] callouts, <details><summary> toggles, [[Page Title]] links, ```code```.');
+const wsFilterArg = S('Workspace name, "personal" or "all" (default all)');
+const scopeArg = S('Who sees it without a page: "all" (default: your workspaces), "personal" (only you) or a workspace name');
 const iconArg = S('Emoji ("🚀"), lucide icon name ("Rocket"), "lucide:Rocket", or an image URL');
 const viewShape = {
   name: S('View name'), type: E(VIEW_TYPES, 'Layout'), filters: filtersArg, filter_mode: E(['and', 'or'], 'How filters combine', 'and'),
@@ -83,7 +85,7 @@ const DEFS_CORE: McpToolDef[] = [
   D('delete_space', 'Delete a space and everything in it. Requires confirm: true.', { space_id: S('Space id'), confirm: B('Must be true') }, ['space_id', 'confirm']),
   D('join_space', 'Join a cloud space with an invite code (may need admin approval).', { invite_code: S('Invite code like ABCD-EFGH'), message: S('Optional note to the admins') }, ['invite_code']),
   D('leave_space', 'Leave a shared space.', { space_id: S('Space id') }, ['space_id']),
-  D('list_members', 'List members of a cloud space with their roles.', { space_id: S('Space id') }, ['space_id']),
+  D('list_members', 'Effective members of a cloud space with roles (incl. workspace access).', { space_id: S('Space id') }, ['space_id']),
   D('set_member_role', 'Change a member\'s role (admin+; only the owner can grant admin).', { space_id: S('Space id'), user: S('User id, username or name'), role: E(['admin', 'editor', 'viewer'], 'New role') }, ['space_id', 'user', 'role']),
   D('remove_member', 'Remove a member from a space.', { space_id: S('Space id'), user: S('User id, username or name') }, ['space_id', 'user']),
   D('list_join_requests', 'Pending join requests for a space (admin+).', { space_id: S('Space id') }, ['space_id']),
@@ -91,8 +93,8 @@ const DEFS_CORE: McpToolDef[] = [
   D('deny_join_request', 'Deny a join request.', { space_id: S('Space id'), user: S('User id, username or name of the requester') }, ['space_id', 'user']),
   D('rotate_invite_code', 'Generate a new invite code (the old one stops working).', { space_id: S('Space id') }, ['space_id']),
   // ── pages ──
-  D('search_pages', 'Full-text search over titles and content. Empty query returns recently edited pages.', { query: S('Search text'), space_id: S('Restrict to a space'), limit: I('Max results', 1, 50, 10), include_templates: B('Also include template pages (hidden by default)', false) }, ['query']),
-  D('list_pages', 'The page tree of a space (or below a parent), with ids, kinds and nesting. Database rows are summarized as counts.', { space_id: S('Space id (default: first space)'), parent_id: S('List below this page'), depth: I('Levels to expand', 1, 10, 3), include_templates: B('Also include template pages (hidden by default)', false) }),
+  D('search_pages', 'Full-text search over titles and content in Personal and all workspaces. Empty query returns recently edited pages.', { query: S('Search text'), space_id: S('Restrict to a space'), workspace: wsFilterArg, limit: I('Max results', 1, 50, 10), include_templates: B('Also include template pages (hidden by default)', false) }, ['query']),
+  D('list_pages', 'The page tree of a space (or below a parent), with ids, kinds and nesting; without one, every space (depth 1). Database rows are summarized as counts.', { space_id: S('Space id (default: all spaces)'), workspace: wsFilterArg, parent_id: S('List below this page'), depth: I('Levels to expand', 1, 10, 3), include_templates: B('Also include template pages (hidden by default)', false) }),
   D('get_page', 'Read a page as Markdown with metadata, row properties (by name) and children. For a database: schema summary and row count.', { page_id: S('Page id') }, ['page_id']),
   D('create_page', 'Create a page from Markdown. parent_id nests it; database_id (or a database parent) creates a row with properties by name.', { title: S('Title'), markdown: markdownArg, space_id: S('Space (default: parent\'s space or first space)'), parent_id: S('Parent page id'), database_id: S('Create as a row of this database'), icon: iconArg, properties: propsArg }, ['title']),
   D('update_page', 'Edit a page: title, icon, banner, width, font, and body Markdown with a mode (replace, append, prepend, insert_after_heading, replace_section).', {
@@ -127,13 +129,13 @@ const DEFS_CORE: McpToolDef[] = [
   D('add_row_template', 'Add a template for new rows ("New ▾" menu).', { database_id: S('Database id'), name: S('Template name'), icon: iconArg, properties: propsArg, markdown: markdownArg }, ['database_id', 'name']),
   D('delete_row_template', 'Delete a row template.', { database_id: S('Database id'), template: S('Template name or id') }, ['database_id', 'template']),
   // ── rows ──
-  D('query_database', 'Query rows. Filters/sorts by property name; optionally start from a saved view. Values are human-readable.', { database_id: S('Database id'), view: S('Saved view name to apply first'), filters: filtersArg, match: E(['all', 'any'], 'Combine filters', 'all'), sorts: sortsArg, limit: I('Max rows', 1, 500, 50), include_content: B('Include each row body as Markdown', false), include_templates: B('Also include template pages (hidden by default)', false) }, ['database_id']),
+  D('query_database', 'Query rows. Filters/sorts by property name; optionally start from a saved view. Values are human-readable.', { database_id: S('Database id'), workspace: S('Narrow a database name: workspace or "personal"'), view: S('Saved view name to apply first'), filters: filtersArg, match: E(['all', 'any'], 'Combine filters', 'all'), sorts: sortsArg, limit: I('Max rows', 1, 500, 50), include_content: B('Include each row body as Markdown', false), include_templates: B('Also include template pages (hidden by default)', false) }, ['database_id']),
   D('create_database_row', 'Add a row. Properties by name; options matched by name (created when missing); people by username/name.', { database_id: S('Database id'), title: S('Row title'), properties: propsArg, markdown: markdownArg, template: S('Row template name to start from') }, ['database_id', 'title']),
   D('update_database_row', 'Update a row: title, properties by name, body.', { row_id: S('Row id'), title: S('New title'), properties: propsArg, markdown: markdownArg, mode: E(['replace', 'append', 'prepend'], 'Body mode', 'replace') }, ['row_id']),
   D('bulk_update_rows', 'Set properties on every row matching the filters (e.g. move all "Todo" items to "Doing").', { database_id: S('Database id'), filters: filtersArg, match: E(['all', 'any'], 'Combine filters', 'all'), properties: propsArg, limit: I('Safety cap', 1, 2000, 500) }, ['database_id', 'properties']),
   D('delete_database_row', 'Move a row to the trash.', { row_id: S('Row id') }, ['row_id']),
   // ── tasks ──
-  D('list_tasks', 'Tasks across all databases with due/done/status properties.', { filter: E(['overdue', 'today', 'upcoming', 'open', 'done', 'all'], 'Which tasks', 'open'), days: I('Window for upcoming', 1, 365, 7), space_id: S('Restrict to a space'), limit: I('Max', 1, 200, 50) }),
+  D('list_tasks', 'Tasks across all databases (Personal and all workspaces) with due/done/status properties.', { filter: E(['overdue', 'today', 'upcoming', 'open', 'done', 'all'], 'Which tasks', 'open'), days: I('Window for upcoming', 1, 365, 7), space_id: S('Restrict to a space'), workspace: wsFilterArg, limit: I('Max', 1, 200, 50) }),
   D('create_task', 'Create a task in the Inbox database (Settings) or a given database.', { title: S('Task title'), database_id: S('Target database (default: inbox)'), due: S('Due date (ISO or natural language)'), priority: S('Priority option name'), status: S('Status option name'), assignee: S('User'), markdown: markdownArg, properties: propsArg }, ['title']),
   D('complete_task', 'Mark a task done (or undone).', { task_id: S('Row id'), done: B('Done', true) }, ['task_id']),
   // ── assets, icons, banners ──
@@ -345,12 +347,15 @@ const TOOLS_CORE = {
     const q = optStr(a.query) ?? '';
     const limit = clampInt(a.limit, 1, 50, 10);
     const spaceId = optStr(a.space_id);
+    const wf = await wsFilterSpaces(s, a.workspace);
+    const inScope = (sid: string) => (!spaceId || sid === spaceId) && (!wf.spaceIds || wf.spaceIds.has(sid));
+    const loc = await locator(s);
     if (!q.trim()) {
-      const live = (await s.query({ type: 'page', spaceId })).filter(isLivePage);
+      const live = (await s.query({ type: 'page', spaceId })).filter((p): p is PageRecord => isLivePage(p) && inScope(p.spaceId));
       const pages = (wantTemplates(a) ? live : withoutTemplates(live)).sort((x, y) => y.updatedAt - x.updatedAt).slice(0, limit);
-      return { results: pages.map((p) => ({ ...brief(p), snippet: snippet(p) })) };
+      return { results: pages.map((p) => ({ ...brief(p), where: loc(p.spaceId), snippet: snippet(p) })) };
     }
-    let hits = (await s.search(q, limit * 3)).filter((h) => !spaceId || h.spaceId === spaceId);
+    let hits = (await s.search(q, limit * 3)).filter((h) => inScope(h.spaceId));
     if (!wantTemplates(a)) {
       const spaceIds = [...new Set(hits.map((h) => h.spaceId))];
       const hidden = new Set<string>();
@@ -367,7 +372,7 @@ const TOOLS_CORE = {
     return {
       results: hits.map((h, i) => {
         const r = recs[i];
-        return { id: h.id, title: h.title || 'Untitled', kind: r && r.type === 'page' ? r.kind : undefined, space_id: h.spaceId, parent_id: r && r.type === 'page' ? r.parentId : undefined, snippet: h.snippet };
+        return { id: h.id, title: h.title || 'Untitled', kind: r && r.type === 'page' ? r.kind : undefined, space_id: h.spaceId, where: loc(h.spaceId), parent_id: r && r.type === 'page' ? r.parentId : undefined, snippet: h.snippet };
       }),
     };
   },
@@ -375,7 +380,18 @@ const TOOLS_CORE = {
   async list_pages(a, s) {
     const parentId = optStr(a.parent_id);
     const parent = parentId ? await mustPage(s, parentId) : null;
-    const spaceId = parent?.spaceId ?? optStr(a.space_id) ?? (await defaultSpace(s)).id;
+    const spaceId = parent?.spaceId ?? optStr(a.space_id);
+    if (!spaceId) {
+      // No space: every space in Personal and all workspaces (or the `workspace` filter), shallow by default.
+      const wf = await wsFilterSpaces(s, a.workspace);
+      const spaces = (await liveSpaces(s)).filter((x) => !wf.spaceIds || wf.spaceIds.has(x.id));
+      if (!spaces.length) throw new McpToolError('No spaces yet. Create one with create_space.');
+      const loc = await locator(s);
+      const d = a.depth === undefined ? 1 : clampInt(a.depth, 1, 10, 1);
+      const out: unknown[] = [];
+      for (const sp of spaces) out.push({ where: loc(sp.id), space_id: sp.id, pages: ((await TOOLS.list_pages({ ...a, space_id: sp.id, depth: d }, s)) as { pages: unknown[] }).pages });
+      return { spaces: out };
+    }
     const depth = clampInt(a.depth, 1, 10, 3);
     const ctx = await spaceContext(s, spaceId);
     const visible = wantTemplates(a) ? ctx.pages : withoutTemplates(ctx.pages);
@@ -862,7 +878,9 @@ const TOOLS_CORE = {
     const days = clampInt(a.days, 1, 365, 7);
     const limit = clampInt(a.limit, 1, 200, 50);
     const spaceFilter = optStr(a.space_id);
-    const spaces = (await liveSpaces(s)).filter((x) => !spaceFilter || x.id === spaceFilter);
+    const wf = await wsFilterSpaces(s, a.workspace);
+    const loc = await locator(s);
+    const spaces = (await liveSpaces(s)).filter((x) => (!spaceFilter || x.id === spaceFilter) && (!wf.spaceIds || wf.spaceIds.has(x.id)));
     const now = new Date();
     const sod = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const eod = sod + 86_400_000;
@@ -884,7 +902,7 @@ const TOOLS_CORE = {
             filter === 'all' ? true : filter === 'done' ? done : done ? false : filter === 'open' ? true : due === null ? false :
             filter === 'overdue' ? due < sod : filter === 'today' ? due >= sod && due < eod : due >= eod && due < horizon;
           if (!keep) continue;
-          const t: Record<string, unknown> = { id: row.id, title: row.title || 'Untitled', database: db.title || 'Untitled', database_id: db.id, space: sp.name, done };
+          const t: Record<string, unknown> = { id: row.id, title: row.title || 'Untitled', database: db.title || 'Untitled', database_id: db.id, space: sp.name, where: loc(sp.id), done };
           if (dv) t.due = dateOut(dv, roles.due);
           if (roles.status) t.status = humanValue(roles.status, row.props[roles.status.id], row);
           if (roles.priority) { const v = humanValue(roles.priority, row.props[roles.priority.id], row); if (v != null) t.priority = v; }
@@ -1622,8 +1640,10 @@ async function resolveRequester(cap: NonNullable<RecordSource['spaces']>, spaceI
   if (!hit) throw new McpToolError(`No pending request from "${who}".`, 'not_found');
   return hit.userId;
 }
+/** Effective members: implicit (workspace) access is marked `via: "workspace"` instead of a join date. */
 function memberOut(m: Member) {
-  return { user_id: m.userId, username: m.user?.username, name: m.user?.name, role: m.role, joined_at: iso(m.joinedAt) };
+  const ws = m.via === 'workspace';
+  return { user_id: m.userId, username: m.user?.username, name: m.user?.name, role: m.role, via: ws ? 'workspace' : undefined, joined_at: ws ? undefined : iso(m.joinedAt) };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1899,14 +1919,14 @@ const DEFS_WAVE2: McpToolDef[] = [
   D('switch_workspace', 'Switch the app\'s active workspace (or "personal").', { workspace: S('Workspace id/name, or "personal"') }, ['workspace']),
   // AI presence & tasks
   D('whoami', 'Who you act for, their workspaces, the detected AI client, and endpoint capabilities. Call once at the start.'),
-  D('presence_start', 'Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.', { task: S('The overall job, <=120 chars, e.g. "Fix: login loops on expired token"'), status: S('What you are doing right now, present tense, <=80 chars'), page_id: S('Page/row being worked on'), agent: E(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other'], 'Your agent kind (auto-detected when omitted)'), model: S('Your model id, e.g. claude-opus-5-5'), project: S('Repo/project name (never a full path)'), branch: S('Git branch') }, ['task']),
-  D('presence_update', 'Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).', { session_id: S('Default: your current session'), status: S('Present tense, <=80 chars'), phase: E(['starting', 'working', 'testing', 'waiting', 'finishing'], 'Phase'), progress: { type: 'number', minimum: 0, maximum: 1, description: '0..1 if known' }, page_id: S('Switch to another page/row') }, ['status']),
+  D('presence_start', 'Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.', { task: S('The overall job, <=120 chars, e.g. "Fix: login loops on expired token"'), status: S('What you are doing right now, present tense, <=80 chars'), page_id: S('Page/row being worked on'), agent: E(['claude-code', 'codex', 'cursor', 'gemini-cli', 'claude-desktop', 'other'], 'Your agent kind (auto-detected when omitted)'), model: S('Your model id, e.g. claude-opus-5-5'), project: S('Repo/project name (never a full path)'), branch: S('Git branch'), workspace: scopeArg }, ['task']),
+  D('presence_update', 'Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).', { session_id: S('Default: your current session'), status: S('Present tense, <=80 chars'), phase: E(['starting', 'working', 'testing', 'waiting', 'finishing'], 'Phase'), progress: { type: 'number', minimum: 0, maximum: 1, description: '0..1 if known' }, page_id: S('Switch to another page/row'), workspace: scopeArg }, ['status']),
   D('presence_end', 'End your session (finish_task does this for you).', { session_id: S('Default: your current session'), outcome: E(['done', 'implemented_untested', 'bugged', 'blocked', 'abandoned'], 'Outcome'), summary: S('One-line result') }, ['outcome']),
-  D('list_ai_activity', 'AI agents working now (yours and teammates\') plus each person+agent\'s last activity ("Maya\'s Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).', { workspace: wsArg, space: S('Space id or name'), page: S('Page id'), user: S('Person (username, name, id or "me")'), history: B('Include ended sessions, newest first', false), limit: I('Max history sessions', 1, 200, 30) }),
+  D('list_ai_activity', 'AI agents working now (yours and teammates\') plus each person+agent\'s last activity ("Maya\'s Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).', { workspace: wsFilterArg, space: S('Space id or name'), page: S('Page id'), user: S('Person (username, name, id or "me")'), history: B('Include ended sessions, newest first', false), limit: I('Max history sessions', 1, 200, 30) }),
   D('claim_task', 'Start working on a task: assigns it to the user you work for, sets status to In progress, adds a note, and links your presence session. Refuses if another AI is on it (unless force).', { task: taskArg, space: S('Space id/name to search in'), database: S('Database id/name to search in'), model: S('Your model id (shown on the live indicator)'), session_id: S('Presence session (default: started automatically)'), force: B('Claim even if another AI is working on it', false) }, ['task']),
   D('finish_task', 'Finish a task: picks the status matching the outcome (Done/Fixed ONLY when outcome is done; implemented_untested → "Implemented – untested"/In review; bugged → "Implemented – bugged"/"Reopened"; blocked → Blocked), appends a summary note, ends the presence session.', { task: taskArg, outcome: E(OUTCOMES, 'Honest outcome. Use done ONLY if tests pass and the user\'s criteria are met.'), summary: S('What was done / what is wrong'), session_id: S('Presence session (default: yours)'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'outcome', 'summary']),
   D('add_task_note', 'Append a timestamped note to a task\'s body.', { task: taskArg, markdown: markdownArg, session_id: S('Your presence session (for the label)'), space: S('Space to search in'), database: S('Database to search in') }, ['task', 'markdown']),
-  D('find_work', 'Smart entry point for "what\'s the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.', { query: S('Free text, e.g. "golf" or "bugs on golf"'), space: S('Space id/name'), workspace: wsArg, database: S('Database id/name'), kind: E(['todo', 'bugs', 'any'], 'Task lists or bug trackers', 'any'), mine_only: B('Only tasks assigned to the user', false), status: E(['open', 'inProgress', 'all'], 'Which tasks', 'open'), limit: I('Max rows', 1, 300, 60), include_templates: B('Also include template pages (hidden by default)', false) }),
+  D('find_work', 'Smart entry point for "what\'s the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases across Personal and all workspaces, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.', { query: S('Free text, e.g. "golf" or "bugs on golf"'), space: S('Space id/name'), workspace: wsFilterArg, database: S('Database id/name'), kind: E(['todo', 'bugs', 'any'], 'Task lists or bug trackers', 'any'), mine_only: B('Only tasks assigned to the user', false), status: E(['open', 'inProgress', 'all'], 'Which tasks', 'open'), limit: I('Max rows', 1, 300, 60), include_templates: B('Also include template pages (hidden by default)', false) }),
   // notifications
   D('list_notifications', 'Your notifications (newest first).', { unread_only: B('Only unread', false), limit: I('Max', 1, 100, 20) }),
   D('mark_notifications_read', 'Mark notifications read.', { ids: arr(S('Notification id'), 'Ids; omit with all=true'), all: B('Mark everything read') }),
@@ -2054,6 +2074,42 @@ async function workspaceNames(s: RecordSource): Promise<Map<string, string>> {
   if (!s.workspaces) return new Map();
   try { const { workspaces } = await s.workspaces.list(); return new Map(workspaces.map((w) => [w.id, w.name])); } catch { return new Map(); }
 }
+/** Terse "where it lives" label for a space: "[Blackgate › Golf app]" / "[Personal › Tasks]". */
+async function locator(s: RecordSource): Promise<(spaceId: string | null | undefined) => string | undefined> {
+  const [spaces, wsNames] = await Promise.all([liveSpaces(s), workspaceNames(s)]);
+  const byId = new Map(spaces.map((x) => [x.id, x]));
+  return (id) => {
+    if (!id) return undefined;
+    if (id.startsWith('user:')) return '[Personal]';
+    const sp = byId.get(id);
+    return sp ? `[${sp.workspaceId ? wsNames.get(sp.workspaceId) ?? 'Workspace' : 'Personal'} › ${sp.name}]` : undefined;
+  };
+}
+const isPersonalKey = (k: string) => /^(personal|private|me|mine)$/i.test(k.trim());
+const isAllKey = (k: string) => /^(all|any|everywhere|\*)$/i.test(k.trim());
+/** `workspace` filter of read ops. No spaceIds = everywhere (Personal + every workspace). */
+async function wsFilterSpaces(s: RecordSource, key: unknown): Promise<{ spaceIds?: Set<string>; wsId?: ID | null; label?: string }> {
+  const k = optStr(key);
+  if (!k || isAllKey(k)) return {};
+  const spaces = await liveSpaces(s);
+  if (isPersonalKey(k)) return { spaceIds: new Set(spaces.filter((x) => !x.workspaceId).map((x) => x.id)), wsId: null, label: 'Personal' };
+  const { ws } = await resolveWorkspace(s, k);
+  return { spaceIds: new Set(spaces.filter((x) => x.workspaceId === ws.id).map((x) => x.id)), wsId: ws.id, label: ws.name };
+}
+/** Visibility of a page-less presence session from its `workspace` arg: "all" (default) | "personal" (owner only) | a workspace. */
+async function presenceScope(s: RecordSource, key: unknown): Promise<{ scope: AiSessionScope; workspaceId: ID | null }> {
+  const k = optStr(key);
+  if (!k || isAllKey(k)) return { scope: 'all', workspaceId: null };
+  if (isPersonalKey(k)) return { scope: 'owner', workspaceId: null };
+  return { scope: 'workspace', workspaceId: (await resolveWorkspace(s, k)).ws.id };
+}
+/** Where a session shows: its page's space, else its scope. */
+function sessionWhere(x: { spaceId: string | null; workspaceId: ID | null; scope?: AiSessionScope }, loc: (id: string | null) => string | undefined, wsNames: Map<string, string>): string | undefined {
+  if (x.spaceId) return loc(x.spaceId);
+  if (x.scope === 'all') return '[all workspaces]';
+  if (x.workspaceId) return `[${wsNames.get(x.workspaceId) ?? 'workspace'}]`;
+  return x.scope === 'owner' || x.scope === undefined ? '[private]' : undefined;
+}
 async function myName(s: RecordSource): Promise<{ name: string; avatar: ID | null }> {
   if (s.profile) { try { const u = await s.profile.get(); return { name: u.name || u.username, avatar: u.avatarAssetId }; } catch { /* ignore */ } }
   return { name: 'You', avatar: null };
@@ -2071,16 +2127,24 @@ async function sessionGet(s: RecordSource, id: string | undefined): Promise<AiSe
   if (hit) sessions.set(id, hit);
   return hit;
 }
-async function locate(s: RecordSource, pageId: ID | null): Promise<{ spaceId: string | null; workspaceId: ID | null }> {
+/** A page implies its space/workspace and scope 'workspace' (overrides the `workspace` arg). */
+async function locate(s: RecordSource, pageId: ID | null): Promise<{ spaceId: string | null; workspaceId: ID | null; scope?: AiSessionScope }> {
   if (!pageId) return { spaceId: null, workspaceId: null };
   const p = await s.get(pageId);
   if (!p || p.type !== 'page') return { spaceId: null, workspaceId: null };
   const sp = (await s.get(p.spaceId)) as SpaceRecord | null;
-  return { spaceId: p.spaceId, workspaceId: sp?.workspaceId ?? null };
+  return { spaceId: p.spaceId, workspaceId: sp?.workspaceId ?? null, scope: 'workspace' };
 }
 async function activeOn(s: RecordSource, pageId: ID): Promise<AiSession[]> {
   if (!s.presence) return [];
   try { return (await s.presence.list({ pageId })).filter((x) => !x.endedAt); } catch { return []; }
+}
+/** "all" | "personal" | workspace name | "page" — what presence_start/update report back. */
+async function scopeOut(s: RecordSource, x: AiSession): Promise<string> {
+  if (x.pageId) return 'page';
+  if (x.scope === 'all') return 'all';
+  if (x.scope === 'workspace' && x.workspaceId) return (await workspaceNames(s)).get(x.workspaceId) ?? x.workspaceId;
+  return 'personal';
 }
 function sessionOut(x: AiSession) {
   return { session_id: x.id, who: x.userName, agent: x.agentLabel, model: x.model, task: x.task, status: x.status, phase: x.phase, progress: x.progress ?? undefined, page_id: x.pageId ?? undefined, project: x.project ?? undefined, branch: x.branch ?? undefined, running_min: Math.round((Date.now() - x.startedAt) / 60000), steps: x.steps };
@@ -2345,21 +2409,21 @@ const TOOLS_WAVE2 = {
     const cap = need(s.presence, 'AI presence is not available on this endpoint.');
     const pageId = optStr(a.page_id) ?? null;
     if (pageId) await mustPage(s, pageId);
-    const loc = await locate(s, pageId);
+    const loc = pageId ? await locate(s, pageId) : { spaceId: null, ...(await presenceScope(s, a.workspace)) };
     const ag = agentOf(s, a.agent);
     const me = await myName(s);
     const t = Date.now();
     const sess: AiSession = {
       id: newId(), userId: s.userId, userName: me.name, userAvatarAssetId: me.avatar, agent: ag.agent, agentLabel: ag.label,
       model: clean(optStr(a.model) ?? 'unknown model', 60), status: clean(optStr(a.status) ?? 'Working', 80), task: clean(reqStr(a.task, 'task'), 120),
-      pageId, spaceId: loc.spaceId, workspaceId: loc.workspaceId,
+      pageId, spaceId: loc.spaceId, workspaceId: loc.workspaceId, scope: loc.scope ?? 'workspace',
       project: optStr(a.project) ? clean(String(a.project), 60) : null, branch: optStr(a.branch) ? clean(String(a.branch), 80) : null,
       phase: 'starting', progress: null, steps: 0, startedAt: t, updatedAt: t, endedAt: null, outcome: null, summary: null,
     };
     const saved = await cap.upsert(sess);
     sessions.set(saved.id, saved);
     autoSessions.set(clientKey(s), saved.id);
-    return { session_id: saved.id, agent: saved.agentLabel };
+    return { session_id: saved.id, agent: saved.agentLabel, scope: await scopeOut(s, saved) };
   },
   async presence_update(a, s) {
     const cap = need(s.presence, 'AI presence is not available on this endpoint.');
@@ -2369,9 +2433,10 @@ const TOOLS_WAVE2 = {
     if (typeof a.phase === 'string' && ['starting', 'working', 'testing', 'waiting', 'finishing'].includes(a.phase)) next.phase = a.phase as AiSession['phase'];
     if (typeof a.progress === 'number') next.progress = Math.max(0, Math.min(1, a.progress));
     if (optStr(a.page_id) && a.page_id !== cur.pageId) { await mustPage(s, String(a.page_id)); next.pageId = String(a.page_id); Object.assign(next, await locate(s, next.pageId)); }
+    else if (optStr(a.workspace) && !next.pageId) Object.assign(next, await presenceScope(s, a.workspace));
     const saved = await cap.upsert(next);
     sessions.set(saved.id, saved);
-    return { ok: true, steps: saved.steps };
+    return { ok: true, steps: saved.steps, scope: optStr(a.workspace) ? await scopeOut(s, saved) : undefined };
   },
   async presence_end(a, s) {
     const cap = need(s.presence, 'AI presence is not available on this endpoint.');
@@ -2386,7 +2451,9 @@ const TOOLS_WAVE2 = {
   async list_ai_activity(a, s) {
     const cap = need(s.presence, 'AI presence is not available on this endpoint.');
     const filter: { workspaceId?: ID | null; spaceId?: string; pageId?: ID } = {};
-    if (optStr(a.workspace)) filter.workspaceId = /^personal$/i.test(String(a.workspace)) ? null : (await resolveWorkspace(s, String(a.workspace))).ws.id;
+    const wk = optStr(a.workspace);
+    if (wk && !isAllKey(wk)) filter.workspaceId = isPersonalKey(wk) ? null : (await resolveWorkspace(s, wk)).ws.id;
+    const [loc, wsNames] = await Promise.all([locator(s), workspaceNames(s)]);
     if (optStr(a.space)) { const sp = await findSpaceByKey(s, String(a.space)); if (!sp) throw new McpToolError(`No space "${String(a.space)}".`, 'not_found'); filter.spaceId = sp.id; }
     if (optStr(a.page)) filter.pageId = String(a.page);
     const userKey = optStr(a.user);
@@ -2397,8 +2464,8 @@ const TOOLS_WAVE2 = {
       if (!titles.has(pageId)) { const p = await s.get(pageId); titles.set(pageId, p && p.type === 'page' ? p.title || 'Untitled' : ''); }
       return titles.get(pageId) || undefined;
     };
-    const list = (await cap.list(filter)).filter((x) => !x.endedAt && matchUser(x.userId, x.userName));
-    const active = await Promise.all(list.map(async (x) => ({ ...sessionOut(x), page: await titleOf(x.pageId), yours: x.userId === s.userId || undefined })));
+    const list = (await cap.list({ ...filter, everyone: true })).filter((x) => !x.endedAt && matchUser(x.userId, x.userName));
+    const active = await Promise.all(list.map(async (x) => ({ ...sessionOut(x), page: await titleOf(x.pageId), where: sessionWhere(x, loc, wsNames), yours: x.userId === s.userId || undefined })));
     let last: AiLastActive[] = [];
     try { last = await cap.lastActive({ workspaceId: filter.workspaceId }); } catch { /* endpoint without lastActive */ }
     last = last.filter((x) => matchUser(x.userId, x.userName) && (!filter.spaceId || x.spaceId === filter.spaceId) && (!filter.pageId || x.pageId === filter.pageId))
@@ -2412,7 +2479,7 @@ const TOOLS_WAVE2 = {
         : `${who} ${x.agentLabel}: last active ${ago(x.lastActiveAt)} on ${what}${x.outcome ? ` → ${x.outcome}` : ''}`;
       return {
         line, who: x.userName, agent: x.agentLabel, model: x.model, active: x.active || undefined, when: ago(x.lastActiveAt), at: iso(x.lastActiveAt),
-        task: x.task || undefined, page, page_id: x.pageId ?? undefined, outcome: x.outcome ?? undefined, summary: x.summary ?? undefined, yours: x.userId === s.userId || undefined,
+        task: x.task || undefined, page, page_id: x.pageId ?? undefined, where: x.task || x.pageId ? sessionWhere(x, loc, wsNames) : undefined, outcome: x.outcome ?? undefined, summary: x.summary ?? undefined, yours: x.userId === s.userId || undefined,
       };
     }));
     const out: Record<string, unknown> = { active, lastActive };
@@ -2522,11 +2589,12 @@ const TOOLS_WAVE2 = {
     if (kind === 'any' && /\b(bugs?|issues?)\b/i.test(q)) { kind = 'bugs'; words = q.replace(/\b(bugs?|issues?)\b/gi, ' '); }
     else if (kind === 'any' && /\b(todos?|tasks?)\b/i.test(q)) { kind = 'todo'; words = q.replace(/\b(todos?|tasks?)\b/gi, ' '); }
     words = words.replace(/\b(do|the|on|in|for|what'?s|whats|show|me|my|list|open|all|fix)\b/gi, ' ').replace(/[?!.]/g, ' ').replace(/\s+/g, ' ').trim();
-    const spaces = await liveSpaces(s);
+    const loc = await locator(s);
     let spaceIds: Set<string> | undefined;
     const scope: string[] = [];
     if (optStr(a.space)) { const sp = await findSpaceByKey(s, String(a.space)); if (!sp) throw new McpToolError(`No space "${String(a.space)}".`, 'not_found'); spaceIds = new Set([sp.id]); scope.push(`space ${sp.name}`); }
-    if (optStr(a.workspace)) { const { ws } = await resolveWorkspace(s, String(a.workspace)); spaceIds = new Set(spaces.filter((x) => x.workspaceId === ws.id).map((x) => x.id)); scope.push(`workspace ${ws.name}`); }
+    const wf = await wsFilterSpaces(s, a.workspace);
+    if (wf.spaceIds) { spaceIds = spaceIds ? new Set([...spaceIds].filter((id) => wf.spaceIds!.has(id))) : wf.spaceIds; scope.push(`workspace ${wf.label}`); }
     const { dbs: all, pages } = await taskDatabases(s, { spaceIds, kind, includeTemplates: wantTemplates(a) });
     let dbs = all;
     if (optStr(a.database)) {
@@ -2538,16 +2606,31 @@ const TOOLS_WAVE2 = {
     }
     if (words && !optStr(a.space) && !optStr(a.database)) {
       const wsNames = await workspaceNames(s);
-      const scored = dbs.map((d) => ({ d, sc: Math.max(fuzzy(words, d.space.name), fuzzy(words, d.db.title), d.space.workspaceId ? fuzzy(words, wsNames.get(d.space.workspaceId) ?? '') : 0) }));
+      const scored = dbs.map((d) => {
+        const w = d.space.workspaceId ? fuzzy(words, wsNames.get(d.space.workspaceId) ?? '') : 0;
+        return { d, w, sc: Math.max(fuzzy(words, d.space.name), fuzzy(words, d.db.title), w) };
+      });
       const best = Math.max(0, ...scored.map((x) => x.sc));
-      if (best > 0) { dbs = scored.filter((x) => x.sc >= Math.min(best, 50)).map((x) => x.d); scope.push(`matching "${words}"`); }
+      if (best > 0) {
+        let hits = scored.filter((x) => x.sc >= Math.min(best, 50));
+        // A space/database name matched in several places (Personal and a workspace, or two workspaces):
+        // one exact name wins; otherwise list the candidates instead of guessing. A workspace-name match is a deliberate union.
+        if (!hits.some((x) => x.w === best)) {
+          const exact = new Set(hits.filter((x) => x.sc === 100).map((x) => x.d.space.id));
+          if (exact.size === 1) hits = hits.filter((x) => exact.has(x.d.space.id));
+          else if (new Set(hits.map((x) => x.d.space.workspaceId ?? '')).size > 1) {
+            return { ambiguous: words, candidates: [...new Set(hits.map((x) => x.d.space.id))].map((id) => loc(id)), hint: 'Pass space or workspace (name or "personal").' };
+          }
+        }
+        dbs = hits.map((x) => x.d); scope.push(`matching "${words}"`);
+      }
     }
     const statusFilter = (optStr(a.status) ?? 'open') as 'open' | 'inProgress' | 'all';
     const mine = a.mine_only === true;
     const active = new Map<string, AiSession>();
     const lastAi = new Map<string, AiSession>();
     if (s.presence) {
-      try { for (const x of await s.presence.list({})) if (!x.endedAt && x.pageId) active.set(x.pageId, x); } catch { /* ignore */ }
+      try { for (const x of await s.presence.list({ everyone: true })) if (!x.endedAt && x.pageId) active.set(x.pageId, x); } catch { /* ignore */ }
       try {
         for (const x of await s.presence.list({ history: true, limit: 500 })) {
           if (!x.endedAt || !x.pageId) continue;
@@ -2573,7 +2656,7 @@ const TOOLS_WAVE2 = {
         const pri = priOpt ? d.roles.priority!.options!.indexOf(priOpt) : -1;
         const dv = d.roles.due ? asDate(row.props[d.roles.due.id]) : null;
         const ai = active.get(row.id);
-        const item: Record<string, unknown> = { id: row.id, title: row.title || 'Untitled', database: d.db.title, space: d.space.name };
+        const item: Record<string, unknown> = { id: row.id, title: row.title || 'Untitled', database: d.db.title, space: d.space.name, where: loc(d.space.id) };
         if (opt) item.status = opt.name;
         if (priOpt) item.priority = priOpt.name;
         if (dv) { item.due = dateOut(dv, d.roles.due); if (!done && dv.start < sod) item.overdue = true; }
@@ -2589,7 +2672,7 @@ const TOOLS_WAVE2 = {
     for (const x of rows.slice(0, limit)) (groups.get(x.group) ?? groups.set(x.group, []).get(x.group)!).push(x.r);
     return {
       scope: scope.join(', ') || 'all task databases', kind,
-      databases: dbs.map((d) => `${d.db.title} (${d.space.name})`),
+      databases: dbs.map((d) => `${d.db.title} ${loc(d.space.id)}`),
       total: rows.length, returned: Math.min(rows.length, limit),
       groups: [...groups].map(([status, tasks]) => ({ status, count: tasks.length, tasks })),
       hint: rows.length ? undefined : dbs.length ? 'No matching open tasks.' : 'No task databases matched. Try list_spaces, or create_database with template "todo"/"bugs".',
@@ -2980,6 +3063,7 @@ const ARG_ALIASES: Record<string, string[]> = {
   due_date: ['due'], date: ['due'],
 };
 const GENERIC_ARGS = new Set(['fields', 'full', 'json', 'limit']);
+const WS_SCOPED_OPS = new Set<string>(['find_work', 'list_tasks', 'search_pages', 'query_database', 'list_pages', 'list_ai_activity']);
 const SPECIAL_REFS = new Set(['home', 'root', 'none', 'null', 'personal', 'me', 'all']);
 const PAGE_KEYS = new Set(['page_id', 'parent_id', 'row_id', 'task_id', 'target_id', 'before_id', 'after_id', 'database_id', 'page']);
 const SPACE_KEYS = new Set(['space_id', 'space']);
@@ -3010,18 +3094,25 @@ async function ctxPages(s: RecordSource, c: Ctx) {
   if (!c.pages) { c.pages = []; for (const sp of c.spaces) for (const r of await s.query({ type: 'page', spaceId: sp.id })) if (isLivePage(r)) c.pages.push(r); }
   return c.pages;
 }
-async function resolveSpaceRef(s: RecordSource, v: string, c: Ctx): Promise<string> {
+async function resolveSpaceRef(s: RecordSource, v: string, c: Ctx, within?: Set<string>): Promise<string> {
   if (v.startsWith('user:')) return v;
   const rec = await s.get(v);
   if (rec?.type === 'space') return v;
   c.spaces ??= await liveSpaces(s);
+  const pool = within ? c.spaces.filter((x) => within.has(x.id)) : c.spaces;
   const lv = v.toLowerCase();
-  const hit = c.spaces.find((x) => x.name.toLowerCase() === lv) ?? c.spaces.map((x) => ({ x, sc: fuzzy(v, x.name) })).filter((y) => y.sc >= 50).sort((a, b) => b.sc - a.sc)[0]?.x;
-  if (hit) return hit.id;
-  const near = nearest(v, c.spaces, (x) => x.name);
+  const exact = pool.filter((x) => x.name.toLowerCase() === lv);
+  const scored = exact.length ? exact.map((x) => ({ x, sc: 100 })) : pool.map((x) => ({ x, sc: fuzzy(v, x.name) })).filter((y) => y.sc >= 50).sort((a, b) => b.sc - a.sc);
+  const ties = scored.filter((y) => y.sc === scored[0]?.sc);
+  if (ties.length === 1) return ties[0]!.x.id;
+  if (ties.length > 1) {
+    const loc = await locator(s);
+    throw new McpToolError(`'${v}' matches several spaces: ${ties.slice(0, 5).map((y) => `${shortId(s, y.x.id)} ${loc(y.x.id)}`).join('; ')}. Pass workspace or the id.`);
+  }
+  const near = nearest(v, pool, (x) => x.name);
   throw new McpToolError(near ? `no space matching '${v}' — did you mean '${near.name}'?` : `no space matching '${v}'. Spaces: ${c.spaces.slice(0, 8).map((x) => x.name).join(', ') || 'none'}.`, 'not_found');
 }
-async function resolvePageRef(s: RecordSource, key: string, v: string, scopeSpace: string | undefined, c: Ctx): Promise<string> {
+async function resolvePageRef(s: RecordSource, key: string, v: string, scopeSpace: string | undefined, c: Ctx, within?: Set<string>): Promise<string> {
   if (SPECIAL_REFS.has(v.toLowerCase())) return v;
   if (await s.get(v)) return v;
   const pages = await ctxPages(s, c);
@@ -3029,18 +3120,22 @@ async function resolvePageRef(s: RecordSource, key: string, v: string, scopeSpac
   const isRow = (p: PageRecord) => !!p.parentId && byId.get(p.parentId)?.kind === 'database';
   let pool = key === 'database_id' ? pages.filter((p) => p.kind === 'database') : key === 'row_id' || key === 'task_id' ? pages.filter(isRow) : pages;
   if (scopeSpace && key === 'database_id') pool = pool.filter((p) => p.spaceId === scopeSpace);
+  else if (within) pool = pool.filter((p) => within.has(p.spaceId));
   if (key === 'target_id') { const sp = (c.spaces ?? []).find((x) => x.name.toLowerCase() === v.toLowerCase()); if (sp) return sp.id; }
   const noun = key === 'database_id' ? 'database' : isRowKey(key) ? 'task/row' : 'page';
-  const amb = (list: PageRecord[]) => new McpToolError(`'${v}' matches several ${noun}s: ${list.slice(0, 5).map((p) => `${shortId(s, p.id)} ${p.title || 'Untitled'}`).join('; ')}. Pass the id.`);
+  const amb = async (list: PageRecord[]) => {
+    const loc = await locator(s);
+    return new McpToolError(`'${v}' matches several ${noun}s: ${list.slice(0, 5).map((p) => `${shortId(s, p.id)} ${p.title || 'Untitled'} ${loc(p.spaceId) ?? ''}`.trim()).join('; ')}. Pass the id (or workspace).`);
+  };
   const lv = v.trim().toLowerCase();
   const exact = pool.filter((p) => (p.title || '').toLowerCase() === lv);
   if (exact.length === 1) return exact[0]!.id;
-  if (exact.length > 1) throw amb(exact);
+  if (exact.length > 1) throw await amb(exact);
   const scored = pool.map((p) => ({ p, sc: fuzzy(v, p.title || '') })).filter((x) => x.sc >= 50).sort((a, b) => b.sc - a.sc);
   if (scored.length) {
     const ties = scored.filter((x) => x.sc === scored[0]!.sc);
     if (ties.length === 1) return ties[0]!.p.id;
-    throw amb(ties.map((x) => x.p));
+    throw await amb(ties.map((x) => x.p));
   }
   if (/^[A-Za-z0-9_-]{12,}$/.test(v)) return v; // id-shaped: let the op report it
   const near = nearest(v, pool, (p) => p.title || '');
@@ -3076,9 +3171,11 @@ async function normalizeArgs(op: McpOpName, raw: Args, s: RecordSource): Promise
     else if (Array.isArray(v) && SHORTABLE_KEYS.test(k)) a[k] = await Promise.all(v.map((x) => (typeof x === 'string' && SHORT_RE.test(x) ? expandShort(s, x, true) : x)));
     else if (typeof v === 'string' && SHORT_RE.test(v)) { const hit = shortMap(s).get(v); if (hit) a[k] = hit; }
   }
-  for (const k of Object.keys(a)) if (SPACE_KEYS.has(k) && typeof a[k] === 'string' && a[k]) a[k] = await resolveSpaceRef(s, a[k] as string, c);
+  // Read ops span Personal + every workspace; their `workspace` arg narrows fuzzy space/page names.
+  const within = WS_SCOPED_OPS.has(op) && typeof a.workspace === 'string' ? (await wsFilterSpaces(s, a.workspace)).spaceIds : undefined;
+  for (const k of Object.keys(a)) if (SPACE_KEYS.has(k) && typeof a[k] === 'string' && a[k]) a[k] = await resolveSpaceRef(s, a[k] as string, c, within);
   const scope = typeof a.space_id === 'string' ? a.space_id : typeof a.space === 'string' ? a.space : undefined;
-  for (const k of Object.keys(a)) if (PAGE_KEYS.has(k) && typeof a[k] === 'string' && a[k]) a[k] = await resolvePageRef(s, k, a[k] as string, scope, c);
+  for (const k of Object.keys(a)) if (PAGE_KEYS.has(k) && typeof a[k] === 'string' && a[k]) a[k] = await resolvePageRef(s, k, a[k] as string, scope, c, within);
   return { a, opts };
 }
 
@@ -3130,6 +3227,7 @@ function dueStr(d: unknown, overdue: unknown): string {
   return t ? `due ${t.replace('T', ' ')}${overdue ? '!' : ''}` : '';
 }
 function fmtFindWork(raw: Record<string, unknown>, s: RecordSource, o: RenderOpts): string {
+  if (raw.ambiguous) return `"${raw.ambiguous}" matches: ${(raw.candidates as string[]).join(', ')}. ${raw.hint}`;
   const groups = (raw.groups ?? []) as { status: string; tasks: Record<string, unknown>[] }[];
   const dbs = (raw.databases ?? []) as string[];
   const shown = groups.reduce((n, g) => n + g.tasks.length, 0);
@@ -3137,12 +3235,13 @@ function fmtFindWork(raw: Record<string, unknown>, s: RecordSource, o: RenderOpt
   const which = String(o.args.status ?? 'open');
   const head = [`${total} ${which === 'all' ? 'tasks' : which === 'inProgress' ? 'in progress' : 'open'}`, raw.kind !== 'any' ? String(raw.kind) : '', dbs.length === 1 ? dbs[0]! : dbs.length ? `${dbs.length} lists` : '', total > shown ? `more: ${total - shown}` : ''].filter(Boolean).join(' · ');
   const lines = [head];
+  const places = new Set(groups.flatMap((g) => g.tasks.map((t) => t.where)));
   for (const g of groups) {
     lines.push(`${g.status}:`);
     for (const t of g.tasks) {
       const la = t.last_ai as { who?: string; agent?: string; when?: string; outcome?: string } | undefined;
       const assignee = Array.isArray(t.assignee) ? (t.assignee as string[]).join(',') : '';
-      lines.push([`${shortId(s, String(t.id))} ${t.title}`, t.priority, dueStr(t.due, t.overdue), assignee, dbs.length > 1 ? t.database : '',
+      lines.push([`${shortId(s, String(t.id))} ${t.title}`, t.priority, dueStr(t.due, t.overdue), assignee, places.size > 1 ? `${t.database} ${t.where}` : dbs.length > 1 ? t.database : '',
         t.ai_working ? `AI: ${t.ai_working}` : la ? `last AI: ${la.agent} ${la.when}${la.outcome ? ` ${la.outcome}` : ''}` : ''].filter(Boolean).join(' · '));
     }
   }
@@ -3153,10 +3252,11 @@ function fmtTasks(raw: Record<string, unknown>, s: RecordSource): string {
   const tasks = (raw.tasks ?? []) as Record<string, unknown>[];
   const total = Number(raw.total ?? tasks.length);
   const dbs = new Set(tasks.map((t) => t.database));
-  const lines = [`${total} ${raw.filter} (today ${raw.today})${total > tasks.length ? ` · more: ${total - tasks.length}` : ''}${dbs.size === 1 && tasks.length ? ` · ${[...dbs][0]}` : ''}`];
+  const places = new Set(tasks.map((t) => t.where));
+  const lines = [`${total} ${raw.filter} (today ${raw.today})${total > tasks.length ? ` · more: ${total - tasks.length}` : ''}${dbs.size === 1 && tasks.length ? ` · ${[...dbs][0]} ${tasks[0]!.where ?? ''}`.trimEnd() : ''}`];
   for (const t of tasks) {
     const assignee = Array.isArray(t.assignee) ? (t.assignee as string[]).join(',') : t.assignee;
-    lines.push([`${shortId(s, String(t.id))} ${t.done ? '✓ ' : ''}${t.title}`, t.status, t.priority, dueStr(t.due, t.overdue), assignee, dbs.size > 1 ? t.database : ''].filter(Boolean).join(' · '));
+    lines.push([`${shortId(s, String(t.id))} ${t.done ? '✓ ' : ''}${t.title}`, t.status, t.priority, dueStr(t.due, t.overdue), assignee, places.size > 1 ? `${t.database} ${t.where}` : dbs.size > 1 ? t.database : ''].filter(Boolean).join(' · '));
   }
   return lines.join('\n');
 }

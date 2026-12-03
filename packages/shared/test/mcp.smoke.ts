@@ -484,6 +484,58 @@ check(raced.error === 'claimed' && /Maya's Codex/.test(raced.message), 'claim ra
 check(rivalPage && [...aiSessions.values()].filter((x) => x.id !== 's-rival' && x.pageId === rivalPage && !x.endedAt).length === 0, 'claim race: our hold is released');
 aiSessions.delete('s-rival');
 
+// ── workspace-generic: presence scope + reads spanning Personal and every workspace ──
+const W2 = (await run('create_workspace', { name: 'Northwind' }, { quiet: true })).created.id;
+const nwGolf = newSpace({ name: 'Golf range', storage: 'cloud', userId: UID });
+await src.write([{ type: 'space', id: nwGolf.id, spaceId: nwGolf.id, patch: { ...nwGolf, workspaceId: W2, visibility: 'open' } }]);
+const myGolf = (await run('create_space', { name: 'Golf notes' }, { quiet: true })).created.id;
+const nwDb = (await run('create_database', { space_id: nwGolf.id, template: 'todo', title: 'Tasks' }, { quiet: true })).created.id;
+const nwRow = (await run('create_database_row', { database_id: nwDb, title: 'Book the range', properties: { Status: 'Not started' } }, { quiet: true })).created.id;
+const myDb = (await run('create_database', { space_id: myGolf, template: 'todo', title: 'Swing drills' }, { quiet: true })).created.id;
+await run('create_database_row', { database_id: myDb, title: 'Practice putting', properties: { Status: 'Not started' } }, { quiet: true });
+// presence: no page and no workspace → visible across all workspaces; "personal" → owner only; a workspace narrows; a page wins
+const pAll = (await run('presence_start', { task: 'Refactor the repo' })).session_id;
+check(aiSessions.get(pAll)?.scope === 'all' && aiSessions.get(pAll)?.workspaceId === null && aiSessions.get(pAll)?.spaceId === null, 'page-less presence defaults to scope all');
+check(/"scope":"all"/.test(texts.get('presence_start') ?? ''), 'presence_start reports its scope');
+const pPriv = (await run('presence_start', { task: 'Private chore', workspace: 'personal' })).session_id;
+check(aiSessions.get(pPriv)?.scope === 'owner', 'workspace "personal" → owner-only scope');
+const pWs = (await run('presence_start', { task: 'Northwind job', workspace: 'north' })).session_id;
+check(aiSessions.get(pWs)?.scope === 'workspace' && aiSessions.get(pWs)?.workspaceId === W2, 'workspace name → workspace scope (fuzzy)');
+await run('presence_update', { session_id: pAll, status: 'Going private', workspace: 'personal' });
+check(aiSessions.get(pAll)?.scope === 'owner', 'presence_update can change the scope');
+const pPage = (await run('presence_start', { task: 'On a row', page_id: nwRow, workspace: 'personal' })).session_id;
+check(aiSessions.get(pPage)?.scope === 'workspace' && aiSessions.get(pPage)?.workspaceId === W2 && aiSessions.get(pPage)?.spaceId === nwGolf.id, 'a page overrides the workspace arg');
+await run('presence_start', { task: 'x', workspace: 'zzqq-no-such' }, { expectError: true });
+for (const id of [pAll, pPriv, pWs, pPage]) await src.presence!.end(id, 'abandoned', null);
+// find_work: ambiguous names list candidates; no filter spans everything with labels; workspace narrows
+const amb = await run('find_work', { query: 'golf' });
+check(amb?.ambiguous === 'golf' && amb.candidates.includes('[Personal › Golf notes]') && amb.candidates.includes('[Northwind › Golf range]'), 'find_work "golf" ambiguous → candidates');
+check(/matches: .*\[Personal › Golf notes\]/.test(texts.get('find_work') ?? ''), 'ambiguity rendered tersely');
+const fwPers = await run('find_work', { query: 'golf', workspace: 'personal' });
+const pTasks = fwPers.groups.flatMap((g: any) => g.tasks);
+check(pTasks.length === 1 && pTasks[0].where === '[Personal › Golf notes]', 'find_work workspace:"personal" narrows');
+const fwAll = await run('find_work', { limit: 300 });
+const allWhere = new Set(fwAll.groups.flatMap((g: any) => g.tasks.map((t: any) => t.where)));
+check(allWhere.has('[Personal › Golf notes]') && allWhere.has('[Northwind › Golf range]'), 'find_work without filter spans Personal + workspaces');
+check((texts.get('find_work') ?? '').includes('Tasks [Northwind › Golf range]'), 'find_work lines carry location labels');
+const fwNw = await run('find_work', { workspace: 'Northwind' });
+check(fwNw.groups.flatMap((g: any) => g.tasks).every((t: any) => t.where === '[Northwind › Golf range]') && fwNw.total === 1, 'find_work workspace filter');
+await fails('monolith_read', { op: 'find_work', args: { space: 'golf' } }, /matches several spaces: .*\[Northwind › Golf range\]/, 'space name ambiguity lists candidates');
+check((await say('monolith_read', { op: 'find_work', args: { space: 'golf', workspace: 'personal' } })).includes('Practice putting'), 'workspace narrows a space name');
+// list_tasks / search / list_pages / query_db
+const ltNw = await run('list_tasks', { workspace: 'northwind' });
+check(ltNw.tasks.length === 1 && ltNw.tasks[0].where === '[Northwind › Golf range]', 'list_tasks workspace filter + label');
+const ltAll = await run('list_tasks', { filter: 'open', limit: 200 });
+check(new Set(ltAll.tasks.map((t: any) => t.where)).size > 1, 'list_tasks spans every workspace');
+const sr = await run('search_pages', { query: 'range', workspace: 'all' });
+check(sr.results.some((r: any) => r.where === '[Northwind › Golf range]'), 'search labels results');
+const lpAll = await run('list_pages', {});
+check(lpAll.spaces.length >= 3 && lpAll.spaces.some((x: any) => x.where === '[Northwind › Golf range]') && lpAll.spaces.some((x: any) => x.where === '[Personal › Golf notes]'), 'list_pages without space covers every space');
+await fails('monolith_read', { op: 'query_db', args: { database: 'Tasks' } }, /matches several databases: .*\[Northwind › Golf range\]/, 'query_db ambiguous name lists located candidates');
+check((await say('monolith_read', { op: 'query_db', args: { database: 'Tasks', workspace: 'Northwind' } })).includes('Book the range'), 'query_db workspace narrows the database name');
+const actAll = await run('list_ai_activity', { workspace: 'all', history: true });
+check(actAll.history?.length > 0, 'activity workspace:"all"');
+
 const missing = MCP_TOOLS.filter((t) => !called.has(t));
 const undef = MCP_TOOLS.filter((t) => !MCP_OP_DEFS.some((d) => d.name === t));
 if (missing.length) { failures++; console.log('✗ tools not exercised:', missing.join(', ')); }

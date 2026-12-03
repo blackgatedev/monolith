@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { JoinRequest, Member, Role, SpaceRecord } from '@monolith/shared';
+import type { JoinRequest, Member, Role, SpaceRecord, WorkspaceRole } from '@monolith/shared';
 import { inviteCode as genInviteCode } from '@monolith/shared';
-import { accessibleSpaceIds, atLeast, roleOf, spaceAdminIds } from './access.ts';
+import { accessibleSpaceIds, atLeast, implicitRole, maxRole, roleOf, spaceAdminIds } from './access.ts';
 import { authenticate, publicUser, uid } from './auth.ts';
 import { afterCommit, all, get, memberCache, run, tx } from './db.ts';
 
@@ -45,6 +45,26 @@ const toMember = (r: MemberRow): Member => ({
 });
 const memberRow = (spaceId: string, userId: string) =>
   get<MemberRow>(`SELECT * FROM members WHERE space_id = ? AND user_id = ?`, spaceId, userId);
+
+function effectiveMembers(spaceId: string): Member[] {
+  const out = new Map<string, Member>();
+  for (const r of all<MemberRow>(`SELECT * FROM members WHERE space_id = ? ORDER BY joined_at`, spaceId)) out.set(r.user_id, { ...toMember(r), via: 'space' });
+  const implicit = all<{ user_id: string; wrole: WorkspaceRole; joined_at: number; visibility: string | null; osr: string | null }>(
+    `SELECT wm.user_id, wm.role AS wrole, wm.joined_at, s.visibility, json_extract(wr.data, '$.openSpaceRole') AS osr
+       FROM spaces s
+       JOIN workspaces w ON w.id = s.workspace_id AND w.deleted = 0
+       JOIN workspace_members wm ON wm.workspace_id = s.workspace_id
+       LEFT JOIN records wr ON wr.id = s.workspace_id
+      WHERE s.id = ? AND s.deleted = 0 ORDER BY wm.joined_at`, spaceId);
+  for (const r of implicit) {
+    const role = implicitRole(r.wrole, r.visibility, r.osr);
+    if (!role) continue;
+    const cur = out.get(r.user_id);
+    if (cur) cur.role = maxRole(cur.role, role) ?? cur.role;
+    else out.set(r.user_id, { spaceId, userId: r.user_id, role, joinedAt: Number(r.joined_at), user: publicUser(r.user_id), via: 'workspace' });
+  }
+  return [...out.values()];
+}
 
 function requireRole(userId: string, spaceId: string, min: Role): Role {
   const role = roleOf(userId, spaceId);
@@ -127,9 +147,10 @@ export const spaceService = {
     return { status: 'pending' };
   },
 
+  /** Effective members: explicit ones plus implicit workspace access (owners/admins anywhere, members on open spaces). */
   members(me: string, spaceId: string): Member[] {
     requireRole(me, spaceId, 'viewer');
-    return membersCache(spaceId, () => all<MemberRow>(`SELECT * FROM members WHERE space_id = ? ORDER BY joined_at`, spaceId).map(toMember));
+    return membersCache(spaceId, () => effectiveMembers(spaceId));
   },
 
   setRole(me: string, spaceId: string, userId: string, roleIn: unknown): Member {

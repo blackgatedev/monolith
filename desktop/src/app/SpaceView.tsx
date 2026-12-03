@@ -154,17 +154,19 @@ function Members({ space, role }: { space: SpaceRecord; role: Role }) {
       {!members.length && <div className="empty-state small"><div className="empty-body">Loading members… (needs a connection to your server)</div></div>}
       {members.map((m) => {
         const self = m.userId === me;
+        // Implicit access comes from the workspace (manage it there); only explicit memberships are editable here.
+        const viaWs = m.via === 'workspace';
         return (
           <div key={m.userId} className="member">
             <Avatar name={m.user?.name ?? '?'} assetId={m.user?.avatarAssetId} size={32} />
             <div className="member-text">
               <div className="member-name">{m.user?.name ?? m.userId}{self && <span className="muted"> (you)</span>}</div>
-              <div className="member-sub">@{m.user?.username} · joined {relTime(m.joinedAt)}</div>
+              <div className="member-sub">@{m.user?.username} · {viaWs ? 'via workspace' : `joined ${relTime(m.joinedAt)}`}</div>
             </div>
-            {admin && !self && m.role !== 'owner' ? (
+            {admin && !self && !viaWs && m.role !== 'owner' ? (
               <button className="role-btn" onClick={(e) => { setTarget(m.userId); menu.open(e.currentTarget); }}>{m.role}</button>
             ) : <span className="role-static">{m.role}</span>}
-            {((admin && !self && m.role !== 'owner') || (self && m.role !== 'owner')) && (
+            {!viaWs && ((admin && !self && m.role !== 'owner') || (self && m.role !== 'owner')) && (
               <button className="mono-iconbtn" aria-label={self ? 'Leave space' : 'Remove member'} onClick={() => void remove(m.userId, self)}>{self ? <LogOut size={15} /> : <UserMinus size={15} />}</button>
             )}
           </div>

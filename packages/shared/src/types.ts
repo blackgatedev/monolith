@@ -40,6 +40,9 @@ export interface Member {
   role: Role;
   joinedAt: Millis;
   user?: Pick<User, 'id' | 'username' | 'name' | 'avatarAssetId'>;
+  /** GET /spaces/:id/members lists EFFECTIVE members: 'space' = explicit membership (role may be raised by the
+   *  workspace), 'workspace' = implicit access (workspace owner/admin on any space, members on open spaces). */
+  via?: 'space' | 'workspace';
 }
 
 export interface JoinRequest {
@@ -359,6 +362,16 @@ export interface DatabaseSchema {
 // A session with no heartbeat for 120 s is ended with outcome 'abandoned'.
 export type AiAgentKind = 'claude-code' | 'codex' | 'cursor' | 'gemini-cli' | 'claude-desktop' | 'other';
 
+/**
+ * Who sees a session (the owner always does, on every device and in every workspace/Personal context):
+ * - 'workspace': readers of its page's space when it has a page, else members of `workspaceId`.
+ * - 'all': no page; members of every workspace the owner belongs to (the default for page-less sessions).
+ * - 'owner': no page; private to the owner (MCP `workspace: "personal"`).
+ * A page always implies 'workspace' (its space decides). Rows saved before this field default to
+ * 'workspace' when they have a space/workspace, else 'owner'.
+ */
+export type AiSessionScope = 'owner' | 'workspace' | 'all';
+
 export interface AiSession {
   id: ID;
   userId: ID; // the human the AI works for
@@ -375,6 +388,10 @@ export interface AiSession {
   pageId: ID | null;
   spaceId: string | null;
   workspaceId: ID | null;
+  /** Visibility (see AiSessionScope). Optional only for back-compat with older clients/rows. */
+  scope?: AiSessionScope;
+  /** Server-filled per viewer for a teammate's 'all' session: the workspaces the viewer shares with its owner. */
+  workspaceIds?: ID[];
   /** Optional context: repo/project name, branch. Never full paths. */
   project: string | null;
   branch: string | null;
@@ -476,6 +493,9 @@ export interface AiLastActive {
   pageTitle: string | null; // resolved server-side if the viewer can read the page
   spaceId: string | null;
   workspaceId: ID | null;
+  /** Same meaning as on AiSession (UI scoping: own entries show everywhere). */
+  scope?: AiSessionScope;
+  workspaceIds?: ID[];
   outcome: AiSession['outcome'];
   summary: string | null;
 }

@@ -59,8 +59,13 @@ export type { WorkspaceMember, WorkspaceInvite, WorkspaceRole };
 
 // ── AI presence & notifications ─────────────────────────────────────────────
 // GET  /ai/sessions?workspaceId=&spaceId=&pageId=&userId=&before=&limit=  -> AiSession[] newest first
-//      (history, persisted; active ones first when no `before`). Visibility = viewer can read the space/workspace.
-// GET  /ai/last-active?workspaceId=         -> AiLastActive[] (one per user+agent visible to me)
+//      (history, persisted; active ones first when no `before`). Visibility follows AiSession.scope:
+//      page → readers of its space; 'workspace' → members of workspaceId; 'all' → anyone sharing a workspace
+//      with the owner; 'owner' → only the owner. `workspaceId=<id>` = sessions shown in that workspace
+//      (its own + 'all' sessions of its members); `workspaceId=null` = Personal (no workspace, minus teammates' 'all').
+// GET  /ai/last-active?workspaceId=         -> AiLastActive[] (one per user+agent visible to me; same workspace filter)
+// POST /ai/sessions                         { session: AiSession } -> AiSession  (desktop relays page-less local-MCP sessions)
+// POST /ai/sessions/:id/end                 { outcome, summary } -> AiSession | null
 // GET  /ai/page/:pageId                     -> { active: AiSession[]; history: AiSession[] } (who worked on this row/page)
 // Retention: keep 90 days of ended sessions (configurable AI_HISTORY_DAYS).
 // GET  /notifications?before=&limit=        -> { items: AppNotification[]; unread: number }
@@ -336,8 +341,9 @@ export interface RecordSource {
     client(): { name: string; version: string } | null;
     upsert(session: AiSession): Promise<AiSession>;
     end(sessionId: ID, outcome: AiSession['outcome'], summary: string | null): Promise<AiSession | null>;
-    /** Empty filter = the caller's own active sessions. `history: true` includes ended sessions. */
-    list(filter: { workspaceId?: ID | null; spaceId?: string; pageId?: ID; userId?: ID; history?: boolean; limit?: number }): Promise<AiSession[]>;
+    /** Empty filter = the caller's own active sessions (`everyone: true` = every visible one). `history: true` includes ended sessions.
+     *  `workspaceId` = sessions shown in that workspace (null = Personal), same rules as GET /ai/sessions. */
+    list(filter: { workspaceId?: ID | null; spaceId?: string; pageId?: ID; userId?: ID; history?: boolean; limit?: number; everyone?: boolean }): Promise<AiSession[]>;
     lastActive(filter: { workspaceId?: ID | null }): Promise<AiLastActive[]>;
   };
   notifications?: {

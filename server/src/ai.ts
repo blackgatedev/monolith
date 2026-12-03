@@ -1,7 +1,7 @@
 // AI presence: sessions persisted in SQLite (history + last-active), broadcast live to everyone who can see the target.
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { AiLastActive, AiSession } from '@monolith/shared';
+import type { AiLastActive, AiSession, AiSessionScope } from '@monolith/shared';
 import { ACCESSIBLE_SPACES_SQL, canReadScope, readersOf, spaceWorkspaceId, workspaceRoleOf } from './access.ts';
 import { authenticate, getUserRow, uid } from './auth.ts';
 import { all, get, run } from './db.ts';
@@ -23,6 +23,8 @@ interface Entry {
   session: AiSession;
   lastBroadcast: number;
   pending: NodeJS.Timeout | null;
+  /** Who received the last broadcast (a narrowed scope tells the dropped viewers it ended). */
+  audience?: Set<string>;
 }
 const live = new Map<string, Entry>();
 
@@ -31,15 +33,19 @@ const clipOrNull = (v: unknown, n: number): string | null => (typeof v === 'stri
 
 // ── Persistence ─────────────────────────────────────────────────────────────
 function persist(s: AiSession) {
+  const { workspaceIds: _viewerOnly, ...row } = s;
   run(
-    `INSERT INTO ai_sessions (id, user_id, agent, page_id, space_id, workspace_id, data, started_at, updated_at, ended_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO ai_sessions (id, user_id, agent, page_id, space_id, workspace_id, scope, data, started_at, updated_at, ended_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET agent = excluded.agent, page_id = excluded.page_id, space_id = excluded.space_id,
-       workspace_id = excluded.workspace_id, data = excluded.data, updated_at = excluded.updated_at, ended_at = excluded.ended_at`,
-    s.id, s.userId, s.agent, s.pageId, s.spaceId, s.workspaceId, JSON.stringify(s), s.startedAt, s.updatedAt, s.endedAt,
+       workspace_id = excluded.workspace_id, scope = excluded.scope, data = excluded.data, updated_at = excluded.updated_at, ended_at = excluded.ended_at`,
+    s.id, s.userId, s.agent, s.pageId, s.spaceId, s.workspaceId, scopeOf(s), JSON.stringify(row), s.startedAt, s.updatedAt, s.endedAt,
   );
 }
-const parseRow = (r: { data: string }) => JSON.parse(r.data) as AiSession;
+/** Scope with the pre-scope default (space/workspace -> 'workspace', else private). */
+const scopeOf = (s: Pick<AiSession, 'scope' | 'spaceId' | 'workspaceId'>): AiSessionScope =>
+  s.spaceId ? 'workspace' : s.scope ?? (s.workspaceId ? 'workspace' : 'owner');
+const parseRow = (r: { data: string }) => { const s = JSON.parse(r.data) as AiSession; s.scope = scopeOf(s); return s; };
 /** Freshest known state of a session (memory first, then DB). */
 function load(id: string): AiSession | null {
   const e = live.get(id);
@@ -50,9 +56,28 @@ function load(id: string): AiSession | null {
 const fresher = (s: AiSession) => live.get(s.id)?.session ?? s;
 
 // ── Visibility ──────────────────────────────────────────────────────────────
-/** Who sees a session live: readers of its space, else workspace members, else only its owner. */
+// page/space -> its readers · 'workspace' -> members of workspaceId · 'all' -> everyone sharing a live
+// workspace with the owner · 'owner' -> the owner only. The owner always sees their sessions.
+
+/** Everyone sharing a live workspace with `userId` -> the workspace ids they share. */
+function coworkersOf(userId: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const r of all<{ u: string; w: string }>(
+    `SELECT y.user_id AS u, x.workspace_id AS w FROM workspace_members x
+       JOIN workspace_members y ON y.workspace_id = x.workspace_id
+       JOIN workspaces ws ON ws.id = x.workspace_id AND ws.deleted = 0
+      WHERE x.user_id = ?`, userId,
+  )) (out.get(r.u) ?? out.set(r.u, []).get(r.u)!).push(r.w);
+  return out;
+}
+const isAllScope = (s: AiSession) => !s.spaceId && scopeOf(s) === 'all';
+
+/** Who sees a session live. */
 function audienceOf(s: AiSession): Set<string> {
-  const set = s.spaceId ? readersOf(s.spaceId) : s.workspaceId ? readersOf(`ws:${s.workspaceId}`) : new Set<string>();
+  const scope = scopeOf(s);
+  const set = s.spaceId ? readersOf(s.spaceId)
+    : scope === 'all' ? new Set(coworkersOf(s.userId).keys())
+    : scope === 'workspace' && s.workspaceId ? readersOf(`ws:${s.workspaceId}`) : new Set<string>();
   set.add(s.userId);
   return set;
 }
@@ -60,15 +85,40 @@ function audienceOf(s: AiSession): Set<string> {
 function visibleTo(userId: string, s: AiSession): boolean {
   if (s.userId === userId) return true;
   if (s.spaceId) return canReadScope(userId, s.spaceId);
-  if (s.workspaceId) return workspaceRoleOf(userId, s.workspaceId) !== null;
+  const scope = scopeOf(s);
+  if (scope === 'all') return coworkersOf(s.userId).has(userId);
+  if (scope === 'workspace' && s.workspaceId) return workspaceRoleOf(userId, s.workspaceId) !== null;
   return false;
+}
+
+/** A session as one viewer gets it: a teammate's 'all' session carries the workspaces they share (UI scoping). */
+function forViewer(viewer: string, s: AiSession, co?: Map<string, string[]>): AiSession {
+  const { workspaceIds: _drop, ...base } = s;
+  if (!isAllScope(s) || s.userId === viewer) return base;
+  return { ...base, workspaceIds: (co ?? coworkersOf(s.userId)).get(viewer) ?? [] };
 }
 
 /** SQL predicate (alias `a`) for sessions visible to ?1. Must be the first placeholder use in the statement. */
 const VISIBLE_SQL = `(a.user_id = ?1
   OR a.space_id IN (${ACCESSIBLE_SPACES_SQL})
-  OR (a.space_id IS NULL AND a.workspace_id IN (
-        SELECT wm.workspace_id FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id AND w.deleted = 0 WHERE wm.user_id = ?1)))`;
+  OR (a.space_id IS NULL AND a.scope = 'workspace' AND a.workspace_id IN (
+        SELECT wm.workspace_id FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id AND w.deleted = 0 WHERE wm.user_id = ?1))
+  OR (a.space_id IS NULL AND a.scope = 'all' AND a.user_id IN (
+        SELECT y.user_id FROM workspace_members x JOIN workspace_members y ON y.workspace_id = x.workspace_id
+          JOIN workspaces w ON w.id = x.workspace_id AND w.deleted = 0 WHERE x.user_id = ?1)))`;
+
+/**
+ * Workspace context filter (alias `a`, viewer = ?1): a workspace shows its own sessions plus the 'all' sessions
+ * of its members (when the viewer is one); Personal (null) shows workspace-less sessions minus teammates' 'all' ones.
+ */
+function wsFilterSql(wsId: string | null | undefined, params: (string | number | null)[]): string | null {
+  if (wsId === undefined) return null;
+  if (wsId === null) return `(a.workspace_id IS NULL AND (a.scope <> 'all' OR a.user_id = ?1))`;
+  params.push(wsId, wsId, wsId);
+  return `(a.workspace_id = ? OR (a.space_id IS NULL AND a.scope = 'all'
+    AND a.user_id IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?)
+    AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?1)))`;
+}
 
 /** Users whose AIs the viewer may see in last-active: themselves plus anyone sharing a workspace or space. */
 const COWORKERS_SQL = `
@@ -85,8 +135,25 @@ function flush(e: Entry) {
   }
   e.lastBroadcast = Date.now();
   persist(e.session);
-  sendToUsers(audienceOf(e.session), { t: 'aiPresenceUpdate', session: e.session });
-  if (e.session.endedAt) live.delete(e.session.id);
+  const s = e.session;
+  const audience = audienceOf(s);
+  if (isAllScope(s)) {
+    // Per-recipient copy: each teammate learns which of their workspaces they share with the owner.
+    const co = coworkersOf(s.userId);
+    const groups = new Map<string, Set<string>>();
+    for (const u of audience) {
+      const k = u === s.userId ? '' : (co.get(u) ?? []).sort().join(',');
+      (groups.get(k) ?? groups.set(k, new Set()).get(k)!).add(u);
+    }
+    for (const [k, users] of groups) sendToUsers(users, { t: 'aiPresenceUpdate', session: k ? { ...s, workspaceIds: k.split(',') } : s });
+  } else sendToUsers(audience, { t: 'aiPresenceUpdate', session: s });
+  // Scope narrowed (e.g. "all" -> "personal"): viewers who lost access see it end (redacted) instead of lingering.
+  const dropped = e.audience ? [...e.audience].filter((u) => !audience.has(u)) : [];
+  if (dropped.length && !s.endedAt) {
+    sendToUsers(new Set(dropped), { t: 'aiPresenceUpdate', session: { ...s, task: '', status: '', project: null, branch: null, endedAt: e.lastBroadcast, outcome: null, summary: null } });
+  }
+  e.audience = audience;
+  if (s.endedAt) live.delete(s.id);
 }
 
 function broadcast(e: Entry, force = false) {
@@ -101,23 +168,28 @@ function broadcast(e: Entry, force = false) {
   flush(e);
 }
 
-/** Resolve the target server-side: spaceId/workspaceId always derive from pageId (client values are not trusted). */
-function resolveTarget(userId: string, input: Partial<AiSession>) {
+/**
+ * Resolve the target server-side (client values are not trusted): a page (or space) decides spaceId/workspaceId;
+ * without one, `scope` decides: 'owner' = private, 'workspace' = a workspace the user belongs to, else 'all' (default).
+ */
+function resolveTarget(userId: string, input: Partial<AiSession>): Pick<AiSession, 'pageId' | 'spaceId' | 'workspaceId' | 'scope'> {
   if (typeof input.pageId === 'string' && input.pageId) {
     const page = getRecord(input.pageId);
     if (!page || page.type !== 'page' || page.deleted) throw notFound('page_not_found');
     if (!canReadScope(userId, page.spaceId)) throw forbidden();
-    return { pageId: page.id, spaceId: page.spaceId, workspaceId: page.spaceId.startsWith('user:') ? null : spaceWorkspaceId(page.spaceId) };
+    return { pageId: page.id, spaceId: page.spaceId, workspaceId: page.spaceId.startsWith('user:') ? null : spaceWorkspaceId(page.spaceId), scope: 'workspace' };
   }
   if (typeof input.spaceId === 'string' && input.spaceId) {
     if (!canReadScope(userId, input.spaceId)) throw forbidden();
-    return { pageId: null, spaceId: input.spaceId, workspaceId: input.spaceId.startsWith('user:') ? null : spaceWorkspaceId(input.spaceId) };
+    return { pageId: null, spaceId: input.spaceId, workspaceId: input.spaceId.startsWith('user:') ? null : spaceWorkspaceId(input.spaceId), scope: 'workspace' };
   }
-  if (typeof input.workspaceId === 'string' && input.workspaceId) {
+  if (input.scope === 'owner') return { pageId: null, spaceId: null, workspaceId: null, scope: 'owner' };
+  if (input.scope !== 'all' && typeof input.workspaceId === 'string' && input.workspaceId) {
     if (!workspaceRoleOf(userId, input.workspaceId)) throw forbidden();
-    return { pageId: null, spaceId: null, workspaceId: input.workspaceId };
+    return { pageId: null, spaceId: null, workspaceId: input.workspaceId, scope: 'workspace' };
   }
-  return { pageId: null, spaceId: null, workspaceId: null };
+  if (input.scope === 'workspace') throw bad('workspace_required');
+  return { pageId: null, spaceId: null, workspaceId: null, scope: 'all' };
 }
 
 export interface SessionFilter {
@@ -167,7 +239,7 @@ export const aiPresence = {
     entry.session = session;
     // A page change must hit the DB at once: page-scoped lookups (claim_task's "is another AI on this
     // task?") query ai_sessions.page_id, which would otherwise lag up to MIN_BROADCAST_MS.
-    broadcast(entry, reopen || prev?.pageId !== session.pageId);
+    broadcast(entry, reopen || prev?.pageId !== session.pageId || prev?.scope !== session.scope || prev?.workspaceId !== session.workspaceId);
     if (reopen) notifyAi(session, 'started', audienceOf(session));
     return session;
   },
@@ -193,31 +265,30 @@ export const aiPresence = {
     if (f.userId) (where.push('a.user_id = ?'), params.push(f.userId));
     if (f.pageId) (where.push('a.page_id = ?'), params.push(f.pageId));
     if (f.spaceId) (where.push('a.space_id = ?'), params.push(f.spaceId));
-    if (f.workspaceId === null) where.push('a.workspace_id IS NULL');
-    else if (f.workspaceId !== undefined) (where.push('a.workspace_id = ?'), params.push(f.workspaceId));
+    const ws = wsFilterSql(f.workspaceId, params);
+    if (ws) where.push(ws);
     if (!f.history) where.push('a.ended_at IS NULL');
     if (f.before !== undefined) (where.push('a.updated_at < ?'), params.push(f.before));
     const order = f.before === undefined ? '(a.ended_at IS NULL) DESC, a.updated_at DESC' : 'a.updated_at DESC';
     params.push(limit);
     return all<{ data: string }>(`SELECT a.data FROM ai_sessions a WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ?`, ...params)
-      .map((r) => fresher(parseRow(r)));
+      .map((r) => forViewer(viewer, fresher(parseRow(r))));
   },
 
   /** One entry per (user, agent) the viewer may know about; details are redacted when the latest session isn't visible. */
   lastActive(viewer: string, f: { workspaceId?: string | null } = {}): AiLastActive[] {
-    const params: (string | null)[] = [viewer];
-    let ws = '';
-    if (f.workspaceId === null) ws = 'AND a.workspace_id IS NULL';
-    else if (f.workspaceId !== undefined) (ws = 'AND a.workspace_id = ?'), params.push(f.workspaceId);
+    const params: (string | number | null)[] = [viewer];
+    const wsSql = wsFilterSql(f.workspaceId, params);
+    // Teammates' private ('owner') sessions never surface, not even redacted.
     const rows = all<{ data: string }>(
       `SELECT data FROM (
          SELECT a.data, ROW_NUMBER() OVER (PARTITION BY a.user_id, a.agent ORDER BY a.updated_at DESC) AS rn
-           FROM ai_sessions a WHERE a.user_id IN (${COWORKERS_SQL}) ${ws}
+           FROM ai_sessions a WHERE a.user_id IN (${COWORKERS_SQL}) AND (a.user_id = ?1 OR a.scope <> 'owner') ${wsSql ? `AND ${wsSql}` : ''}
        ) WHERE rn = 1`,
       ...params,
     );
     return rows
-      .map((r) => fresher(parseRow(r)))
+      .map((r) => forViewer(viewer, fresher(parseRow(r))))
       .map((s): AiLastActive => {
         const visible = visibleTo(viewer, s);
         let pageTitle: string | null = null;
@@ -231,6 +302,7 @@ export const aiPresence = {
           task: visible ? s.task : '', status: visible ? s.status : '',
           pageId: visible ? s.pageId : null, pageTitle,
           spaceId: visible ? s.spaceId : null, workspaceId: visible ? s.workspaceId : null,
+          scope: s.scope, workspaceIds: visible ? s.workspaceIds : undefined,
           outcome: s.outcome,
           summary: visible ? s.summary : null,
         };
@@ -311,5 +383,13 @@ export async function aiRoutes(app: FastifyInstance) {
     r.get<{ Querystring: { workspaceId?: string } }>('/ai/last-active', async (req) =>
       aiPresence.lastActive(uid(req), { workspaceId: wsParam(req.query.workspaceId) }));
     r.get<{ Params: { pageId: string } }>('/ai/page/:pageId', async (req) => aiPresence.page(uid(req), req.params.pageId));
+    // Desktop relay for local-MCP sessions without a cloud page (the WS relay only carries cloud-space sessions).
+    r.post<{ Body: { session?: Partial<AiSession> } }>('/ai/sessions', async (req) => {
+      const s = req.body?.session;
+      if (!s || typeof s !== 'object') throw bad('missing_session');
+      return aiPresence.upsert(uid(req), s);
+    });
+    r.post<{ Params: { id: string }; Body: { outcome?: AiSession['outcome']; summary?: string | null } }>('/ai/sessions/:id/end', async (req) =>
+      aiPresence.end(uid(req), req.params.id, req.body?.outcome ?? 'done', req.body?.summary ?? null));
   });
 }

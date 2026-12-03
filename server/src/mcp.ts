@@ -222,10 +222,10 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
       async end(sessionId: string, outcome: AiSession['outcome'], summary: string | null) {
         return aiPresence.end(userId, sessionId, outcome, summary);
       },
-      async list(filter: { workspaceId?: ID | null; spaceId?: string; pageId?: ID; userId?: ID; history?: boolean; limit?: number }) {
-        // Strip internal flags: an empty filter must mean "my active sessions".
-        const { workspaceId, spaceId, pageId, userId: who, history, limit } = filter ?? {};
-        return aiPresence.list(userId, { workspaceId, spaceId, pageId, userId: who, history, limit });
+      async list(filter: { workspaceId?: ID | null; spaceId?: string; pageId?: ID; userId?: ID; history?: boolean; limit?: number; everyone?: boolean }) {
+        // Strip internal flags: an empty filter must mean "my active sessions" unless `everyone` asks for all visible ones.
+        const { workspaceId, spaceId, pageId, userId: who, history, limit, everyone } = filter ?? {};
+        return aiPresence.list(userId, { workspaceId, spaceId, pageId, userId: who, history, limit, all: everyone === true });
       },
       async lastActive(filter: { workspaceId?: ID | null }) {
         return aiPresence.lastActive(userId, { workspaceId: filter?.workspaceId });

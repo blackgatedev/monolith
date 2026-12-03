@@ -2,7 +2,7 @@
 // tool calls here; we execute the shared tool implementations against the in-memory store.
 // Every capability delegates to the same functions the UI uses, so MCP behaves like a user.
 import type { AiSession, AnyRecord, AppNotification, ID, JoinRequest, Member, McpToolDef, PageRecord, RecordSource, Role, SpaceRecord, User, WorkspaceRecord } from '@monolith/shared';
-import { endAiSession, isActive, loadLocalAiHistory, recordLocalAiSession, upsertAiSessions, useAiStore } from '@/store/ai';
+import { endAiSession, inAiContext, isActive, loadLocalAiHistory, recordLocalAiSession, upsertAiSessions, useAiStore } from '@/store/ai';
 import { agentLabelOf, localNotification, markRead, useNotifications } from '@/store/notifications';
 import { bridge } from '@/lib/bridge';
 import { getState, mutateMany, selectSpaces, softDelete } from '@/store';
@@ -197,25 +197,29 @@ export function storeSource(client: { name: string; version: string } | null = n
     async upsert(session) {
       const s = getState();
       const sp = session.spaceId ? s.records.get(session.spaceId) as SpaceRecord | undefined : undefined;
-      const wsId = session.workspaceId ?? sp?.workspaceId ?? null;
+      // Same rules as the server: a page decides (its space's workspace); else the scope ('all' by default).
+      const scope = session.spaceId ? 'workspace' : session.scope ?? 'all';
+      const wsId = session.spaceId ? sp?.workspaceId ?? session.workspaceId ?? null : scope === 'workspace' ? session.workspaceId : null;
       const prev = useAiStore.getState().sessions[session.id];
-      const next: AiSession = { ...session, workspaceId: wsId, updatedAt: Date.now(), steps: (prev?.steps ?? 0) + (prev ? 1 : 0) };
+      const next: AiSession = { ...session, scope, workspaceId: wsId, updatedAt: Date.now(), steps: (prev?.steps ?? 0) + (prev ? 1 : 0) };
       upsertAiSessions([next], { local: true });
-      (await sync()).relayAiPresence(next);
+      if (!next.spaceId) relayPageless(next);
+      else (await sync()).relayAiPresence(next);
       if (!prev && sp?.storage === 'local') localAiNotice(next, 'ai.started');
       return next;
     },
     async end(id, outcome, summary) {
       const ended = endAiSession(id, outcome, summary);
       if (!ended) return null;
-      (await sync()).relayAiPresence(ended);
+      if (!ended.spaceId) relayPageless(ended);
+      else (await sync()).relayAiPresence(ended);
       const sp = ended.spaceId ? getState().records.get(ended.spaceId) as SpaceRecord | undefined : undefined;
       if (!sp || sp.storage === 'local') { localAiNotice(ended, 'ai.finished'); recordLocalAiSession(ended); }
       return ended;
     },
     async list(f) {
       const st = useAiStore.getState();
-      const empty = f.workspaceId === undefined && f.spaceId === undefined && f.pageId === undefined && f.userId === undefined;
+      const empty = !f.everyone && f.workspaceId === undefined && f.spaceId === undefined && f.pageId === undefined && f.userId === undefined;
       const me = getState().session?.user.id;
       const all = new Map<ID, AiSession>();
       for (const x of Object.values(st.sessions)) all.set(x.id, x);
@@ -223,7 +227,7 @@ export function storeSource(client: { name: string; version: string } | null = n
       return [...all.values()].filter((x) =>
         (isActive(x) || (!!f.history && !!x.endedAt))
         && (!empty || x.userId === me)
-        && (f.workspaceId === undefined || (x.workspaceId ?? null) === f.workspaceId)
+        && (f.workspaceId === undefined || inAiContext(x, f.workspaceId, me))
         && (f.spaceId === undefined || x.spaceId === f.spaceId)
         && (f.pageId === undefined || x.pageId === f.pageId)
         && (f.userId === undefined || x.userId === f.userId))
@@ -231,7 +235,7 @@ export function storeSource(client: { name: string; version: string } | null = n
         .slice(0, f.limit ?? 100);
     },
     async lastActive(f) {
-      return Object.values(useAiStore.getState().lastActive).filter((x) => f.workspaceId === undefined || (x.workspaceId ?? null) === f.workspaceId);
+      return Object.values(useAiStore.getState().lastActive).filter((x) => f.workspaceId === undefined || inAiContext(x, f.workspaceId));
     },
   };
 
@@ -326,6 +330,21 @@ export function storeSource(client: { name: string; version: string } | null = n
     };
   }
   return src;
+}
+
+/**
+ * Page-less local-MCP sessions (the WS relay only carries cloud-space ones) reach the owner's other devices and,
+ * per scope, teammates through REST. Local profiles keep them on this device.
+ */
+function relayPageless(x: AiSession) {
+  if (!isCloud()) return;
+  void (async () => {
+    try {
+      const { apiJson } = await api();
+      if (x.endedAt) await apiJson(`/ai/sessions/${encodeURIComponent(x.id)}/end`, { method: 'POST', body: JSON.stringify({ outcome: x.outcome, summary: x.summary }) });
+      else await apiJson('/ai/sessions', { method: 'POST', body: JSON.stringify({ session: x }) });
+    } catch { /* offline or older server: stays local */ }
+  })();
 }
 
 /** Keep the UI's member/request caches in step with MCP-driven membership changes. */

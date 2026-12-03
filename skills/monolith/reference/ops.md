@@ -6,11 +6,11 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
 ## Tasks
 
 - `find_work(query?, space?, workspace?, database?, kind?: todo|bugs|any, mine_only?: bool, status?: open|inProgress|all, limit?: num, include_templates?: bool)`  
-  Smart entry point for "what's the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.  
+  Smart entry point for "what's the todo", "do bugs on golf": fuzzy-matches spaces/workspaces/databases across Personal and all workspaces, returns open tasks grouped by status with priority, due, assignee and whether an AI is on each, sorted by priority then due.  
   e.g. {"op":"find_work","args":{"query":"bugs on golf"}}  
 
-- `list_tasks(filter?: overdue|today|upcoming|open|done|all, days?: num, space_id?, limit?: num)`  
-  Tasks across all databases with due/done/status properties.  
+- `list_tasks(filter?: overdue|today|upcoming|open|done|all, days?: num, space_id?, workspace?, limit?: num)`  
+  Tasks across all databases (Personal and all workspaces) with due/done/status properties.  
   e.g. {"op":"list_tasks","args":{"filter":"today"}}  
 
 - `claim_task(task, space?, database?, model?, session_id?, force?: bool)`*  
@@ -38,16 +38,16 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
 
 ## Pages
 
-- `search(query, space_id?, limit?: num, include_templates?: bool) (alias search_pages)`  
-  Full-text search over titles and content. Empty query returns recently edited pages.  
+- `search(query, space_id?, workspace?, limit?: num, include_templates?: bool) (alias search_pages)`  
+  Full-text search over titles and content in Personal and all workspaces. Empty query returns recently edited pages.  
   e.g. {"op":"search","args":{"query":"roadmap"}}  
 
 - `get_page(page_id)`  
   Read a page as Markdown with metadata, row properties (by name) and children. For a database: schema summary and row count.  
   e.g. {"op":"get_page","args":{"page_id":"#a1b2c3"}}  
 
-- `list_pages(space_id?, parent_id?, depth?: num, include_templates?: bool)`  
-  The page tree of a space (or below a parent), with ids, kinds and nesting. Database rows are summarized as counts.  
+- `list_pages(space_id?, workspace?, parent_id?, depth?: num, include_templates?: bool)`  
+  The page tree of a space (or below a parent), with ids, kinds and nesting; without one, every space (depth 1). Database rows are summarized as counts.  
   e.g. {"op":"list_pages","args":{"space_id":"Golf"}}  
 
 - `export_md(page_id, recursive?: bool, max_pages?: num) (alias export_page_markdown)`  
@@ -100,7 +100,7 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
 
 ## Databases
 
-- `query_db(database_id, view?, filters?: [{…}], match?: all|any, sorts?: [{…}], limit?: num, include_content?: bool, include_templates?: bool) (alias query_database)`  
+- `query_db(database_id, workspace?, view?, filters?: [{…}], match?: all|any, sorts?: [{…}], limit?: num, include_content?: bool, include_templates?: bool) (alias query_database)`  
   Query rows. Filters/sorts by property name; optionally start from a saved view. Values are human-readable.  
   filters: Filters by property name  
   sorts: Sorts, first is primary  
@@ -210,11 +210,11 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   AI agents working now (yours and teammates') plus each person+agent's last activity ("Maya's Codex: last active 2h ago on …"). history: true adds past sessions (filter by page or user).  
   e.g. {"op":"activity","args":{"space":"golf"}}  
 
-- `presence_start(task, status?, page_id?, agent?: claude-code|codex|cursor|gemini-cli|claude-desktop|other, model?, project?, branch?)`*  
+- `presence_start(task, status?, page_id?, agent?: claude-code|codex|cursor|gemini-cli|claude-desktop|other, model?, project?, branch?, workspace?)`*  
   Optional: show a live AI session without claiming a task (claim_task starts one itself). Returns session_id.  
   e.g. {"op":"presence_start","args":{"task":"#a1b2c3"}}  
 
-- `presence_update(session_id?, status, phase?: starting|working|testing|waiting|finishing, progress?: num, page_id?)`*  
+- `presence_update(session_id?, status, phase?: starting|working|testing|waiting|finishing, progress?: num, page_id?, workspace?)`*  
   Optional: change your live status at a meaningful step. Any write keeps the session alive (10 min TTL).  
   e.g. {"op":"presence_update","args":{"status":"Running tests","phase":"testing"}}  
 
@@ -254,7 +254,7 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   e.g. {"op":"get_space","args":{"space_id":"#a1b2c3"}}  
 
 - `list_members(space_id)`  
-  List members of a cloud space with their roles.  
+  Effective members of a cloud space with roles (incl. workspace access).  
   e.g. {"op":"list_members","args":{"space_id":"#a1b2c3"}}  
 
 - `list_join_requests(space_id)`  

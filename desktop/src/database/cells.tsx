@@ -6,7 +6,7 @@ import { useStore } from '@/store';
 import { bridge } from '@/lib/bridge';
 import { useAssetUrl } from '@/ui/IconView';
 import { Avatar, Checkbox, Lucide, Tag } from './primitives';
-import { personName } from './people';
+import { personName, usePerson } from './people';
 
 export const ValueView = memo(function ValueView({ prop, value, wrap, onToggle, placeholder }: {
   prop: PropertyDef; value: PropertyValue; wrap?: boolean; onToggle?: (v: boolean) => void; placeholder?: string;
@@ -57,10 +57,9 @@ export function DateText({ value, prop }: { value: DateValue; prop: PropertyDef 
 }
 
 export function PersonChip({ id, showName = true }: { id: string; showName?: boolean }) {
-  const session = useStore((s) => s.session);
-  const name = personName(id);
-  const avatar = session && session.user.id === id ? session.user.avatarAssetId : null;
-  return <span className="db-person"><Avatar person={{ name, avatarAssetId: avatar }} size={18} />{showName && <span>{name}</span>}</span>;
+  const person = usePerson(id); // fetched on demand: implicit workspace members render even if never loaded
+  const name = person?.name ?? personName(id);
+  return <span className="db-person"><Avatar person={{ name, avatarAssetId: person?.avatarAssetId ?? null }} size={18} />{showName && <span>{name}</span>}</span>;
 }
 
 function RelationChip({ id }: { id: string }) {

@@ -35,7 +35,8 @@ export function lastActiveFromSession(x: AiSession): AiLastActive {
   return {
     userId: x.userId, userName: x.userName, userAvatarAssetId: x.userAvatarAssetId, agent: x.agent, agentLabel: x.agentLabel, model: x.model,
     active: !x.endedAt, sessionId: x.id, lastActiveAt: x.endedAt ?? x.updatedAt, task: x.task, status: x.status, pageId: x.pageId,
-    pageTitle: pageTitleOf(x.pageId), spaceId: x.spaceId, workspaceId: x.workspaceId, outcome: x.outcome, summary: x.summary,
+    pageTitle: pageTitleOf(x.pageId), spaceId: x.spaceId, workspaceId: x.workspaceId, scope: x.scope, workspaceIds: x.workspaceIds,
+    outcome: x.outcome, summary: x.summary,
   };
 }
 
@@ -139,8 +140,28 @@ if (typeof window !== 'undefined') setInterval(prune, 15_000);
 
 export interface AiFilter { workspaceId?: ID | null; spaceId?: string; pageId?: ID; pageIds?: Set<ID> | ID[] }
 
+type Scoped = Pick<AiSession, 'userId' | 'spaceId' | 'workspaceId' | 'scope' | 'workspaceIds'>;
+const myId = () => getState().session?.user.id;
+
+/**
+ * Where a session "lives" for a workspace context (null = Personal), same rules as the server's
+ * `workspaceId` filter: its page's/explicit workspace; a page-less 'all' session shows in every workspace its
+ * owner shares with the viewer (`workspaceIds`, server-filled); Personal excludes teammates' 'all' sessions.
+ */
+export function inAiContext(x: Scoped, ws: ID | null, me = myId()): boolean {
+  const pageless = !x.spaceId;
+  if (ws === null) return (x.workspaceId ?? null) === null && !(pageless && x.scope === 'all' && x.userId !== me);
+  if ((x.workspaceId ?? null) === ws) return true;
+  return pageless && x.scope === 'all' && (x.userId === me || !x.workspaceIds || x.workspaceIds.includes(ws));
+}
+
+/** UI scoping: your own AI sessions show in every context (Personal and each workspace); teammates' where they live. */
+export function showsInAiContext(x: Scoped, ws: ID | null, me = myId()): boolean {
+  return x.userId === me || inAiContext(x, ws, me);
+}
+
 function matches(s: AiSession, f: AiFilter) {
-  if (f.workspaceId !== undefined && (s.workspaceId ?? null) !== f.workspaceId) return false;
+  if (f.workspaceId !== undefined && !showsInAiContext(s, f.workspaceId)) return false;
   if (f.spaceId !== undefined && s.spaceId !== f.spaceId) return false;
   if (f.pageId !== undefined && s.pageId !== f.pageId) return false;
   if (f.pageIds) {
@@ -234,12 +255,12 @@ function asInactive(x: AiLastActive): AiLastActive {
   return c;
 }
 
-/** One entry per AI identity in the workspace: live first, then most recent. */
+/** One entry per AI identity shown in the workspace (yours always): live first, then most recent. */
 export function useAiLastActive(workspaceId: ID | null | undefined): AiLastActive[] {
   return useAiStore(useShallow((s) => {
     const live = new Set(Object.values(s.sessions).filter((x) => isActive(x)).map((x) => laKey(x)));
     return Object.values(s.lastActive)
-      .filter((x) => workspaceId === undefined || (x.workspaceId ?? null) === (workspaceId ?? null))
+      .filter((x) => workspaceId === undefined || showsInAiContext(x, workspaceId ?? null))
       .map((x) => (x.active && !live.has(laKey(x)) && Date.now() - x.lastActiveAt > ACTIVE_TTL ? asInactive(x) : x))
       .sort((a, b) => Number(b.active) - Number(a.active) || b.lastActiveAt - a.lastActiveAt);
   }));

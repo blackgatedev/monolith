@@ -8,7 +8,7 @@ export const atLeast = (role: Role | null | undefined, min: Role) => !!role && R
 export const WS_RANK: Record<WorkspaceRole, number> = { guest: 1, member: 2, admin: 3, owner: 4 };
 export const wsAtLeast = (role: WorkspaceRole | null | undefined, min: WorkspaceRole) => !!role && WS_RANK[role] >= WS_RANK[min];
 
-const maxRole = (a: Role | null, b: Role | null): Role | null => (!a ? b : !b ? a : RANK[a] >= RANK[b] ? a : b);
+export const maxRole = (a: Role | null, b: Role | null): Role | null => (!a ? b : !b ? a : RANK[a] >= RANK[b] ? a : b);
 
 export function implicitRole(wsRole: WorkspaceRole | null, visibility: string | null, openSpaceRole: string | null): Role | null {
   if (wsRole === 'owner' || wsRole === 'admin') return 'admin';

@@ -25,6 +25,7 @@ Optional: `note {task, markdown}` for root causes and decisions, and `presence_u
 
 ## Rules
 - Use Monolith only when the user asks about it.
+- Results span Personal and all workspaces (`workspace:` a name or "personal" narrows). Presence without a page is visible across your workspaces; `workspace` narrows it, "personal" keeps it private.
 - Keep outputs and replies short. Lists cap at 10 (`limit` raises it), `fields` trims, and page bodies truncate (`full:true` gets everything).
 - Confirm destructive ops (deletes, bulk updates, ownership transfer, backup restore) with the user, then pass `confirm:true`.
 - Prefer `update_page {mode:"append"}` over rewriting someone's page. Don't change other people's tasks unless asked. Use `notify_user` only when blocked.

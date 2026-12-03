@@ -260,6 +260,12 @@ CREATE INDEX IF NOT EXISTS ai_page ON ai_sessions(page_id);
 CREATE INDEX IF NOT EXISTS ai_workspace ON ai_sessions(workspace_id);
 CREATE INDEX IF NOT EXISTS ai_updated ON ai_sessions(updated_at);
 `);
+// Session visibility (AiSession.scope). Older rows keep their old visibility: space/workspace → 'workspace', else private.
+addColumn('ai_sessions', 'scope', `scope TEXT`);
+db.exec(`
+UPDATE ai_sessions SET scope = CASE WHEN space_id IS NOT NULL OR workspace_id IS NOT NULL THEN 'workspace' ELSE 'owner' END WHERE scope IS NULL;
+UPDATE ai_sessions SET data = json_set(data, '$.scope', scope) WHERE json_extract(data, '$.scope') IS NULL;
+`);
 
 // Email-domain auto-join was removed from the contract: strip the field from stored workspace records.
 db.exec(`
@@ -275,6 +281,16 @@ for (const t of ['members', 'workspace_members', 'users']) {
              BEGIN UPDATE meta SET v = v + 1 WHERE k = 'mver'; END;`);
   }
 }
+// Implicit access also changes with space visibility/workspace, workspace deletion and the workspace's openSpaceRole.
+db.exec(`
+CREATE TRIGGER IF NOT EXISTS mver_spaces_access AFTER UPDATE OF visibility, workspace_id, deleted ON spaces
+  BEGIN UPDATE meta SET v = v + 1 WHERE k = 'mver'; END;
+CREATE TRIGGER IF NOT EXISTS mver_workspaces_deleted AFTER UPDATE OF deleted ON workspaces
+  BEGIN UPDATE meta SET v = v + 1 WHERE k = 'mver'; END;
+CREATE TRIGGER IF NOT EXISTS mver_ws_open_role AFTER UPDATE OF data ON records
+  WHEN NEW.type = 'workspace' AND json_extract(NEW.data, '$.openSpaceRole') IS NOT json_extract(OLD.data, '$.openSpaceRole')
+  BEGIN UPDATE meta SET v = v + 1 WHERE k = 'mver'; END;
+`);
 export const membershipVersion = () => Number(get<{ v: number }>(`SELECT v FROM meta WHERE k = 'mver'`)!.v);
 
 /** Memoize a membership-derived value; entries are dropped whenever membership changes. */
