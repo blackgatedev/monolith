@@ -26,8 +26,8 @@ export interface UpdaterState {
 }
 
 export const RELEASES_URL = 'https://github.com/blackgatedev/monolith/releases';
-const CHECK_DELAY_MS = 10_000;
-const CHECK_EVERY_MS = 5 * 60 * 1000; // every 5 minutes, whatever screen or window state
+const CHECK_DELAY_MS = 0; // check immediately on launch
+const CHECK_EVERY_MS = 10 * 60 * 1000; // then every 10 minutes, whatever screen or window state
 const FLUSH_TIMEOUT_MS = 6_000;
 const MIN_FLUSH_MS = 1_500;
 

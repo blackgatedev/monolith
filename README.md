@@ -91,7 +91,7 @@
 |---|---|
 | **Universal search** | <kbd>Ctrl</kbd> + <kbd>Space</kbd> finds pages, text, rows, people, files, GitHub and Discord in one place. |
 | **Custom notifications** | Frosted-glass desktop notifications that respect Focus Assist and fade after 30 s. |
-| **Auto-update** | Signed updates from GitHub Releases, checked shortly after launch. Your data is never touched. |
+| **Auto-update** | Signed updates from GitHub Releases, checked on launch and every 10 minutes. Your data is never touched. |
 | **Starts with Windows** | Optionally launches hidden in the tray. |
 | **The intro** | A jaw-dropping opening scene, plus a guided tour on first run. |
 
@@ -102,7 +102,7 @@
 1. Grab the latest installer from **[Releases](https://github.com/blackgatedev/monolith/releases/latest)**.
 2. Run it, create an account (or continue offline) and you're in.
 
-Updates arrive automatically. Monolith checks GitHub about 10 seconds after launch.
+Updates arrive automatically. Monolith checks GitHub as soon as it launches, then every 10 minutes.
 
 > **Requirements:** Windows 10/11 (x64). WebView2 ships with Windows 11 and installs automatically on Windows 10.
 
