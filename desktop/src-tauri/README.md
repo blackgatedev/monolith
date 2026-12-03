@@ -241,7 +241,7 @@ sits behind `cfg(target_os = "macos")`, mostly in `src/mac.rs` and `src/discord/
 | Tray > Quit flushes, then exits | So does ⌘Q: the app menu's Quit calls the same `shell::quit` |
 | `WM_POWERBROADCAST`, `WM_WTSSESSION_CHANGE` | NSWorkspace sleep / wake, `com.apple.screenIsLocked` / `Unlocked` |
 | Focus Assist (WNF state), `SHQueryUserNotificationState` | `mac::attention`: fullscreen and presenting are exact; Focus is best effort, because macOS has no public API for it (see `focus_on`) |
-| Acrylic popup windows, `WS_EX_NOACTIVATE` | Transparent windows over a HUD material (needs `macOSPrivateApi`), `focusable(false)`, on every Space |
+| Acrylic popup windows, `WS_EX_NOACTIVATE` | Transparent windows over a HUD material (needs `macOSPrivateApi`), `focusable(false)`, on every Space. A click does not activate Monolith (`mac::style_popup`). WebKit reports hover only to the key window, which a card never is, so the shell mirrors the pointer as `html.mn-hover` |
 | `PrintToPdf` | `NSPrintOperation` of the webview, saved to the file with no panel |
 | OneDrive roots from the registry, placeholder attributes | `~/Library/CloudStorage/OneDrive-*`, the dataless file flag |
 | Discord through the DevTools protocol | The same calls and events, answered by `discord/mac.rs` with a hook inside the page (`discord/hook.js`) |
@@ -263,8 +263,13 @@ app is launched on the runner and `scripts/mac-smoke.js` walks a new profile thr
 page, search, settings, popups, a PDF export and the Discord sign-in page, exercising the Discord
 backend as far as it goes without an account. Screenshots, the PDF and the trace log are uploaded as
 the `macos-smoke-*` artifacts; `macos-dmg` uploads the unsigned universal installer and a picture of
-its window. The smoke script refuses the production identifier, because it starts from an empty
+its window, and `macos-dmg-launch` installs that `.dmg` on the other kind of Mac (Intel, macOS 15)
+and starts it. The smoke script refuses the production identifier, because it starts from an empty
 profile.
+
+`release.yml` and `release-macos.yml` only run on a `v*` tag, and a run publishes to every user, so
+they cannot be tried out. The `release-workflow` job has GitHub read `release-macos.yml` with
+`check_only`, which builds nothing; a mistake in that file fails CI instead of the next release.
 
 ## Background mode (tray, autostart, close-to-tray)
 

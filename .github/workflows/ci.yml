@@ -4,6 +4,8 @@
 #   macos      cargo test on macOS, then a debug Monolith.app launched on the runner: screenshots
 #              and logs are uploaded (one job, because macOS arm64 runners are often scarce)
 #   macos-dmg  the universal release build and installer, unsigned, uploaded as an artifact
+#   macos-dmg-launch  that installer copied to Applications and started on the other kind of Mac
+#   release-workflow  GitHub reads release-macos.yml, so a mistake in it shows here and not on release day
 name: CI
 
 on:
@@ -174,6 +176,14 @@ jobs:
           name: Monolith-macOS-unsigned
           path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+  # Builds and publishes nothing: with check_only the one job in that file is skipped. What this buys
+  # is GitHub validating the file, which otherwise first happens when a release tag is pushed.
+  release-workflow:
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: ubuntu-latest
+      check_only: true
 
   # The installer as a user gets it, on the other kind of Mac: built on Apple silicon with the newest
   # SDK above, installed and started here on Intel and macOS 15.

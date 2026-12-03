@@ -11,9 +11,15 @@ on:
         description: The macOS runner label to build on
         required: true
         type: string
+      check_only:
+        description: Only have GitHub read and validate this file; build and publish nothing (ci.yml does this)
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
+    if: ${{ !inputs.check_only }}
     runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +69,8 @@ jobs:
         run: |
           if [ -n "$CERTIFICATE" ] && [ -n "$SIGNING_IDENTITY" ]; then
             {
-              echo "APPLE_CERTIFICATE=$CERTIFICATE"
+              # One line, whatever line breaks the base64 was pasted with.
+              echo "APPLE_CERTIFICATE=$(printf '%s' "$CERTIFICATE" | tr -d ' \r\n')"
               echo "APPLE_CERTIFICATE_PASSWORD=$CERTIFICATE_PASSWORD"
               echo "APPLE_SIGNING_IDENTITY=$SIGNING_IDENTITY"
             } >> "$GITHUB_ENV"

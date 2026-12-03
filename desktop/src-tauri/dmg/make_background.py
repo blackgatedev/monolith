@@ -1,6 +1,7 @@
 # Background of the macOS installer window (the .dmg): near-black like the app, the lockup on top,
 # a soft pool of light under each icon so the black app icon stands out, and an arrow between them.
-# Finder draws the icons and their labels itself; positions must match `bundle.macOS.dmg` in
+# Finder draws the icons and their labels itself, the labels in black in light mode and white in dark
+# mode whatever the picture, so each label gets a mid-grey plate that both can be read on; positions must match `bundle.macOS.dmg` in
 # tauri.macos.conf.json (window 660 x 420, app at 180,200, Applications at 480,200).
 #
 # Usage (needs Pillow):  python make_background.py
@@ -14,6 +15,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 W, H = 660, 420
 APP, APPS = (180, 200), (480, 200)
+# Where Finder centres an icon's label, below the icon's centre (128 px icons, 16 px text; measured
+# on macOS 26), and the plate drawn behind it.
+LABEL_DY, PLATE_W, PLATE_H, PLATE_GREY = 84, 132, 26, 122
 
 
 def font(px):
@@ -69,6 +73,12 @@ def render(scale):
     a.line((x1 - head, y - head, x1, y), fill=col, width=2 * scale)
     a.line((x1 - head, y + head, x1, y), fill=col, width=2 * scale)
     img.alpha_composite(arrow)
+
+    # plates behind the two labels
+    for cx, cy in (APP, APPS):
+        x0, y0 = (cx - PLATE_W / 2) * scale, (cy + LABEL_DY - PLATE_H / 2) * scale
+        d.rounded_rectangle((x0, y0, x0 + PLATE_W * scale, y0 + PLATE_H * scale), radius=PLATE_H * scale / 2,
+                            fill=(PLATE_GREY, PLATE_GREY, PLATE_GREY, 255), outline=(255, 255, 255, 18), width=scale)
 
     # caption
     f = font(13 * scale)
