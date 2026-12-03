@@ -1,5 +1,5 @@
 // Universal search: one modal for pages, rows, databases, spaces, files, people, commands and settings.
-// Mounted once (Shell). Opens from `ui.searchOpen` (Ctrl+K / Ctrl+P / sidebar) or `openSearch(query)`.
+// Mounted once (Shell). Opens from `ui.searchOpen` (Ctrl+Space / Ctrl+P / sidebar) or `openSearch(query)`.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
@@ -23,7 +23,7 @@ import './search.css';
 const EASE = [0.22, 1, 0.36, 1] as const;
 const EXAMPLES = ['Search everything…', 'status:bugged in:golf', '@john edited:week', 'is:task priority:high', '"exact phrase" has:image', 'Settings: shortcuts'];
 
-export function UniversalSearch({ hotkeys = false }: { /** Bind Ctrl+K / Ctrl+P itself (only when Shell doesn't). */ hotkeys?: boolean }) {
+export function UniversalSearch({ hotkeys = false }: { /** Bind Ctrl+Space / Ctrl+P itself (only when Shell doesn't). */ hotkeys?: boolean }) {
   const open = useUi((u) => u.searchOpen);
   const mode = useUi((u) => u.paletteMode);
   const settings = useSettings();
@@ -35,7 +35,7 @@ export function UniversalSearch({ hotkeys = false }: { /** Bind Ctrl+K / Ctrl+P 
     const k = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
       const key = e.key.toLowerCase();
-      if (key === 'k' || key === 'p') { e.preventDefault(); toggleSearch(key === 'p' ? 'pages' : 'all'); }
+      if (e.code === 'Space' || key === ' ' || key === 'p') { e.preventDefault(); toggleSearch(key === 'p' ? 'pages' : 'all'); }
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);

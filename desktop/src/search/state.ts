@@ -1,5 +1,5 @@
 // Open/close API. The shell's existing `ui.searchOpen` flag is the source of truth, so the
-// sidebar row and Ctrl+K/Ctrl+P handlers in Shell keep working unchanged.
+// sidebar row and Ctrl+Space/Ctrl+P handlers in Shell keep working unchanged.
 import { create } from 'zustand';
 import { getState, setUi } from '@/store';
 

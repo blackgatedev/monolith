@@ -115,7 +115,7 @@ function SettingsRedirect({ tab }: { tab?: string }) {
 }
 
 export const SHORTCUTS: { keys: string; label: string }[] = [
-  { keys: 'Ctrl K', label: 'Search and commands' },
+  { keys: 'Ctrl Space', label: 'Search and commands' },
   { keys: 'Ctrl P', label: 'Quick open a page' },
   { keys: 'Ctrl N', label: 'New page' },
   { keys: 'Ctrl \\', label: 'Toggle sidebar' },
@@ -148,7 +148,7 @@ function useShortcuts() {
         else if (list[n - 2]) { e.preventDefault(); switchWorkspace(list[n - 2]!.id); }
         return;
       }
-      if (k === 'k' && !e.shiftKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'all' }); }
+      if ((e.code === 'Space' || e.key === ' ') && !e.shiftKey && !e.altKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'all' }); }
       else if (k === 'p' && !e.shiftKey) { e.preventDefault(); setUi({ searchOpen: !ui.searchOpen, paletteMode: 'pages' }); }
       else if (k === 'n' && !e.shiftKey) { e.preventDefault(); void openNew(); }
       else if (e.key === '\\') { e.preventDefault(); toggleSidebar(); }

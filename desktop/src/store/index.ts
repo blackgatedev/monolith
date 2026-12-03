@@ -42,7 +42,7 @@ export interface UiState {
   createSpaceOpen: boolean;
   joinSpaceOpen: boolean;
   homeEditing: boolean;
-  /** palette mode: 'all' (Ctrl+K) or 'pages' (Ctrl+P quick open) */
+  /** palette mode: 'all' (Ctrl+Space) or 'pages' (Ctrl+P quick open) */
   paletteMode: 'all' | 'pages';
   focusMode: boolean;
   createWorkspaceOpen: boolean;

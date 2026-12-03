@@ -388,10 +388,10 @@ const scenes: Scene[] = [
     id: 'search', est: 26000,
     prepare: async () => { await ensureWorkspace(); setUi({ searchOpen: false }); useDevices.setState({ offer: null }); navigate({ name: 'page', id: DEMO.spec }); },
     async run() {
-      caption('6 · Search that forgives typos', 'Press Ctrl K and type it however it comes out.');
+      caption('6 · Search that forgives typos', 'Press Ctrl Space and type it however it comes out.');
       await wait(1400);
       await beat('search', async () => {
-        keycap('Ctrl K');
+        keycap('Ctrl Space');
         await wait(900);
         setUi({ searchOpen: true, paletteMode: 'all' });
         await wait(400);

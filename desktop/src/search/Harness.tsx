@@ -161,7 +161,7 @@ function Backdrop() {
       </div>
       <div style={{ padding: '80px 72px', color: 'var(--text-3)' }}>
         <div style={{ fontSize: 40, fontWeight: 650, color: 'var(--text)', letterSpacing: '-0.03em' }}>Your workspace.</div>
-        <p>Search harness. Press Ctrl K.</p>
+        <p>Search harness. Press Ctrl Space.</p>
       </div>
     </div>
   );

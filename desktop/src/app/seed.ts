@@ -18,7 +18,7 @@ export const GETTING_STARTED: N = {
     p('Monolith is a quiet place for everything you’re working on. Notes, docs, tasks and databases all live in ', t('spaces', 'bold'), ', and everything is saved on this device first.'),
     h(2, 'The basics'),
     { type: 'bulletList', content: [
-      li('Press ', t('Ctrl K', 'code'), ' to search, jump anywhere or run a command.'),
+      li('Press ', t('Ctrl Space', 'code'), ' to search, jump anywhere or run a command.'),
       li('Press ', t('Ctrl N', 'code'), ' for a new page, and ', t('Ctrl \\', 'code'), ' to hide the sidebar.'),
       li('Type ', t('/', 'code'), ' on an empty line to insert headings, lists, tables, code, math and more.'),
       li('Drag pages in the sidebar to reorder them or nest them inside each other.'),
