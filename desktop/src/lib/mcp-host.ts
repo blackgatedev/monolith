@@ -190,6 +190,26 @@ export function storeSource(client: { name: string; version: string } | null = n
       },
       async remove(feedId, removeItems) { return (await ics()).unsubscribe(feedId, removeItems); },
     },
+
+    // OneDrive / SharePoint: same guarded native commands and engine as the OneDrive browser.
+    onedrive: {
+      roots: () => bridge.onedrive.roots(),
+      list: (path) => bridge.onedrive.list(path),
+      async open(path, target) {
+        const [m, st] = await Promise.all([import('@/integrations/onedrive/engine'), import('@/integrations/onedrive/state')]);
+        const sep = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+        const parent = sep > 0 ? path.slice(0, sep) : path;
+        const entry = (await bridge.onedrive.list(parent)).find((e) => !e.isDir && e.path.toLowerCase() === path.toLowerCase());
+        if (!entry) throw new Error('No such file in OneDrive (pass a file path from list_onedrive).');
+        const prev = st.useOneDrive.getState().target;
+        st.useOneDrive.setState({ target: target.spaceId ? { spaceId: target.spaceId, parentId: target.parentId ?? null } : null });
+        try {
+          const page = await m.openEntry(entry, { navigate: false });
+          if (!page) throw new Error('Couldn’t open that file');
+          return { page: { id: page.id, title: page.title }, mode: page.external?.mode ?? 'import' };
+        } finally { st.useOneDrive.setState({ target: prev }); }
+      },
+    },
   };
 
   src.presence = {
@@ -214,7 +234,11 @@ export function storeSource(client: { name: string; version: string } | null = n
       if (!ended.spaceId) relayPageless(ended);
       else (await sync()).relayAiPresence(ended);
       const sp = ended.spaceId ? getState().records.get(ended.spaceId) as SpaceRecord | undefined : undefined;
-      if (!sp || sp.storage === 'local') { localAiNotice(ended, 'ai.finished'); recordLocalAiSession(ended); }
+      if (!sp || sp.storage === 'local') {
+        // Hook-created background sessions (agent hooks, no page) end with every agent session: no popup.
+        if (!(ended.externalId && !ended.pageId)) localAiNotice(ended, 'ai.finished');
+        recordLocalAiSession(ended);
+      }
       return ended;
     },
     async list(f) {

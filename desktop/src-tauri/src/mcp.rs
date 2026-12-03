@@ -348,7 +348,26 @@ pub async fn start_with_app<R: Runtime>(app: &AppHandle<R>) -> AppResult<McpStat
     if port != Some(bound) {
         store.kv_set(KV_PORT, &json!(bound))?;
     }
-    Ok(mcp.status().await)
+    let status = mcp.status().await;
+    sync_hook_endpoint(app, &status);
+    Ok(status)
+}
+
+/// Agent hooks (`Monolith.exe hook …`) find the running app through this file. Present only while
+/// the local MCP server runs; it also carries the hook master toggle and share mode.
+pub fn sync_hook_endpoint<R: Runtime>(app: &AppHandle<R>, status: &McpStatus) {
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    match (&status.url, &status.token) {
+        (Some(url), Some(token)) if status.enabled => {
+            let store = app.state::<Arc<Store>>();
+            let (hooks, share) = crate::aitools::hook_settings(&store);
+            let ep = crate::hook::EndpointFile { url: url.clone(), token: token.clone(), hooks, share };
+            if let Err(e) = crate::hook::write_endpoint(&dir, &ep) {
+                tracing::warn!("hook endpoint file: {e}");
+            }
+        }
+        _ => crate::hook::remove_endpoint(&dir),
+    }
 }
 
 /// Called from setup: start the server if it was enabled last session.
@@ -384,7 +403,9 @@ pub async fn mcp_set_enabled<R: Runtime>(app: AppHandle<R>, enabled: bool) -> Ap
     } else {
         let mcp = app.state::<Arc<Mcp>>().inner().clone();
         mcp.stop().await;
-        Ok(mcp.status().await)
+        let status = mcp.status().await;
+        sync_hook_endpoint(&app, &status);
+        Ok(status)
     }
 }
 

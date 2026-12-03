@@ -2,6 +2,7 @@
 import { lazy, memo, Suspense, useMemo, type ComponentType } from 'react';
 import { motion } from 'motion/react';
 import type { Banner, BannerPreset, PageRecord, PropertyDef, RowGroup } from '@monolith/shared';
+import { presetFallbackCss } from '@/art/presets';
 import { getValue, isEmptyValue, NO_GROUP } from '@monolith/shared';
 import { useAssetUrl } from '@/ui/IconView';
 import { ValueView } from '../cells';
@@ -60,7 +61,8 @@ const BannerArt: ComponentType<{ preset: BannerPreset }> | null = artLoader
   })
   : null;
 
-const PRESET_CSS: Record<BannerPreset, string> = {
+// Tinted stand-ins for the classic presets; anything else (newer presets, unknown names) uses the art module's fallback.
+const PRESET_CSS: Partial<Record<string, string>> = {
   dune: 'linear-gradient(160deg, #2a2420 0%, #0f0d0c 60%, #1c1714 100%)',
   aurora: 'radial-gradient(120% 90% at 20% 10%, rgba(120,200,190,.35), transparent 60%), radial-gradient(90% 80% at 80% 30%, rgba(140,120,255,.3), transparent 60%), #0b0b0d',
   monolith: 'linear-gradient(180deg, #1a1a1a, #070707)',
@@ -70,7 +72,7 @@ const PRESET_CSS: Record<BannerPreset, string> = {
   mist: 'linear-gradient(180deg, #2b2b2b, #121212)',
   grid: 'repeating-linear-gradient(0deg, rgba(255,255,255,.05) 0 1px, transparent 1px 24px), repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 1px, transparent 1px 24px), #0a0a0a',
 };
-function PresetFallback({ preset }: { preset: BannerPreset }) { return <div className="db-cover-fill" style={{ background: PRESET_CSS[preset] }} />; }
+function PresetFallback({ preset }: { preset: BannerPreset }) { return <div className="db-cover-fill" style={{ background: (Object.hasOwn(PRESET_CSS, preset) ? PRESET_CSS[preset] : undefined) ?? `${presetFallbackCss(preset)}, var(--bg)` }} />; }
 
 export function GalleryView({ rows, onNew }: { rows: PageRecord[]; onNew: NewFn }) {
   const { schema, view, readOnly, openRow } = useDb();

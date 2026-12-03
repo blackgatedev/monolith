@@ -256,6 +256,8 @@ export const MCP_OPS = [
   'list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now',
   // ── calendar URL subscriptions (desktop: fetches happen on the user's device) ──
   'list_calendar_feeds', 'subscribe_calendar_url', 'sync_calendar_feed', 'remove_calendar_feed',
+  // ── OneDrive / SharePoint (desktop: the OneDrive app's local sync folders) ──
+  'list_onedrive', 'open_onedrive_file',
   // ── workspaces (organizations) ──
   'list_workspaces', 'get_workspace', 'create_workspace', 'update_workspace', 'delete_workspace',
   'join_workspace', 'leave_workspace', 'list_workspace_members', 'set_workspace_role', 'remove_workspace_member',
@@ -377,6 +379,13 @@ export interface RecordSource {
     subscribe(input: { url: string; name?: string; mode?: 'events' | 'tasks'; databaseId?: ID | null; refreshMinutes?: number; once?: boolean }): Promise<{ feed: import('./types').CalendarFeed | null; result: CalendarSyncResult }>;
     sync(feedId?: ID): Promise<CalendarSyncResult[]>;
     remove(feedId: ID, removeItems: boolean): Promise<{ removed: number }>;
+  };
+  /** OneDrive / SharePoint folders synced by the OneDrive desktop app (desktop only). */
+  onedrive?: {
+    roots(): Promise<import('./bridge').OneDriveRoot[]>;
+    list(path: string): Promise<import('./bridge').OneDriveEntry[]>;
+    /** md/txt → page linked two-way; docx → imported page; other files → attachment page. */
+    open(path: string, target: { spaceId?: ID; parentId?: ID | null }): Promise<{ page: { id: ID; title: string }; mode: 'sync' | 'import' }>;
   };
 }
 export interface CalendarSyncResult { feedId: ID; status: 'ok' | 'unchanged' | 'skipped' | 'error'; created: number; updated: number; removed: number; restored: number; total: number; databaseId: ID | null; error?: string }

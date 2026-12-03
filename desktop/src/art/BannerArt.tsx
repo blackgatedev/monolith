@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { BannerPreset } from '@monolith/shared';
-import { FALLBACK_CSS } from './shaders';
+import { presetFallbackCss } from './presets';
 import { getRenderer, scheduler, type BannerInstance } from './renderer';
 import './art.css';
 
@@ -135,7 +135,7 @@ export const BannerArt = memo(function BannerArt({
       data-live={live && !failed}
       aria-hidden
     >
-      <div className="mn-banner__fallback" style={{ background: FALLBACK_CSS[preset], opacity: live && !failed ? 0 : 1 }} />
+      <div className="mn-banner__fallback" style={{ background: presetFallbackCss(preset), opacity: live && !failed ? 0 : 1 }} />
       {!failed && <canvas ref={canvasRef} />}
     </div>
   );

@@ -36,3 +36,10 @@
 .mn-banner > canvas { opacity: 0; transition: opacity var(--dur-4) var(--ease-out); }
 .mn-banner[data-live='true'] > canvas { opacity: 1; }
 .mn-thumb { display: block; width: 100%; height: 100%; object-fit: cover; background: var(--bg); }
+
+/* ── BannerThumb (live on hover) ── */
+.mn-thumb-live { overflow: hidden; border-radius: var(--r-sm); }
+.mn-thumb-live > .mn-thumb { transition: opacity var(--dur-3, 320ms) var(--ease-out); }
+.mn-thumb-live:has(.mn-banner[data-live='true']) > .mn-thumb { opacity: 0; }
+.mn-thumb-live__art { position: absolute !important; inset: 0; height: 100% !important; }
+.mn-thumb-live__art > .mn-banner__fallback { display: none; }

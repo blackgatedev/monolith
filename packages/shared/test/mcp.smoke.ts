@@ -73,7 +73,19 @@ const src: RecordSource = {
       async sync(id?: string) { return (id ? feeds.filter((f) => f.id === id) : feeds).map((f) => res(f.id)); },
       async remove(id: string, items: boolean) { feeds = feeds.filter((f) => f.id !== id); return { removed: items ? 3 : 0 }; },
     };
-  })(),
+  })(),  onedrive: {
+    async roots() { return [{ id: 'personal', label: 'Personal', kind: 'personal' as const, path: 'C:/Users/John/OneDrive' }, { id: 'sp', label: 'Team - Documents', kind: 'sharepoint' as const, path: 'C:/Users/John/Example Co/Team - Documents', group: 'Example Co' }]; },
+    async list(path: string) {
+      return [
+        { name: 'Notes', path: `${path}/Notes`, isDir: true, size: 0, mtime: now(), ext: '', cloudOnly: false },
+        { name: 'plan.md', path: `${path}/plan.md`, isDir: false, size: 12, mtime: now(), ext: 'md', cloudOnly: false },
+      ];
+    },
+    async open(path: string) {
+      if (!path.endsWith('.md')) throw new Error('No such file in OneDrive');
+      return { page: { id: 'od-page', title: 'plan' }, mode: 'sync' as const };
+    },
+  },
 };
 
 const called = new Set<string>();
@@ -220,6 +232,19 @@ await run('remove_calendar_feed', { feed: 'nope' }, { expectError: true });
   const { calendar: _c, ...noCal } = src;
   const out = await mcpDispatch('monolith_read', { op: 'list_calendar_feeds' }, noCal as RecordSource);
   check(/unavailable/.test(out), 'server (no calendar capability) → unavailable');
+}
+// ── OneDrive / SharePoint (desktop only) ──
+const odr = await run('list_onedrive');
+check(odr?.roots?.length === 2 && odr.roots[1].label === 'SharePoint · Example Co · Team - Documents', 'list_onedrive lists roots with SharePoint labels');
+const odl = await run('list_onedrive', { path: 'C:/Users/John/OneDrive', filter: 'plan' });
+check(odl?.items?.length === 1 && odl.items[0].name === 'plan.md', 'list_onedrive filters a folder');
+const odo = await run('open_onedrive_file', { path: 'C:/Users/John/OneDrive/plan.md' });
+check(odo?.page_id === 'od-page' && odo.mode === 'sync', 'open_onedrive_file returns the page');
+await run('open_onedrive_file', { path: 'C:/Users/John/OneDrive/missing.bin' }, { expectError: true });
+{
+  const { onedrive: _o, ...noOd } = src;
+  const out = await mcpDispatch('monolith_read', { op: 'list_onedrive' }, noOd as RecordSource);
+  check(/unavailable|desktop/i.test(out), 'server (no onedrive capability) → desktop only');
 }
 await run('delete_space', { space_id: TEAM, confirm: true });
 
@@ -483,6 +508,42 @@ src.presence!.upsert = realUpsert;
 check(raced.error === 'claimed' && /Maya's Codex/.test(raced.message), 'claim race: younger claimant backs off');
 check(rivalPage && [...aiSessions.values()].filter((x) => x.id !== 's-rival' && x.pageId === rivalPage && !x.endedAt).length === 0, 'claim race: our hold is released');
 aiSessions.delete('s-rival');
+
+// ── agent hooks (monolith_hook): one row per agent session, idle on stop, merge with the model's calls, revive ──
+{
+  const hook = (a: Record<string, unknown>) => runMcpTool('monolith_hook', { agent: 'claude-code', external_id: 'hk_test1', ...a }, src) as Promise<any>;
+  await hook({ event: 'start', model: 'claude-opus-5-5' });
+  const h1 = await hook({ event: 'prompt', task: 'Fix the login loop', project: 'golf-app', branch: 'main' });
+  let hs = aiSessions.get(h1.session_id)!;
+  check(hs && hs.externalId === 'hk_test1' && hs.task === 'Fix the login loop' && hs.model === 'claude-opus-5-5' && hs.project === 'golf-app' && hs.phase === 'working' && hs.scope === 'all', 'hook prompt starts a session (model from SessionStart)');
+  const h2 = await hook({ event: 'prompt', task: 'Now add tests' });
+  check(h2.session_id === h1.session_id && aiSessions.get(h1.session_id)!.task === 'Now add tests', 'next prompt updates the same row');
+  await hook({ event: 'stop' });
+  hs = aiSessions.get(h1.session_id)!;
+  check(hs.phase === 'waiting' && hs.status === 'Waiting for you' && !hs.endedAt, 'stop = idle, not ended');
+  await hook({ event: 'beat' });
+  check(aiSessions.get(h1.session_id)!.phase === 'working', 'heartbeat marks it working again');
+  // The model claims a task: merges into the hook row instead of a second one.
+  const n0 = aiSessions.size;
+  const claimed = (await runMcpTool('claim_task', { task: 'Launch checklist item number 4' }, src)) as any;
+  check(claimed.session_id === h1.session_id && aiSessions.size === n0 && !!aiSessions.get(h1.session_id)!.pageId, 'claim_task merges into the hook session');
+  await hook({ event: 'prompt', task: 'something else' });
+  check(aiSessions.get(h1.session_id)!.task.startsWith('Launch checklist'), 'a claimed task keeps its title on later prompts');
+  await runMcpTool('finish_task', { task: 'Launch checklist item number 4', outcome: 'implemented_untested', summary: 'x' }, src);
+  const h3 = await hook({ event: 'prompt', task: 'Next job' });
+  check(h3.session_id !== h1.session_id, 'after finish_task the next prompt starts a new row');
+  // Expired while idle (server sweep: no outcome) → the next event revives the same row.
+  aiSessions.set(h3.session_id, { ...aiSessions.get(h3.session_id)!, phase: 'waiting', endedAt: now() - 1000, outcome: null, updatedAt: now() - 20 * 60_000 });
+  __agePresenceSession(h3.session_id, 20 * 60_000);
+  const h4 = await hook({ event: 'beat' });
+  hs = aiSessions.get(h4.session_id)!;
+  check(h4.session_id === h3.session_id && !hs.endedAt && hs.phase === 'working' && hs.task === 'Next job', 'an expired session is revived, not duplicated');
+  await hook({ event: 'end' });
+  check(!!aiSessions.get(h3.session_id)!.endedAt, 'SessionEnd ends it');
+  check((await hook({ event: 'stop' })).session_id === undefined, 'stop without a live session does nothing');
+  check(await hook({ event: 'prompt', external_id: '' }).then(() => false, () => true), 'hook without external_id is rejected');
+  check(!MCP_TOOL_DEFS.some((t) => t.name === 'monolith_hook'), 'monolith_hook is not listed (zero tokens)');
+}
 
 // ── workspace-generic: presence scope + reads spanning Personal and every workspace ──
 const W2 = (await run('create_workspace', { name: 'Northwind' }, { quiet: true })).created.id;

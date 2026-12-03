@@ -4,6 +4,7 @@ import type {
   AnyRecord, AssetRecord, BackupInfo, DbChangeEvent, DbQuery, McpStatus, MonolithBridge, Mutation, OutboxEntry, Session,
 } from '@monolith/shared';
 import { webFetchIcs } from './icsFetch.web';
+import { createMockOneDrive } from './onedrive.mock';
 
 const DB_NAME = 'monolith-mock';
 function idb(): Promise<IDBDatabase> {
@@ -102,6 +103,7 @@ export function createMockBridge(): MonolithBridge {
     kind: 'mock',
     // Browser fetch: only works for feeds that send CORS headers (most don't); the desktop app fetches via Rust.
     calendar: { fetchIcs: (r) => webFetchIcs(r) },
+    onedrive: createMockOneDrive(),
     db: {
       async query(q: DbQuery) {
         const m = await all();
@@ -358,6 +360,8 @@ export function createMockBridge(): MonolithBridge {
       async detect() { return []; },
       async install() { return []; },
       async uninstall() { return []; },
+      async hooksGet() { return { enabled: true, share: 'summary' as const }; },
+      async hooksSet() { return []; },
     },
     oauth: {
       async loopback() { throw new Error('OAuth loopback requires the desktop app'); },
@@ -376,6 +380,38 @@ export function createMockBridge(): MonolithBridge {
           i.click();
         });
       },
+      pickFolder({ accept }) {
+        const exts = accept.map((a) => a.replace(/^\./, '').toLowerCase());
+        return new Promise((resolve) => {
+          const i = document.createElement('input');
+          i.type = 'file'; i.multiple = true;
+          (i as HTMLInputElement & { webkitdirectory: boolean }).webkitdirectory = true;
+          i.oncancel = () => resolve(null);
+          i.onchange = async () => {
+            const all = [...(i.files ?? [])];
+            const rel = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+            const name = rel(all[0] ?? new File([], 'Imported')).split('/')[0] || 'Imported';
+            const keep = all.filter((f) => {
+              const parts = rel(f).split('/').slice(1);
+              if (parts.slice(0, -1).some((p) => p.startsWith('.') || p === 'node_modules')) return false;
+              return exts.includes(f.name.split('.').pop()?.toLowerCase() ?? '');
+            });
+            resolve({
+              name, truncated: false,
+              files: await Promise.all(keep.map(async (f) => ({ path: rel(f).split('/').slice(1).join('/'), name: f.name, mime: f.type || 'application/octet-stream', bytes: new Uint8Array(await f.arrayBuffer()) }))),
+            });
+          };
+          i.click();
+        });
+      },
+      async saveFile({ name, bytes }) {
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
+        const a = document.createElement('a');
+        a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        return name;
+      },
+      async printToPdf() { throw new Error('Direct PDF export requires the desktop app'); },
     },
     app: {
       async version() { return '0.1.0-web'; },

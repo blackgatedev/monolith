@@ -20,10 +20,13 @@ import { selectWorkspaces, switchWorkspace } from '@/store';
 import { openNew } from './actions';
 import { TemplateGallery } from '@/templates';
 import { loadGoogle } from './external';
+import { OneDriveHost } from '@/integrations/onedrive/Host';
+import { installMarkdownDrop } from './dropImport';
 
 const SpaceView = lazy(() => import('./SpaceView').then((m) => ({ default: m.SpaceView })));
 const SettingsModal = lazy(() => import('./Settings').then((m) => ({ default: m.SettingsModal })));
 const WorkspaceView = lazy(() => import('./workspace/WorkspaceView').then((m) => ({ default: m.WorkspaceView })));
+const GitHubView = lazy(() => import('@/integrations/github/GitHubView'));
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -40,11 +43,13 @@ export function Shell({ entering }: { entering?: boolean }) {
   useEffect(() => { startMcpHost(); return () => stopMcpHost(); }, []);
   useEffect(() => listenNotifyClicks(), []);
   useEffect(() => { installRevealListener(); }, []);
+  useEffect(() => installMarkdownDrop(), []);
   useEffect(() => { if (session) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
   useEffect(() => {
     if (!session) return;
     void loadGoogle().then((m) => { try { void m?.startGoogleSync?.(); } catch (e) { console.error(e); } });
     void import('@/integrations/ics').then((m) => m.startIcsSync()).catch((e) => console.error('[ics]', e));
+    void import('@/integrations/onedrive/engine').then((m) => m.startOneDriveSync()).catch((e) => console.error('[onedrive]', e));
   }, [session?.user.id]);
 
   useShortcuts();
@@ -79,6 +84,7 @@ export function Shell({ entering }: { entering?: boolean }) {
       <JoinWorkspaceModal />
       <BrowseSpacesModal />
       <ContinueCard />
+      <OneDriveHost />
       {settingsOpen && <Suspense fallback={null}><SettingsModal /></Suspense>}
     </motion.div>
   );
@@ -104,6 +110,7 @@ function Routed() {
         {route.name === 'space' && <Suspense fallback={null}><SpaceView id={route.id} tab={route.tab} /></Suspense>}
         {route.name === 'settings' && <SettingsRedirect tab={route.tab} />}
         {route.name === 'workspace' && <Suspense fallback={null}><WorkspaceView id={route.id} tab={route.tab} /></Suspense>}
+        {route.name === 'github' && <Suspense fallback={null}><GitHubView /></Suspense>}
       </motion.div>
     </AnimatePresence>
   );

@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { icons, LayoutTemplate, Search, User, Building2, X, CornerDownLeft, FileText, Table2, Sparkles, CalendarPlus } from 'lucide-react';
+import { icons, LayoutTemplate, Search, User, Building2, X, CornerDownLeft, FileText, Table2, Sparkles, CalendarPlus, Cloud } from 'lucide-react';
 import type { PageRecord, TemplateEntry, TemplateOutput } from '@monolith/shared';
 import { TEMPLATE_CATEGORIES, instantiate, listTemplates, searchTemplates, templateDef } from '@monolith/shared';
 import { selectActiveWorkspaceId, useStore } from '@/store';
@@ -13,6 +13,7 @@ import { toast } from '@/ui/Toast';
 import { TemplatePreview, Thumb, structureOf } from './Preview';
 import { SaveAsTemplateDialog } from './SaveAsTemplate';
 import { IcsImportHost, openIcsImport } from '@/integrations/ics/ImportDialog';
+import { openOneDriveBrowser } from '@/integrations/onedrive/state';
 import { closeTemplateGallery, createFromEntry, useTemplatesUi, type GalleryOpts } from './store';
 import './templates.css';
 
@@ -152,6 +153,9 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
           <nav className="tg-rail-group">
             <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openIcsImport({ spaceId: opts.spaceId ?? null }); }} title="Subscribe to or import an iCal / ICS / webcal link">
               <CalendarPlus size={15} strokeWidth={1.6} /><span>Import calendar URL…</span>
+            </button>
+            <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openOneDriveBrowser({ spaceId: opts.spaceId, parentId: opts.parentId ?? null }); }} title="Open a Markdown or Word file from OneDrive or SharePoint">
+              <Cloud size={15} strokeWidth={1.6} /><span>Open from OneDrive…</span>
             </button>
           </nav>
           <div className="tg-rail-foot"><span><kbd>↑</kbd><kbd>↓</kbd> Browse</span><span><kbd>↵</kbd> Use</span><span><kbd>esc</kbd> Close</span></div>

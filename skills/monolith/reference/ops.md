@@ -1,6 +1,6 @@
 # Monolith ops
 
-103 ops behind two tools: `monolith_read` and `monolith_write` (marked *), each called as `{op, args}`. The same text comes from `monolith_read {op:"help", args:{op}}`.
+105 ops behind two tools: `monolith_read` and `monolith_write` (marked *), each called as `{op, args}`. The same text comes from `monolith_read {op:"help", args:{op}}`.
 Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates are natural, and ids are short (`#a1b2c3`). Any op also takes `limit` (default 10), `fields` and `full`.
 
 ## Tasks
@@ -423,7 +423,7 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
   Set or clear the icon of a page or space.  
   e.g. {"op":"set_icon","args":{"target_id":"#a1b2c3"}}  
 
-- `set_banner(target_id, preset?: dune|aurora|monolith|nebula|tide|ember|mist|grid, gradient?, asset_id?, image_url?, offset_y?: num, remove?: bool)`*  
+- `set_banner(target_id, preset?: chrome|borealis|silk|synthwave|warp|ocean|…, gradient?, asset_id?, image_url?, offset_y?: num, remove?: bool)`*  
   Set or clear the banner of a page, space, or Home (target_id "home").  
   e.g. {"op":"set_banner","args":{"target_id":"#a1b2c3"}}  
 
@@ -465,5 +465,13 @@ Names are fuzzy (spaces, databases, pages, properties, statuses, people), dates 
 - `remove_calendar_feed(feed, remove_items?: bool)`*  
   Unsubscribe from a calendar feed.  
   e.g. {"op":"remove_calendar_feed","args":{"feed":"<feed>"}}  
+
+- `list_onedrive(path?, filter?)`  
+  OneDrive/SharePoint folders (no path), or a folder listing.  
+  e.g. {"op":"list_onedrive"}  
+
+- `open_onedrive_file(path, space_id?, parent_id?)`*  
+  Open a OneDrive file as a page: md/txt two-way synced, docx imported, others attached.  
+  e.g. {"op":"open_onedrive_file","args":{"path":"<path>"}}  
 
 Missing capabilities return `{"error":"unavailable"}`. Destructive ops refuse without `confirm: true`.

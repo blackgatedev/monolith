@@ -4,10 +4,14 @@ pub mod aitools;
 pub mod assets;
 pub mod backup;
 pub mod db;
+pub mod files;
+pub mod github;
+pub mod hook;
 pub mod ics;
 pub mod mcp;
 pub mod notify;
 pub mod oauth;
+pub mod onedrive;
 pub mod power;
 pub mod search;
 pub mod secrets;
@@ -89,6 +93,7 @@ pub fn run() {
             app.manage(Arc::new(mcp::Mcp::default()));
             app.manage(Arc::new(window::PickedFiles::default()));
             app.manage(Arc::new(notify::NotifyState::default()));
+            app.manage(Arc::new(onedrive::OneDrive::default()));
             // Tray, autostart refresh, `--hidden` background mode.
             if let Err(e) = shell::setup(app.handle()) {
                 tracing::error!("tray setup failed: {e}");
@@ -110,6 +115,8 @@ pub fn run() {
             });
 
             mcp::autostart(app.handle());
+            // Re-sync connected AI tools (skill, hooks, MCP entries) after updates; release builds only.
+            aitools::launch_repair(app.handle());
 
             // Popup windows are created off the critical path, once the app is idle.
             notify::precreate_pool(app.handle());
@@ -197,6 +204,9 @@ pub fn run() {
             window::win_show,
             window::win_pick_file,
             window::win_take_file,
+            files::win_pick_folder,
+            files::win_save_file,
+            files::win_print_pdf,
             window::app_platform,
             trace::trace_log,
             power::app_device_name,
@@ -210,7 +220,26 @@ pub fn run() {
             aitools::ai_tools_detect,
             aitools::ai_tools_install,
             aitools::ai_tools_uninstall,
+            aitools::ai_hooks_get,
+            aitools::ai_hooks_set,
             ics::ics_fetch,
+            github::github_request,
+            github::github_download,
+            github::github_has_token,
+            github::github_set_token,
+            github::github_sign_out,
+            github::github_import_gh,
+            github::github_gh_available,
+            github::github_device_start,
+            github::github_device_poll,
+            onedrive::onedrive_roots,
+            onedrive::onedrive_list,
+            onedrive::onedrive_stat,
+            onedrive::onedrive_read,
+            onedrive::onedrive_write,
+            onedrive::onedrive_watch,
+            onedrive::onedrive_reveal,
+            onedrive::onedrive_open,
             shell::app_launched_hidden,
             shell::app_autostart_get,
             shell::app_autostart_set,
@@ -230,6 +259,10 @@ pub fn run() {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            // Agent hooks must not find a dead endpoint (they would just time out faster, but still).
+            if let Ok(dir) = handle.path().app_data_dir() {
+                hook::remove_endpoint(&dir);
+            }
             let store = handle.state::<Arc<store::Store>>();
             let backups = handle.state::<Arc<backup::Backups>>();
             match backups.auto_if_changed(&store) {

@@ -15,7 +15,9 @@ export type Route =
   | { name: 'inbox' }
   | { name: 'settings'; tab?: string }
   | { name: 'space'; id: ID; tab?: 'overview' | 'members' | 'requests' | 'settings' }
-  | { name: 'workspace'; id: ID; tab?: WorkspaceTab };
+  | { name: 'workspace'; id: ID; tab?: WorkspaceTab }
+  /** GitHub viewer; `path` is a github.com path ("owner/repo/pull/12/files"), '' = dashboard. */
+  | { name: 'github'; path?: string };
 
 export type WorkspaceTab = 'overview' | 'members' | 'requests' | 'invites' | 'spaces' | 'settings';
 

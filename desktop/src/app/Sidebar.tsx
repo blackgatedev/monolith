@@ -1,7 +1,7 @@
 // Sidebar: brand, primary nav, pinned, spaces with page trees, user menu. Resizable + collapsible.
 import { memo, useCallback, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, KeyRound, Compass } from 'lucide-react';
+import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, KeyRound, Compass, Cloud } from 'lucide-react';
 import { navigate, openSettings, setUi, toggleSidebar, useActiveWorkspaceId, useRoute, useSession, useSettings, useStore, useUi, usePage, useWorkspaceSpaces, getState } from '@/store';
 import { logout } from '@/lib/api';
 import { IconView } from '@/ui/IconView';
@@ -15,6 +15,8 @@ import { useNotifications } from '@/store/notifications';
 import { SpaceNode } from './PageTree';
 import { inboxCount } from './tasks';
 import { confirm } from '@/ui/Modal';
+import { openOneDriveBrowser, useOneDrive } from '@/integrations/onedrive/state';
+import { GithubIcon } from '@/integrations/github/icon';
 
 const MIN_W = 220, MAX_W = 360;
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -84,9 +86,20 @@ const PrimaryNav = memo(function PrimaryNav() {
       <NavItem icon={HomeIcon} label="Home" active={route.name === 'home'} onClick={() => navigate({ name: 'home' })} />
       <NavItem icon={InboxIcon} label="Inbox" active={route.name === 'inbox'} onClick={() => navigate({ name: 'inbox' })} badge={unread + count || undefined} />
       <SearchTrigger />
+      <OneDriveNav />
+      <NavItem icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
     </nav>
   );
 });
+
+function OneDriveNav() {
+  const open = useOneDrive((s) => s.browserOpen);
+  return (
+    <Tooltip content="Open files from OneDrive and SharePoint" side="right">
+      <span><NavItem icon={Cloud} label="OneDrive" active={open} onClick={() => openOneDriveBrowser()} /></span>
+    </Tooltip>
+  );
+}
 
 function NavItem({ icon: I, label, active, onClick, badge, hint }: {
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>; label: string; active?: boolean; onClick: () => void; badge?: number; hint?: React.ReactNode;

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 #[derive(Default)]
-pub struct PickedFiles(parking_lot::Mutex<HashMap<String, Vec<u8>>>);
+pub struct PickedFiles(pub(crate) parking_lot::Mutex<HashMap<String, Vec<u8>>>);
 
 #[derive(Serialize)]
 pub struct PickedFile {

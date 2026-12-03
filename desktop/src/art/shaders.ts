@@ -6,6 +6,8 @@
  * light over whatever surface sits underneath.
  */
 import type { BannerPreset } from '@monolith/shared';
+import { ANIMATED_ART } from './shadersAnimated';
+import { BANNER_PRESETS } from './presets';
 
 export const VERT = /* glsl */ `#version 300 es
 in vec2 aPos;
@@ -46,6 +48,16 @@ mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 float hairline(float dpx, float core, float glow) {
   float a = abs(dpx);
   return exp(-a / core) + glow * (0.32 * exp(-a / (core * 7.0)) + 0.1 * exp(-a / (core * 45.0)));
+}
+// cosine palette (iq)
+vec3 pal(float x, vec3 a, vec3 b, vec3 c, vec3 d) { return a + b * cos(6.2831853 * (c * x + d)); }
+// sparse twinkling pinpoint stars: sc = cells per height unit, th = 1 - density
+float stars(vec2 uv, float sc, float th, float t) {
+  vec2 g = uv * sc;
+  vec2 id = floor(g);
+  float s = h21(id + 7.7);
+  float d = length(fract(g) - 0.5 - (h22(id) - 0.5) * 0.6);
+  return step(th, s) * exp(-d * 24.0) * (0.55 + 0.45 * sin(t * (0.5 + 2.0 * s) + s * 40.0));
 }
 `;
 
@@ -301,6 +313,7 @@ vec3 art(vec2 uv, float A, float t) {
 }`;
 
 const ART: Record<BannerPreset, string> = {
+  ...ANIMATED_ART,
   dune: DUNE,
   aurora: AURORA,
   monolith: MONOLITH,
@@ -311,20 +324,11 @@ const ART: Record<BannerPreset, string> = {
   grid: GRID,
 };
 
-export function fragmentFor(preset: BannerPreset): string {
-  return COMMON + ART[preset] + MAIN;
+/** Full fragment source for a preset. Unknown names (synced from a newer client) render as 'dune'. */
+export function fragmentFor(preset: BannerPreset | string): string {
+  return COMMON + (Object.hasOwn(ART, preset) ? ART[preset as BannerPreset] : DUNE) + MAIN;
 }
 
-/** CSS used when WebGL2 is unavailable (and as the first paint). */
-export const FALLBACK_CSS: Record<BannerPreset, string> = {
-  dune:
-    'radial-gradient(120% 90% at 78% 30%, rgba(255,255,255,0.16), transparent 45%), radial-gradient(60% 40% at 85% 42%, rgba(255,255,255,0.10), transparent 70%)',
-  aurora: 'radial-gradient(90% 60% at 60% 30%, rgba(220,230,245,0.14), transparent 60%)',
-  monolith:
-    'radial-gradient(120% 70% at 50% -10%, rgba(255,255,255,0.10), transparent 55%), radial-gradient(120% 70% at 50% 120%, rgba(255,255,255,0.08), transparent 55%)',
-  nebula: 'radial-gradient(70% 70% at 72% 38%, rgba(255,255,255,0.13), transparent 65%)',
-  tide: 'repeating-linear-gradient(175deg, rgba(255,255,255,0.05) 0 1px, transparent 1px 14px)',
-  ember: 'radial-gradient(60% 70% at 74% 105%, rgba(255,226,196,0.18), transparent 70%)',
-  mist: 'radial-gradient(80% 70% at 80% 0%, rgba(255,255,255,0.12), transparent 70%)',
-  grid: 'radial-gradient(60% 20% at 70% 46%, rgba(255,255,255,0.16), transparent 70%)',
-};
+/** CSS used when WebGL2 is unavailable (and as the first paint). Look up with `presetFallbackCss` for unknown names. */
+export const FALLBACK_CSS: Record<BannerPreset, string> = Object.fromEntries(BANNER_PRESETS.map((p) => [p.name, p.css])) as Record<BannerPreset, string>;
+export { presetFallbackCss } from './presets';

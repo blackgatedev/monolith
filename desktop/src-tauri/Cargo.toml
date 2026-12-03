@@ -1,6 +1,6 @@
 [package]
 name = "monolith"
-version = "0.2.6"
+version = "0.2.7"
 description = "Monolith: local-first notes and workspace"
 authors = ["Monolith"]
 edition = "2021"
@@ -53,7 +53,9 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 # Same version tauri/wry use: lets us flip ICoreWebView2Controller::IsVisible for hidden mode.
 webview2-com = "=0.39.1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Kernel"] }
+# Same windows-core webview2-com uses: Interface::cast / HSTRING for PrintToPdf (files.rs).
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Kernel", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

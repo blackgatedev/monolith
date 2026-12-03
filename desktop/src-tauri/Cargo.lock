@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "monolith"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "axum",
  "chrono",
@@ -2447,6 +2447,7 @@ dependencies = [
  "url",
  "uuid",
  "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
  "zstd",
 ]

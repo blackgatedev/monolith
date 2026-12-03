@@ -34,7 +34,7 @@ Add your exports to `packages/shared/src/index.ts` (only uncomment or add your o
 - A **Space** is the unit of storage and sharing. `storage: 'local' | 'cloud'`. Cloud spaces sync to the server and still live fully in the local SQLite. Spaces are shared with roles (owner/admin/editor/viewer) and have an invite code. Join requests need admin approval when `requireApproval` is set.
 - **Page** is a tree via `parentId`. `kind: 'page' | 'database'`. A database page holds `database: DatabaseSchema` (properties plus views). **Rows are pages whose parentId is the database page**, and their values live in `props[propertyId]`. A row's title is `PageRecord.title`, and its body is `content` (TipTap JSON). Board and calendar are just database **views**.
 - **Settings** has one record per user (`id = settings:<uid>`, `spaceId = user:<uid>`). It holds home customization, pinned, recent, theme, inbox database and Google config.
-- **Icons**: emoji, lucide name, or uploaded image. **Banners**: uploaded image (with focal offsetY), procedural preset (`dune`, `aurora`, `monolith`, `nebula`, `tide`, `ember`, `mist`, `grid`), or CSS gradient.
+- **Icons**: emoji, lucide name, or uploaded image. **Banners**: uploaded image (with focal offsetY), procedural preset (`BANNER_PRESET_NAMES` in types.ts: 24 animated + 8 classic; unknown names fall back to `dune`), or CSS gradient.
 - Ordering uses fractional `sortKey` strings (`keyBetween(a, b)` in util.ts) compared with plain `<`.
 - `PropertyDef.role` (`due`/`done`/`status`/`assignee`/`priority`/`labels`) lets cross-database features (the Today widget, Google Calendar, MCP `list_tasks`) find tasks in any database.
 

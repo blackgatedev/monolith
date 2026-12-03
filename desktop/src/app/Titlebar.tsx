@@ -60,7 +60,7 @@ const Breadcrumb = memo(function Breadcrumb() {
   if (route.name === 'page') return <PageCrumb id={route.id} />;
   if (route.name === 'space') return <SpaceCrumb id={route.id} />;
   if (route.name === 'workspace') return <WsCrumb id={route.id} />;
-  const label = route.name === 'home' ? 'Home' : route.name === 'inbox' ? 'Inbox' : 'Settings';
+  const label = route.name === 'home' ? 'Home' : route.name === 'inbox' ? 'Inbox' : route.name === 'github' ? 'GitHub' : 'Settings';
   return <nav className="crumbs"><span className="crumb current">{label}</span></nav>;
 });
 

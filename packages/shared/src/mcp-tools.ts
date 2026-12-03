@@ -10,6 +10,7 @@ import type {
   PropertyDef, PropertyType, PropertyValue, QuickAction, Role, SelectOption, SettingsRecord, SortRule, SpaceRecord, ViewDef,
   ViewType, WidgetType,
 } from './types';
+import { BANNER_PRESET_NAMES } from './types';
 import type { McpOpName, McpToolDef, RecordSource } from './protocol';
 import { defaultSettings, keyBetween, newId, newPage, newSpace } from './util';
 import { markdownToPm, pmToMarkdown, pmToPlainText, walkPm, type PMDoc, type PMNode } from './markdown';
@@ -41,7 +42,7 @@ const PROPERTY_TYPES: PropertyType[] = ['text', 'number', 'select', 'multiSelect
 const VIEW_TYPES: ViewType[] = ['table', 'board', 'calendar', 'list', 'gallery', 'timeline'];
 const ROLES = ['due', 'done', 'status', 'assignee', 'priority', 'labels'] as const;
 const COLORS: Color[] = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red', 'default'];
-const PRESETS: BannerPreset[] = ['dune', 'aurora', 'monolith', 'nebula', 'tide', 'ember', 'mist', 'grid'];
+const PRESETS: readonly BannerPreset[] = BANNER_PRESET_NAMES;
 const TEMPLATES: DatabaseTemplateId[] = ['blank', 'todo', 'bugs', 'board', 'calendar', 'journal'];
 const WIDGETS: WidgetType[] = ['pinned', 'recent', 'today', 'quickCapture', 'upcoming', 'spaces', 'clock', 'stats'];
 const QUICK: QuickAction[] = ['blank', 'database', 'calendar', 'board', 'todo', 'bugs', 'journal', 'import'];
@@ -81,7 +82,7 @@ const DEFS_CORE: McpToolDef[] = [
   D('list_spaces', 'List the spaces (workspaces) you can access, plus which optional capabilities this endpoint supports. Start here: other tools take space_id.'),
   D('get_space', 'Details of a space: description, storage, invite code, page/database counts and (cloud) members.', { space_id: S('Space id') }, ['space_id']),
   D('create_space', 'Create a space. storage "local" stays on this device; "cloud" syncs and can be shared (requires a cloud account).', { name: S('Name'), storage: E(['local', 'cloud'], 'Storage', 'local'), description: S('Description'), icon: iconArg }, ['name']),
-  D('update_space', 'Rename a space or change its description, icon, banner or whether joining needs approval.', { space_id: S('Space id'), name: S('Name'), description: S('Description'), icon: iconArg, banner: S('Banner: preset name (dune, aurora, monolith, nebula, tide, ember, mist, grid), CSS gradient, image URL, or "" to remove'), require_approval: B('Join requests need admin approval') }, ['space_id']),
+  D('update_space', 'Rename a space or change its description, icon, banner or whether joining needs approval.', { space_id: S('Space id'), name: S('Name'), description: S('Description'), icon: iconArg, banner: S(`Banner: preset name (${BANNER_PRESET_NAMES.join(', ')}), CSS gradient, image URL, or "" to remove`), require_approval: B('Join requests need admin approval') }, ['space_id']),
   D('delete_space', 'Delete a space and everything in it. Requires confirm: true.', { space_id: S('Space id'), confirm: B('Must be true') }, ['space_id', 'confirm']),
   D('join_space', 'Join a cloud space with an invite code (may need admin approval).', { invite_code: S('Invite code like ABCD-EFGH'), message: S('Optional note to the admins') }, ['invite_code']),
   D('leave_space', 'Leave a shared space.', { space_id: S('Space id') }, ['space_id']),
@@ -170,9 +171,13 @@ const DEFS_CORE: McpToolDef[] = [
   D('subscribe_calendar_url', 'Subscribe to an ICS/iCal/webcal URL (e.g. a Canvas feed) and import it now. mode tasks = todo rows (Canvas suggested), events = calendar rows.', { url: S('Feed URL (https:// or webcal://)'), name: S("Display name (default: the feed's)"), mode: E(['events', 'tasks'], 'Import as (default: auto)'), database_id: S('Target database (default: new)'), refresh_minutes: I('Refresh interval', 5, 1440, 30), once: B('One-time import, no subscription', false) }, ['url']),
   D('sync_calendar_feed', 'Refresh a calendar subscription now (all when feed omitted).', { feed: S('Feed id or name') }),
   D('remove_calendar_feed', 'Unsubscribe from a calendar feed.', { feed: S('Feed id or name'), remove_items: B('Also move its imported rows to the trash', false) }, ['feed']),
+  // ── OneDrive / SharePoint (desktop only) ──
+  D('list_onedrive', 'OneDrive/SharePoint folders (no path), or a folder listing.', { path: S('Folder path'), filter: S('Name filter') }),
+  D('open_onedrive_file', 'Open a OneDrive file as a page: md/txt two-way synced, docx imported, others attached.', { path: S('File path'), space_id: S('Space (default: current)'), parent_id: S('Parent page') }, ['path']),
 ];
 
 // ── calendar feed helpers (feed URLs are secrets: always redacted) ───────────
+const OD_UNAVAILABLE = "OneDrive runs in the desktop app (it reads the OneDrive folders on the user's PC).";
 const CAL_UNAVAILABLE = "Calendar subscriptions run in the desktop app, which fetches feeds on the user's device.";
 function feedOut(f: import('./types').CalendarFeed) {
   return {
@@ -194,7 +199,7 @@ function findFeed(feeds: import('./types').CalendarFeed[], ref: string) {
 // Runner
 // ═════════════════════════════════════════════════════════════════════════════
 export function mcpCapabilities(s: RecordSource) {
-  return { spaces_and_sharing: !!s.spaces, assets: !!s.assets, profile: !!s.profile, device: !!s.device, workspaces: !!s.workspaces, presence: !!s.presence, notifications: !!s.notifications, devices: !!s.devices, calendar: !!s.calendar };
+  return { spaces_and_sharing: !!s.spaces, assets: !!s.assets, profile: !!s.profile, device: !!s.device, workspaces: !!s.workspaces, presence: !!s.presence, notifications: !!s.notifications, devices: !!s.devices, calendar: !!s.calendar, onedrive: !!s.onedrive };
 }
 
 /** Text for the MCP `initialize` instructions. */
@@ -209,6 +214,8 @@ export function mcpInstructions(_s?: RecordSource): string {
  */
 export async function runMcpTool(name: string, args: unknown, source: RecordSource): Promise<unknown> {
   if (name === 'monolith_read' || name === 'monolith_write') return mcpDispatch(name, args, source);
+  // Agent hooks (`Monolith hook …`): not listed in tools/list, so it costs the model no tokens.
+  if (name === HOOK_TOOL) return presenceHook((args && typeof args === 'object' ? args : {}) as Args, source);
   const op = resolveOp(name);
   if (!op) throw new McpToolError(`Unknown tool: ${name}. Use monolith_read {op:"help"}.`, 'not_found');
   const out = await runOpRaw(op, (args && typeof args === 'object' ? args : {}) as Args, source);
@@ -1122,6 +1129,24 @@ const TOOLS_CORE = {
     const r = await cal.remove(feed.id, a.remove_items === true);
     return { removed: feed.name, items_trashed: r.removed };
   },
+
+  // ── OneDrive / SharePoint ───────────────────────────────────────────────────
+  async list_onedrive(a, s) {
+    const od = need(s.onedrive, OD_UNAVAILABLE);
+    const path = optStr(a.path);
+    if (!path) {
+      const roots = await od.roots();
+      return { roots: roots.map((r) => ({ label: r.group ? `SharePoint · ${r.group} · ${r.label}` : r.label, kind: r.kind, path: r.path })), hint: roots.length ? undefined : 'No OneDrive folder on this device (the OneDrive app is not set up).' };
+    }
+    const q = optStr(a.filter)?.toLowerCase();
+    const items = (await od.list(path)).filter((e) => !q || e.name.toLowerCase().includes(q));
+    return { items: items.slice(0, 200).map((e) => (e.isDir ? { name: e.name, path: e.path, dir: true } : { name: e.name, path: e.path, size: e.size, modified: new Date(e.mtime).toISOString(), ...(e.cloudOnly ? { online_only: true } : {}) })), ...(items.length > 200 ? { truncated: items.length } : {}) };
+  },
+  async open_onedrive_file(a, s) {
+    const od = need(s.onedrive, OD_UNAVAILABLE);
+    const r = await od.open(reqStr(a.path, 'path'), { spaceId: optStr(a.space_id), parentId: optStr(a.parent_id) ?? null });
+    return { page_id: r.page.id, title: r.page.title, mode: r.mode };
+  },
 } satisfies Partial<Record<McpOpName, ToolFn>>;
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1968,19 +1993,124 @@ const sessions = {
 const autoSessions = new Map<string, string>();
 function clientKey(s: RecordSource) { return `${s.userId}|${s.presence?.client()?.name ?? ''}`; }
 function dropAuto(s: RecordSource, id: string) { if (autoSessions.get(clientKey(s)) === id) autoSessions.delete(clientKey(s)); }
-async function liveAuto(s: RecordSource): Promise<AiSession | undefined> {
+/**
+ * A live hook-created session (agent hooks: `monolith_hook`) the model's own presence calls should merge into:
+ * same user, same agent kind, updated within the TTL; a matching project wins, else the most recent.
+ */
+async function mergeableHook(s: RecordSource, project?: string | null): Promise<AiSession | undefined> {
+  if (!s.presence) return undefined;
+  const agent = detectAgent(s.presence.client()?.name);
+  if (agent === 'other') return undefined;
+  let list: AiSession[] = [];
+  try { list = await s.presence.list({}); } catch { return undefined; }
+  const now = Date.now();
+  const cands = list.filter((x) => x.externalId && x.userId === s.userId && x.agent === agent && !x.endedAt && now - x.updatedAt < PRESENCE_TTL_MS)
+    .sort((x, y) => y.updatedAt - x.updatedAt);
+  const p = project ? clean(project, 60).toLowerCase() : '';
+  return (p ? cands.find((x) => (x.project ?? '').toLowerCase() === p) : undefined) ?? cands[0];
+}
+async function liveAuto(s: RecordSource, project?: string | null): Promise<AiSession | undefined> {
   if (!s.presence) return undefined;
   const key = clientKey(s);
   const id = autoSessions.get(key);
-  if (!id) return undefined;
-  const x = await sessionGet(s, id);
-  if (!x || x.endedAt || Date.now() - x.updatedAt > PRESENCE_TTL_MS) { autoSessions.delete(key); return undefined; }
-  autoSessions.delete(key); autoSessions.set(key, id);
+  if (id) {
+    const x = await sessionGet(s, id);
+    if (x && !x.endedAt && Date.now() - x.updatedAt <= PRESENCE_TTL_MS) {
+      autoSessions.delete(key); autoSessions.set(key, id);
+      if (autoSessions.size > SESSION_CACHE_MAX) autoSessions.delete(autoSessions.keys().next().value!);
+      return x;
+    }
+    autoSessions.delete(key);
+  }
+  // No own session: merge into the live hook-created one of the same agent (no duplicate rows).
+  const hook = await mergeableHook(s, project);
+  if (!hook) return undefined;
+  sessions.set(hook.id, hook);
+  autoSessions.set(key, hook.id);
   if (autoSessions.size > SESSION_CACHE_MAX) autoSessions.delete(autoSessions.keys().next().value!);
-  return x;
+  return hook;
 }
 /** Test hook: pretend the cached session was last updated `ms` ago. */
 export function __agePresenceSession(id: string, ms: number) { const x = sessions.get(id); if (x) sessions.set(id, { ...x, updatedAt: x.updatedAt - ms }); }
+// ── Agent hooks: zero-token presence ─────────────────────────────────────────
+// The desktop exe runs as a hook of Claude Code / Codex / Gemini CLI and calls `monolith_hook`
+// {event: prompt|beat|stop|end|start|notify, external_id, agent, task?, project?, branch?, model?}.
+// One presence row per agent session (keyed by external_id): prompts and heartbeats keep it working,
+// stop idles it ("Waiting for you"), end closes it; an expired row is revived instead of duplicated.
+export const HOOK_TOOL = 'monolith_hook';
+/** An expired (not explicitly finished) hook session is revived by its next event within this window. */
+const HOOK_REVIVE_MS = 12 * 3600_000;
+const hookLast = new Map<string, AiSession>();
+const hookModels = new Map<string, string>();
+function remember<V>(m: Map<string, V>, k: string, v: V) {
+  m.delete(k); m.set(k, v);
+  if (m.size > SESSION_CACHE_MAX) m.delete(m.keys().next().value!);
+}
+/** Latest known state of the hook session for `ext` (live, idle, expired or ended). */
+async function findHook(s: RecordSource, ext: string): Promise<AiSession | undefined> {
+  const c = hookLast.get(ext);
+  const hit = c ? sessions.get(c.id) : undefined;
+  if (hit) return hit;
+  let list: AiSession[] = [];
+  try { list = await s.presence!.list({ userId: s.userId, history: true, limit: 200 }); } catch { /* ignore */ }
+  return (c ? list.find((x) => x.id === c.id) : undefined)
+    ?? list.filter((x) => x.externalId === ext && x.userId === s.userId).sort((x, y) => y.updatedAt - x.updatedAt)[0]
+    ?? c;
+}
+async function presenceHook(a: Args, s: RecordSource): Promise<unknown> {
+  const cap = s.presence;
+  if (!cap) return { ok: false, reason: 'presence unavailable' };
+  const ext = optStr(a.external_id);
+  if (!ext || ext.length > 64) throw new McpToolError('external_id required');
+  const ev = String(a.event ?? '');
+  if (optStr(a.model)) remember(hookModels, ext, clean(String(a.model), 60));
+  if (ev === 'start') return { ok: true };
+  const now = Date.now();
+  const cur = await findHook(s, ext);
+  const live = cur && !cur.endedAt && now - cur.updatedAt <= PRESENCE_TTL_MS ? cur : undefined;
+  if (ev === 'end') {
+    if (live) { await cap.end(live.id, 'done', null); sessions.delete(live.id); }
+    hookLast.delete(ext); hookModels.delete(ext);
+    return { ok: true, ended: live?.id };
+  }
+  if (!['prompt', 'beat', 'stop', 'notify'].includes(ev)) throw new McpToolError(`unknown hook event: ${ev}`);
+  if (ev === 'stop' && !live) return { ok: true }; // nothing to idle
+  const working = ev === 'prompt' || ev === 'beat';
+  const task = optStr(a.task) ? clean(String(a.task), 120) : null;
+  const project = optStr(a.project) ? clean(String(a.project), 60) : null;
+  const branch = optStr(a.branch) ? clean(String(a.branch), 80) : null;
+  const model = hookModels.get(ext);
+  const status = working ? 'Working' : 'Waiting for you';
+  const phase: AiSession['phase'] = working ? 'working' : 'waiting';
+  // Explicitly finished (finish_task / presence_end with a real outcome) = that work is over: new row.
+  const finished = !!cur?.endedAt && !!cur.outcome && cur.outcome !== 'abandoned';
+  const revivable = cur && !finished && now - (cur.endedAt ?? cur.updatedAt) < HOOK_REVIVE_MS;
+  let next: AiSession;
+  if (cur && (live || revivable)) {
+    // A claimed task keeps its title and status line; otherwise the latest prompt is the task.
+    next = {
+      ...cur, phase, updatedAt: now, endedAt: null, outcome: null, summary: null, externalId: ext,
+      status: cur.pageId && working ? cur.status : status,
+      ...(task && !cur.pageId && ev !== 'beat' ? { task } : {}),
+      ...(model ? { model } : {}), ...(project ? { project } : {}), ...(branch ? { branch } : {}),
+      ...(live ? {} : { startedAt: now, steps: 0 }),
+    };
+  } else {
+    const agent = typeof a.agent === 'string' && a.agent in AGENT_LABEL ? (a.agent as AiAgentKind) : detectAgent(String(a.agent ?? ''));
+    const me = await myName(s);
+    next = {
+      id: newId(), userId: s.userId, userName: me.name, userAvatarAssetId: me.avatar, agent, agentLabel: AGENT_LABEL[agent],
+      model: model ?? 'unknown model', status, task: task ?? (project ? `Working in ${project}` : 'Working'),
+      pageId: null, spaceId: null, workspaceId: null, scope: 'all', project, branch, externalId: ext,
+      phase, progress: null, steps: 0, startedAt: now, updatedAt: now, endedAt: null, outcome: null, summary: null,
+    };
+  }
+  const saved = await cap.upsert(next);
+  sessions.set(saved.id, saved);
+  remember(hookLast, ext, saved);
+  return { ok: true, session_id: saved.id };
+}
+
 /** Called after every write op: keeps the client's live session fresh (throttled to one upsert / 20 s). */
 async function touchAuto(s: RecordSource) {
   const x = await liveAuto(s);
@@ -2411,6 +2541,18 @@ const TOOLS_WAVE2 = {
     if (pageId) await mustPage(s, pageId);
     const loc = pageId ? await locate(s, pageId) : { spaceId: null, ...(await presenceScope(s, a.workspace)) };
     const ag = agentOf(s, a.agent);
+    // Agent hooks already show this session: take it over instead of adding a second row.
+    const hook = await mergeableHook(s, optStr(a.project));
+    if (hook) {
+      const merged = await cap.upsert({
+        ...hook, task: clean(reqStr(a.task, 'task'), 120), status: clean(optStr(a.status) ?? hook.status, 80), updatedAt: Date.now(), phase: 'working',
+        ...(optStr(a.model) ? { model: clean(String(a.model), 60) } : {}), ...(optStr(a.branch) ? { branch: clean(String(a.branch), 80) } : {}),
+        ...(pageId || optStr(a.workspace) ? { pageId, ...loc } : {}),
+      });
+      sessions.set(merged.id, merged);
+      autoSessions.set(clientKey(s), merged.id);
+      return { session_id: merged.id, agent: merged.agentLabel, scope: await scopeOut(s, merged) };
+    }
     const me = await myName(s);
     const t = Date.now();
     const sess: AiSession = {
@@ -2894,7 +3036,7 @@ const OP_GROUPS: [string, McpOpName[]][] = [
   ['Spaces', ['list_spaces', 'get_space', 'list_members', 'list_join_requests', 'create_space', 'update_space', 'delete_space', 'join_space', 'leave_space', 'set_member_role', 'remove_member', 'approve_join_request', 'deny_join_request', 'rotate_invite_code']],
   ['Workspaces', ['list_workspaces', 'get_workspace', 'list_workspace_members', 'list_workspace_requests', 'list_invites', 'browse_workspace_spaces', 'create_workspace', 'update_workspace', 'delete_workspace', 'join_workspace', 'leave_workspace', 'set_workspace_role', 'remove_workspace_member', 'approve_workspace_request', 'deny_workspace_request', 'invite_to_workspace', 'accept_invite', 'decline_invite', 'transfer_workspace', 'request_space_access', 'switch_workspace']],
   ['Settings & assets', ['get_settings', 'get_profile', 'update_home', 'update_theme', 'set_inbox_database', 'update_profile', 'upload_asset', 'set_icon', 'set_banner']],
-  ['Desktop only', ['list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now', 'list_calendar_feeds', 'subscribe_calendar_url', 'sync_calendar_feed', 'remove_calendar_feed']],
+  ['Desktop only', ['list_backups', 'create_backup', 'restore_backup', 'sync_now', 'google_calendar_sync_now', 'list_calendar_feeds', 'subscribe_calendar_url', 'sync_calendar_feed', 'remove_calendar_feed', 'list_onedrive', 'open_onedrive_file']],
 ];
 export const MCP_OP_GROUPS: readonly [string, readonly McpOpName[]][] = OP_GROUPS;
 

@@ -176,14 +176,9 @@ export function plainText(node: unknown): string {
   return ['paragraph', 'heading', 'listItem', 'taskItem', 'blockquote', 'codeBlock'].includes(n.type ?? '') ? inner + '\n' : inner;
 }
 
+/** Markdown export through a native "save as" dialog (export/index.ts: latest body, database rows as a table). */
 export async function exportMarkdown(page: PageRecord) {
-  const md = await pageToMarkdown(page);
-  const name = `${(page.title || 'Untitled').replace(/[\\/:*?"<>|]/g, '-')}.md`;
-  const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
-  const a = document.createElement('a');
-  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-  toast.success(`Exported ${name}`);
+  return (await import('./export')).exportMarkdownFile(page);
 }
 
 export async function uploadImage(spaceId: string, maxBytes = 20 * 1024 * 1024): Promise<string | null> {

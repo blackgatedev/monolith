@@ -225,6 +225,7 @@ export const aiPresence = {
       ...target,
       project: clipOrNull(input.project, 80) ?? prev?.project ?? null,
       branch: clipOrNull(input.branch, 80) ?? prev?.branch ?? null,
+      ...((clipOrNull(input.externalId, 64) ?? prev?.externalId) ? { externalId: clipOrNull(input.externalId, 64) ?? prev?.externalId } : {}),
       phase: PHASES.has(input.phase as AiSession['phase']) ? (input.phase as AiSession['phase']) : prev?.phase ?? 'working',
       progress,
       steps: reopen ? 0 : prev!.steps + 1,
@@ -240,7 +241,7 @@ export const aiPresence = {
     // A page change must hit the DB at once: page-scoped lookups (claim_task's "is another AI on this
     // task?") query ai_sessions.page_id, which would otherwise lag up to MIN_BROADCAST_MS.
     broadcast(entry, reopen || prev?.pageId !== session.pageId || prev?.scope !== session.scope || prev?.workspaceId !== session.workspaceId);
-    if (reopen) notifyAi(session, 'started', audienceOf(session));
+    if (reopen && !isAmbient(session)) notifyAi(session, 'started', audienceOf(session));
     return session;
   },
 
@@ -323,13 +324,17 @@ export const aiPresence = {
   },
 };
 
+/** Started by agent hooks and not tied to a page: background activity, never a notification. */
+const isAmbient = (s: AiSession) => !!s.externalId && !s.pageId;
+
 function finish(s: AiSession, outcome: AiSession['outcome'], summary: string | null, at = Date.now()): AiSession {
   const ended: AiSession = { ...s, endedAt: at, updatedAt: at, outcome, summary };
   const e = live.get(s.id) ?? { session: ended, lastBroadcast: 0, pending: null };
   e.session = ended;
   live.set(s.id, e);
   flush(e);
-  if (outcome !== 'abandoned') notifyAi(ended, 'finished', audienceOf(ended));
+  // No 'finished' notification for expiry (abandoned / idle) or for ambient hook sessions (every agent session would ping).
+  if (outcome && outcome !== 'abandoned' && !isAmbient(ended)) notifyAi(ended, 'finished', audienceOf(ended));
   return ended;
 }
 
@@ -339,7 +344,9 @@ function sweep() {
   const cutoff = now - AI_TTL_MS;
   for (const r of all<{ data: string }>(`SELECT data FROM ai_sessions WHERE ended_at IS NULL AND updated_at < ?`, cutoff)) {
     const s = fresher(parseRow(r));
-    if (!s.endedAt && s.updatedAt < cutoff) finish(s, 'abandoned', s.summary, Math.min(now, s.updatedAt + AI_TTL_MS));
+    // An idle session (agent finished its turn: "Waiting for you") just becomes last-active, no outcome.
+    // Only one that went silent while working counts as abandoned (shown as "Stopped responding").
+    if (!s.endedAt && s.updatedAt < cutoff) finish(s, s.phase === 'waiting' ? null : 'abandoned', s.summary, Math.min(now, s.updatedAt + AI_TTL_MS));
   }
 }
 export function pruneAiHistory() {

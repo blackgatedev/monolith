@@ -7,7 +7,9 @@ import {
 import {
   Archive, Bot, Bug, CalendarDays, FilePlus, FolderPlus, Focus, Home as HomeIcon, Inbox as InboxIcon, Info, Keyboard, KeyRound,
   LayoutDashboard, ListTodo, Palette, PanelLeft, Plug, RefreshCw, Settings, SquareKanban, Table2, User, Building2, CircleCheckBig, House,
+  FileUp, FolderUp, Cloud, GitPullRequest, Bell, Eye,
 } from 'lucide-react';
+import { GithubIcon } from '@/integrations/github/icon';
 import { getState, navigate, openSettings, selectSettings, selectSpaces, selectWorkspaces, setUi, switchWorkspace, toggleSidebar, createPage } from '@/store';
 import { useMembership } from '@/app/members';
 import { useAiStore } from '@/store/ai';
@@ -38,6 +40,13 @@ export function commands(): CommandDef[] {
     { id: 'new-board', label: 'New board', icon: SquareKanban, keywords: 'kanban', group: 'command', run: () => void lazyActions().then((a) => a.createDatabase('board')) },
     { id: 'new-cal', label: 'New calendar', icon: CalendarDays, keywords: 'events schedule', group: 'command', run: () => void lazyActions().then((a) => a.createDatabase('calendar')) },
     { id: 'new-bugs', label: 'New bug tracker', icon: Bug, keywords: 'issues', group: 'command', run: () => void lazyActions().then((a) => a.createDatabase('bugs')) },
+    { id: 'import-md', label: 'Import Markdown files', icon: FileUp, keywords: 'md obsidian notion upload open', group: 'command', run: () => void import('@/app/importers').then((m) => m.pickAndImportMarkdown()) },
+    { id: 'onedrive', label: 'Open from OneDrive', icon: Cloud, keywords: 'onedrive microsoft sharepoint cloud files docx word markdown open browse', group: 'command', run: () => void import('@/integrations/onedrive/state').then((m) => m.openOneDriveBrowser()) },
+    { id: 'github', label: 'Open GitHub', icon: GithubIcon, keywords: 'git pull requests issues repositories code review dashboard', group: 'command', run: () => navigate({ name: 'github', path: '' }) },
+    { id: 'github-reviews', label: 'GitHub: Review requests', icon: Eye, keywords: 'git pull request pr approve review waiting', group: 'command', run: () => navigate({ name: 'github', path: `pulls?q=${encodeURIComponent('is:open review-requested:@me')}` }) },
+    { id: 'github-prs', label: 'GitHub: My pull requests', icon: GitPullRequest, keywords: 'git pr authored open', group: 'command', run: () => navigate({ name: 'github', path: 'pulls' }) },
+    { id: 'github-inbox', label: 'GitHub: Notifications', icon: Bell, keywords: 'git inbox mentions unread', group: 'command', run: () => navigate({ name: 'github', path: 'notifications' }) },
+    { id: 'import-folder', label: 'Import Markdown folder', icon: FolderUp, keywords: 'md obsidian vault notion directory upload', group: 'command', run: () => void import('@/app/importers').then((m) => m.pickAndImportFolder()) },
     { id: 'home', label: 'Go home', icon: HomeIcon, hint: 'Ctrl Shift H', group: 'command', run: () => navigate({ name: 'home' }) },
     { id: 'inbox', label: 'Open inbox', icon: InboxIcon, hint: 'Ctrl Shift I', keywords: 'notifications', group: 'command', run: () => navigate({ name: 'inbox' }) },
     { id: 'space', label: 'Create a space', icon: FolderPlus, group: 'command', run: () => setUi({ createSpaceOpen: true }) },
@@ -61,7 +70,7 @@ export function commands(): CommandDef[] {
     ['home', 'Home', LayoutDashboard, 'widgets banner customize'],
     ['sync', 'Sync & server', RefreshCw, 'cloud server offline'],
     ['backups', 'Backups', Archive, 'restore export import'],
-    ['integrations', 'Integrations', Plug, 'google calendar'],
+    ['integrations', 'Integrations', Plug, 'google calendar onedrive sharepoint github token'],
     ['mcp', 'MCP & AI access', Bot, 'claude codex cursor agent token'],
     ['shortcuts', 'Shortcuts', Keyboard, 'keyboard hotkeys keys'],
     ['about', 'About', Info, 'version'],

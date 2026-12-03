@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BellRing, ChevronRight, Pencil, Check, LogOut, Download, RotateCw, Trash2, Terminal, Code2, MousePointer2, Monitor, Bot } from 'lucide-react';
-import type { AiAgentKind, AiToolStatus, DeviceInfo, NotificationKind, NotificationPrefs } from '@monolith/shared';
+import type { AiAgentKind, AiHookSettings, AiToolStatus, DeviceInfo, NotificationKind, NotificationPrefs } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 import { devicesApi } from '@/lib/api';
 import { updateSettings, useSession, useSettings } from '@/store';
@@ -163,12 +163,23 @@ export function AiToolsSection() {
   const [busy, setBusy] = useState<string | null>(null);
   const [auto, setAuto] = useState(true);
   const [paths, setPaths] = useState<string | null>(null);
+  const [hooks, setHooks] = useState<AiHookSettings | null>(null);
   const desktop = bridge.kind === 'tauri';
   useEffect(() => {
     if (!desktop) { setTools([]); return; }
     void bridge.aiTools.detect().then(setTools).catch(() => setTools([]));
     void autoInstallEnabled().then(setAuto);
+    void bridge.aiTools.hooksGet().then(setHooks).catch(() => setHooks(null));
   }, [desktop]);
+  const saveHooks = async (next: AiHookSettings) => {
+    const prev = hooks;
+    setHooks(next);
+    try {
+      // Hooks reach the app through the local endpoint.
+      if (next.enabled && !(await bridge.mcp.status()).enabled) await bridge.mcp.setEnabled(true);
+      setTools(await bridge.aiTools.hooksSet(next));
+    } catch (e) { setHooks(prev); toast.error(e instanceof Error ? e.message : String(e)); }
+  };
   const run = async (tool: AiAgentKind, op: 'install' | 'remove') => {
     setBusy(tool);
     try {
@@ -188,6 +199,25 @@ export function AiToolsSection() {
           <Row title="Auto-install for new AI tools" body="When Monolith finds a supported AI tool, it adds its skill and MCP connection automatically.">
             <Switch checked={auto} onChange={(v) => { setAuto(v); void setAutoInstall(v); }} />
           </Row>
+          {hooks && (
+            <>
+              <Row title="Share what AI agents are working on" body="Shows when Claude Code, Codex or Gemini CLI is working, automatically and without using tokens. Updates as you prompt them.">
+                <Switch checked={hooks.enabled} onChange={(v) => void saveHooks({ ...hooks, enabled: v })} />
+              </Row>
+              {hooks.enabled && (
+                <Row title="What to show" body={hooks.share === 'summary' ? 'A short summary of your prompt. Links, emails, paths and anything secret-looking are removed.' : 'Only the project name, e.g. "Working in my-repo".'}>
+                  <div className="segmented">
+                    {([['summary', 'Prompt summary'], ['repo', 'Project only']] as const).map(([v, l]) => (
+                      <button key={v} className={hooks.share === v ? 'active' : ''} onClick={() => void saveHooks({ ...hooks, share: v })}>
+                        {hooks.share === v && <motion.span layoutId="hook-share-bg" className="segmented-bg" transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }} />}
+                        <span>{l}</span>
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+              )}
+            </>
+          )}
           <div className="tool-list">
             {tools === null && <div className="form-note">Looking for AI tools…</div>}
             {tools?.map((t) => {
@@ -200,6 +230,7 @@ export function AiToolsSection() {
                       {t.installed ? <span className="tool-state ok"><Check size={11} /> Connected{t.skillVersion ? ` · skill ${t.skillVersion}` : ''}</span>
                         : t.detected ? <span className="tool-state">Detected</span> : <span className="tool-state dim">Not found</span>}
                     </div>
+                    {t.installed && t.hooks === 'conflict' && <div className="form-note">{t.hooksNote ?? 'Automatic presence is off for this tool because of one of your settings.'}</div>}
                     {t.error && <div className="form-err">{t.error}</div>}
                     {t.configPaths.length > 0 && (
                       <button className="tool-paths-toggle" onClick={() => setPaths(paths === t.tool ? null : t.tool)}>

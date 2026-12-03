@@ -8,9 +8,10 @@ import { getVersion } from '@tauri-apps/api/app';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { MCP_TOOL_DEFS } from '@monolith/shared';
 import type {
-  AiAgentKind, AiEndpointConfig, AiToolStatus, AnyRecord, AppNotification, AssetRecord, BackupInfo, DbChangeEvent,
+  AiAgentKind, AiEndpointConfig, AiHookSettings, AiToolStatus, AnyRecord, AppNotification, AssetRecord, BackupInfo, DbChangeEvent,
   DbQuery, DesktopNotice, FocusState, McpCallEvent, McpStatus, McpToolDef, MonolithBridge, Mutation, OutboxEntry,
   SearchHit as UniversalHit, SearchRequest, IcsFetchResult,
+  OneDriveChange, OneDriveEntry, OneDriveRoot, OneDriveStat,
 } from '@monolith/shared';
 
 type PowerEvent = 'suspend' | 'resume' | 'lock' | 'unlock';
@@ -98,6 +99,7 @@ export function createTauriBridge(): MonolithBridge {
   const changes = fanout<DbChangeEvent>('db://changes');
   const mcpCalls = fanout<McpCallEvent>('mcp://call');
   const revealed = fanout<null>('app://revealed');
+  const onedriveChanged = fanout<OneDriveChange>('onedrive://changed');
   const trayActions = fanout<'syncNow' | 'pauseNotifications' | 'resumeNotifications'>('tray://action');
   // Real quit (tray): let collab + sync flush (same waitUntil protocol as before-update), then ack.
   void listen('app://quit-requested', async () => {
@@ -159,6 +161,18 @@ export function createTauriBridge(): MonolithBridge {
 
   const bridge: MonolithBridge = {
     kind: 'tauri',
+
+    onedrive: {
+      roots: () => invoke<OneDriveRoot[]>('onedrive_roots'),
+      list: (path) => invoke<OneDriveEntry[]>('onedrive_list', { path }),
+      stat: (path) => invoke<OneDriveStat>('onedrive_stat', { path }),
+      read: async (path) => toBytes(await invoke<ArrayBuffer>('onedrive_read', { path })),
+      write: (path, bytes) => invoke<OneDriveStat>('onedrive_write', bytes, { headers: { 'x-monolith-path': encodeURIComponent(path) } }),
+      watch: (paths) => invoke<number>('onedrive_watch', { paths }),
+      onChange: (cb) => onedriveChanged.on(cb),
+      reveal: (path) => invoke<void>('onedrive_reveal', { path }),
+      open: (path) => invoke<void>('onedrive_open', { path }),
+    },
 
     calendar: {
       fetchIcs: (r) => invoke<IcsFetchResult>('ics_fetch', { url: r.url, etag: r.etag ?? null, lastModified: r.lastModified ?? null }),
@@ -250,6 +264,8 @@ export function createTauriBridge(): MonolithBridge {
       install: (opts: { tools: AiAgentKind[]; endpoints: AiEndpointConfig[] }) =>
         invoke<AiToolStatus[]>('ai_tools_install', { tools: opts.tools, endpoints: opts.endpoints }),
       uninstall: (tools: AiAgentKind[]) => invoke<AiToolStatus[]>('ai_tools_uninstall', { tools }),
+      hooksGet: () => invoke<AiHookSettings>('ai_hooks_get'),
+      hooksSet: (settings: AiHookSettings) => invoke<AiToolStatus[]>('ai_hooks_set', { settings }),
     },
 
     oauth: {
@@ -304,6 +320,25 @@ export function createTauriBridge(): MonolithBridge {
           bytes: toBytes(await invoke<ArrayBuffer>('win_take_file', { token: f.token })),
         })));
       },
+      async pickFolder({ accept }) {
+        const picked = await invoke<{ name: string; truncated: boolean; files: { token: string; path: string; name: string; mime: string; size: number }[] } | null>('win_pick_folder', { accept });
+        if (!picked) return null;
+        const files = [];
+        for (const f of picked.files) {
+          files.push({ path: f.path, name: f.name, mime: f.mime, bytes: toBytes(await invoke<ArrayBuffer>('win_take_file', { token: f.token })) });
+        }
+        return { name: picked.name, truncated: picked.truncated, files };
+      },
+      saveFile({ name, bytes, filters, title }) {
+        return invoke<string | null>('win_save_file', bytes, {
+          headers: {
+            'x-name': encodeURIComponent(name),
+            'x-title': encodeURIComponent(title ?? 'Export'),
+            'x-filters': encodeURIComponent(JSON.stringify(filters ?? [])),
+          },
+        });
+      },
+      printToPdf: ({ name, page }) => invoke<string | null>('win_print_pdf', { name, page: page ?? null }),
     },
 
     app: {

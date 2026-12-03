@@ -327,9 +327,11 @@ function BackupsTab() {
 
 // ── Integrations ────────────────────────────────────────────────────────────
 const GooglePanel = lazyExport<object>(loadGoogle, (m: GoogleModule) => m.GoogleCalendarPanel as never, () => <div className="form-note">Google Calendar integration isn’t available in this build yet.</div>);
+const OneDrivePanel = lazyExport<object>(() => import('@/integrations/onedrive/Panel'), (m: { OneDrivePanel?: React.ComponentType }) => m.OneDrivePanel as never, () => null);
 const CalendarFeedsPanel = lazyExport<object>(() => import('@/integrations/ics'), (m: { CalendarFeedsPanel?: React.ComponentType }) => m.CalendarFeedsPanel as never, () => null);
+const GitHubPanel = lazyExport<object>(() => import('@/integrations/github/Panel'), (m: { GitHubPanel?: React.ComponentType }) => m.GitHubPanel as never, () => null);
 function IntegrationsTab() {
-  return <div className="settings-rows"><Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy><Lazy fallback={null}><CalendarFeedsPanel /></Lazy></div>;
+  return <div className="settings-rows"><Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy><Lazy fallback={null}><CalendarFeedsPanel /></Lazy><Lazy fallback={null}><OneDrivePanel /></Lazy><Lazy fallback={null}><GitHubPanel /></Lazy></div>;
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────

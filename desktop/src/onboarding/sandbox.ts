@@ -219,7 +219,7 @@ export async function enterSandbox(): Promise<void> {
   patch(b.notify, 'dismissAll', async () => {});
   patch(b.notify, 'focusState', async () => ({ focusAssist: 'unknown', fullscreen: false, presentation: false, appFocused: document.hasFocus() }));
   patch(b.assets, 'putBytes', async () => { hit('assets.putBytes'); });
-  for (const k of ['install', 'uninstall']) patch(b.aiTools, k, async () => { hit(`aiTools.${k}`); throw new Error('Not available during the tour'); });
+  for (const k of ['install', 'uninstall', 'hooksSet']) patch(b.aiTools, k, async () => { hit(`aiTools.${k}`); throw new Error('Not available during the tour'); });
   for (const k of ['create', 'restore', 'importFile', 'delete']) patch(b.backup, k, async () => { hit(`backup.${k}`); throw new Error('Not available during the tour'); });
   patch(b.assets, 'put', async () => { hit('assets.put'); throw new Error('Not available during the tour'); });
   patch(b.mcp, 'setEnabled', async () => { hit('mcp.setEnabled'); throw new Error('Not available during the tour'); });

@@ -13,8 +13,18 @@ export type Icon =
   | { type: 'image'; assetId: ID }
   | null;
 
-/** Procedurally rendered banners (no asset needed). Renderer owns the art. */
-export type BannerPreset = 'dune' | 'aurora' | 'monolith' | 'nebula' | 'tide' | 'ember' | 'mist' | 'grid';
+/**
+ * Procedurally rendered banners (no asset needed). Renderer owns the art.
+ * Single source of truth, in picker order (newest first). Append-only: synced records reference these names,
+ * and every renderer must tolerate a name it doesn't know (fall back to 'dune').
+ */
+export const BANNER_PRESET_NAMES = [
+  'chrome', 'borealis', 'silk', 'synthwave', 'warp', 'ocean', 'lava', 'galaxy', 'rain', 'caustics', 'fireflies', 'tunnel',
+  'ink', 'flow', 'planet', 'sunset', 'plasma', 'smoke', 'cascade', 'contour', 'crystal', 'eclipse', 'opal', 'orbit',
+  'dune', 'aurora', 'monolith', 'nebula', 'tide', 'ember', 'mist', 'grid',
+] as const;
+export type BannerPreset = (typeof BANNER_PRESET_NAMES)[number];
+export const isBannerPreset = (s: unknown): s is BannerPreset => typeof s === 'string' && (BANNER_PRESET_NAMES as readonly string[]).includes(s);
 
 export type Banner =
   | { type: 'image'; assetId: ID; offsetY: number /* 0..100 focal point */ }
@@ -173,6 +183,25 @@ export interface PageRecord extends RecordBase {
   /** True if this page/database is a saved template (shown in the New gallery, hidden from normal trees/search).
    *  Personal-space templates = "Your templates"; templates in a workspace space = "Workspace templates". */
   isTemplate?: boolean;
+  /** Linked external file (e.g. a OneDrive markdown file opened in Monolith). Optional, synced verbatim. */
+  external?: PageExternalLink | null;
+}
+
+/** A page opened from a file in a cloud-synced folder. Only the device that linked it (`clientId`) reads and
+ *  writes the file; other devices just show the chip. `mode: 'sync'` = two-way markdown, 'import' = one-way copy. */
+export interface PageExternalLink {
+  provider: 'onedrive';
+  /** Absolute path on the linking device. */
+  path: string;
+  /** File name, for display on other devices. */
+  name: string;
+  mode: 'sync' | 'import';
+  clientId: ID;
+  /** Device label of the linking device, for display. */
+  device?: string;
+  linkedAt: Millis;
+  /** Last successful sync (read or write) on the linking device. */
+  syncedAt: Millis;
 }
 
 export interface AssetRecord extends RecordBase {
@@ -395,6 +424,11 @@ export interface AiSession {
   /** Optional context: repo/project name, branch. Never full paths. */
   project: string | null;
   branch: string | null;
+  /**
+   * Set on sessions created by agent hooks (`Monolith hook …`): a hash of (agent, agent session id).
+   * Makes hook calls idempotent and lets an expired session be revived. Never the raw session id.
+   */
+  externalId?: string | null;
   phase: 'starting' | 'working' | 'testing' | 'waiting' | 'finishing';
   progress: number | null; // 0..1 if known
   steps: number; // count of presence_update calls

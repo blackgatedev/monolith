@@ -1,5 +1,5 @@
 // Page view: banner, icon, title, row properties, then the editor or database view.
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ImageIcon, Move, SmilePlus, FileQuestion, Table2 } from 'lucide-react';
 import type { Banner, PageRecord } from '@monolith/shared';
 import { navigate, updatePage, usePage, useStore } from '@/store';
@@ -15,6 +15,7 @@ import { plainText } from './actions';
 import { AiPageBar } from './ai/AiActivity';
 
 const scrollMemory = new Map<string, number>();
+const OneDriveChip = lazy(() => import('@/integrations/onedrive/Chip').then((m) => ({ default: m.OneDriveChip })));
 
 function EditorFallback({ page }: { page: PageRecord; readOnly?: boolean }) {
   const text = plainText(page.content).trim();
@@ -113,6 +114,7 @@ function PageHeader({ page, readOnly }: { page: PageRecord; readOnly: boolean })
         </div>
       )}
       <TitleInput page={page} readOnly={readOnly} />
+      {page.external && <Suspense fallback={null}><OneDriveChip page={page} /></Suspense>}
       <IconPickerPopover open={!!iconAnchor} anchor={iconAnchor} onClose={() => setIconAnchor(null)} value={page.icon} spaceId={page.spaceId} onChange={(icon) => void updatePage(page, { icon })} />
       <BannerPickerPopover open={!!bannerAnchor} anchor={bannerAnchor} onClose={() => setBannerAnchor(null)} value={page.banner} spaceId={page.spaceId} onChange={(banner) => void updatePage(page, { banner })} />
     </div>

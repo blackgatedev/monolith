@@ -1,11 +1,12 @@
 // Renders any Banner union value. Presets come from @/art/BannerArt (intro agent) with a local
 // procedural fallback so the shell never shows an empty hero.
-import { Component, lazy, memo, Suspense, type ComponentType, type ReactNode } from 'react';
-import type { Banner, BannerPreset } from '@monolith/shared';
+import { Component, lazy, memo, Suspense, useEffect, useRef, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
+import { BANNER_PRESET_NAMES, type Banner, type BannerPreset } from '@monolith/shared';
+import { presetFallbackCss } from '@/art/presets';
 import { useAssetUrl } from './IconView';
 import './ui.css';
 
-export const BANNER_PRESETS: BannerPreset[] = ['dune', 'aurora', 'monolith', 'nebula', 'tide', 'ember', 'mist', 'grid'];
+export const BANNER_PRESETS: readonly BannerPreset[] = BANNER_PRESET_NAMES;
 
 export const BANNER_GRADIENTS: { name: string; css: string }[] = [
   { name: 'Graphite', css: 'linear-gradient(135deg, #1c1c1c 0%, #0b0b0b 55%, #050505 100%)' },
@@ -53,11 +54,46 @@ export const BannerView = memo(function BannerView({ banner, className, animated
 
 function BannerImage({ assetId, offsetY, className }: { assetId: string; offsetY: number; className?: string }) {
   const url = useAssetUrl(assetId);
+  const still = useReducedMotion();
+  const pos = `50% ${offsetY}%`;
   return (
     <div className={`mono-banner ${className ?? ''}`}>
-      {url && <img src={url} alt="" draggable={false} style={{ objectPosition: `50% ${offsetY}%` }} />}
+      {/* <img> keeps animated GIF/WebP playing; under reduced motion we paint the first frame once instead */}
+      {url && (still ? <FrozenImage src={url} position={pos} /> : <img src={url} alt="" draggable={false} decoding="async" style={{ objectPosition: pos }} />)}
     </div>
   );
+}
+
+/** First frame of an (possibly animated) image, painted once onto a canvas. object-fit works on canvas too. */
+function FrozenImage({ src, position }: { src: string; position: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const img = new Image();
+    let dead = false;
+    img.onload = () => {
+      const c = ref.current;
+      if (dead || !c || !img.naturalWidth) return;
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d')?.drawImage(img, 0, 0);
+    };
+    img.src = src;
+    return () => { dead = true; img.onload = null; };
+  }, [src]);
+  return <canvas ref={ref} style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: position, display: 'block' }} />;
+}
+
+const reduceMq = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : undefined;
+const isReduced = () => typeof document !== 'undefined' && (document.documentElement.dataset.reduceMotion === 'true' || !!reduceMq?.matches);
+function subscribeReduced(cb: () => void) {
+  const mo = new MutationObserver(cb);
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-reduce-motion'] });
+  reduceMq?.addEventListener?.('change', cb);
+  return () => { mo.disconnect(); reduceMq?.removeEventListener?.('change', cb); };
+}
+/** Live "reduce motion" (app setting via [data-reduce-motion] or the OS preference). */
+function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReduced, isReduced, () => false);
 }
 
 // ── Local fallback art (monochrome, procedural SVG) ─────────────────────────
@@ -110,7 +146,7 @@ export const FallbackArt = memo(function FallbackArt({ preset, className }: { pr
         ember: 'radial-gradient(50% 90% at 80% 100%, rgba(255,220,200,.18), transparent 70%)',
         mist: 'linear-gradient(180deg, rgba(255,255,255,.12), transparent 70%)',
       };
-      return <div className={`mono-fallback-art ${className ?? ''}`} style={{ background: g[preset] ?? g.mist }} />;
+      return <div className={`mono-fallback-art ${className ?? ''}`} style={{ background: g[preset] ?? presetFallbackCss(preset) }} />;
     }
   }
 });

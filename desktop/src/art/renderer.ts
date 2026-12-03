@@ -18,7 +18,9 @@ interface Program {
 class SharedRenderer {
   readonly canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null;
-  private programs = new Map<BannerPreset, Program | null>();
+  private programs = new Map<string, Program | null>();
+  private pending = new Map<string, StartedProgram>();
+  private parallel = false;
   private lost = false;
 
   constructor() {
@@ -35,6 +37,7 @@ class SharedRenderer {
       powerPreference: 'low-power',
     });
     if (this.gl) this.initGeometry(this.gl);
+    this.parallel = !!this.gl?.getExtension('KHR_parallel_shader_compile');
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this.lost = true;
@@ -42,6 +45,7 @@ class SharedRenderer {
     this.canvas.addEventListener('webglcontextrestored', () => {
       this.lost = false;
       this.programs.clear();
+      this.pending.clear();
       if (this.gl) this.initGeometry(this.gl);
       scheduler.invalidateAll();
     });
@@ -59,10 +63,18 @@ class SharedRenderer {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   }
 
-  private program(preset: BannerPreset): Program | null {
+  private program(preset: BannerPreset | string): Program | null {
     if (this.programs.has(preset)) return this.programs.get(preset)!;
     const gl = this.gl!;
-    const prog = compileProgram(gl, VERT, fragmentFor(preset));
+    // a parallel compile already in flight: finish it (blocks only for the remainder)
+    const started = this.pending.get(preset) ?? startProgram(gl, VERT, fragmentFor(preset));
+    this.pending.delete(preset);
+    return this.finish(preset, started);
+  }
+
+  private finish(preset: string, started: StartedProgram): Program | null {
+    const gl = this.gl!;
+    const prog = finishProgram(gl, started, preset);
     const p = prog
       ? { prog, uRes: gl.getUniformLocation(prog, 'uRes'), uTime: gl.getUniformLocation(prog, 'uTime'), uSeed: gl.getUniformLocation(prog, 'uSeed') }
       : null;
@@ -70,8 +82,26 @@ class SharedRenderer {
     return p;
   }
 
+  /**
+   * Start compiling `preset` off the main thread (KHR_parallel_shader_compile) and report whether it can be
+   * drawn without a stall. Without the extension this is always true and `draw` compiles synchronously.
+   */
+  prepare(preset: BannerPreset | string): boolean {
+    if (!this.ok || this.programs.has(preset) || !this.parallel) return true;
+    const gl = this.gl!;
+    const started = this.pending.get(preset);
+    if (!started) {
+      this.pending.set(preset, startProgram(gl, VERT, fragmentFor(preset)));
+      return false;
+    }
+    if (!gl.getProgramParameter(started.prog, COMPLETION_STATUS_KHR)) return false;
+    this.pending.delete(preset);
+    this.finish(preset, started);
+    return true;
+  }
+
   /** Render `preset` at w×h device px and copy into `target`. Returns false on failure. */
-  draw(preset: BannerPreset, w: number, h: number, time: number, seed: number, target: CanvasRenderingContext2D, feather = 0): boolean {
+  draw(preset: BannerPreset | string, w: number, h: number, time: number, seed: number, target: CanvasRenderingContext2D, feather = 0): boolean {
     if (!this.ok || w < 1 || h < 1) return false;
     const gl = this.gl!;
     const p = this.program(preset);
@@ -115,33 +145,52 @@ function featherBottom(ctx: CanvasRenderingContext2D, frac: number) {
   ctx.restore();
 }
 
-export function compileProgram(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram | null {
+const COMPLETION_STATUS_KHR = 0x91b1;
+
+interface StartedProgram {
+  prog: WebGLProgram;
+  v: WebGLShader;
+  f: WebGLShader;
+}
+
+/** Kick off compile + link without querying status (querying would block until the driver is done). */
+function startProgram(gl: WebGL2RenderingContext, vs: string, fs: string): StartedProgram {
   const mk = (type: number, src: string) => {
-    const s = gl.createShader(type)!;
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-      console.warn('[monolith/art] shader error', gl.getShaderInfoLog(s));
-      gl.deleteShader(s);
-      return null;
-    }
-    return s;
+    const sh = gl.createShader(type)!;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    return sh;
   };
   const v = mk(gl.VERTEX_SHADER, vs);
   const f = mk(gl.FRAGMENT_SHADER, fs);
-  if (!v || !f) return null;
   const prog = gl.createProgram()!;
   gl.attachShader(prog, v);
   gl.attachShader(prog, f);
   gl.bindAttribLocation(prog, 0, 'aPos');
   gl.linkProgram(prog);
+  return { prog, v, f };
+}
+
+/** Check a started program. A GLSL error is logged and yields null, so callers fall back to the CSS art. */
+function finishProgram(gl: WebGL2RenderingContext, { prog, v, f }: StartedProgram, label = ''): WebGLProgram | null {
+  const ok = !!gl.getProgramParameter(prog, gl.LINK_STATUS);
+  if (!ok) {
+    for (const sh of [v, f]) {
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.warn(`[monolith/art] shader error${label ? ` (${label})` : ''}`, gl.getShaderInfoLog(sh));
+    }
+    console.warn(`[monolith/art] link error${label ? ` (${label})` : ''}`, gl.getProgramInfoLog(prog));
+  }
   gl.deleteShader(v);
   gl.deleteShader(f);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    console.warn('[monolith/art] link error', gl.getProgramInfoLog(prog));
+  if (!ok) {
+    gl.deleteProgram(prog);
     return null;
   }
   return prog;
+}
+
+export function compileProgram(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram | null {
+  return finishProgram(gl, startProgram(gl, vs, fs));
 }
 
 let shared: SharedRenderer | null = null;
@@ -219,6 +268,11 @@ class Scheduler {
         if (live) keepGoing = true;
         continue;
       }
+      // compiling in the background: keep the CSS fallback up instead of stalling this frame
+      if (!r.prepare(i.preset)) {
+        keepGoing = true;
+        continue;
+      }
       const t = live ? time : 8;
       if (r.draw(i.preset, i.w, i.h, t, i.seed, i.ctx, i.feather)) {
         i.dirty = false;
@@ -251,7 +305,7 @@ export const scheduler = {
 
 const thumbCache = new Map<string, string>();
 /** Render one still frame to a data URL (cached per preset+size). Null if WebGL2 is unavailable. */
-export function renderStill(preset: BannerPreset, w: number, h: number, time = 8): string | null {
+export function renderStill(preset: BannerPreset | string, w: number, h: number, time = 8): string | null {
   const key = `${preset}:${w}x${h}:${time}`;
   const hit = thumbCache.get(key);
   if (hit) return hit;
@@ -271,4 +325,50 @@ export function renderStill(preset: BannerPreset, w: number, h: number, time = 8
   const url = out.toDataURL('image/png');
   thumbCache.set(key, url);
   return url;
+}
+
+/* Thumbnails are queued and rendered a few per frame: a picker full of presets would otherwise compile
+   dozens of programs in one task and stall the UI. Cached stills resolve synchronously. */
+type StillJob = { preset: string; run: () => void; dead: boolean };
+const stillQueue: StillJob[] = [];
+let stillPumping = false;
+function pumpStills() {
+  if (stillPumping) return;
+  stillPumping = true;
+  const step = () => {
+    const t0 = performance.now();
+    const r = getRenderer();
+    for (let i = 0; i < stillQueue.length && performance.now() - t0 < 6; ) {
+      const j = stillQueue[i]!;
+      if (j.dead) {
+        stillQueue.splice(i, 1);
+      } else if (r.prepare(j.preset)) {
+        stillQueue.splice(i, 1);
+        j.run();
+      } else i++;
+    }
+    if (stillQueue.length) requestAnimationFrame(step);
+    else stillPumping = false;
+  };
+  requestAnimationFrame(step);
+}
+
+/** Cached still if one exists, else undefined. */
+export function cachedStill(preset: string, w: number, h: number, time = 8): string | undefined {
+  return thumbCache.get(`${preset}:${w}x${h}:${time}`);
+}
+
+/** Queue a still render; `cb` gets the data URL (or null without WebGL2). Returns a cancel function. */
+export function queueStill(preset: BannerPreset | string, w: number, h: number, cb: (url: string | null) => void, time = 8): () => void {
+  const hit = cachedStill(preset, w, h, time);
+  if (hit) {
+    cb(hit);
+    return () => {};
+  }
+  const job: StillJob = { preset, dead: false, run: () => cb(renderStill(preset, w, h, time)) };
+  stillQueue.push(job);
+  pumpStills();
+  return () => {
+    job.dead = true;
+  };
 }

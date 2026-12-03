@@ -1,0 +1,143 @@
+/* PDF export: a print-only container (#mn-print-root) rendered while exporting. On screen it is invisible;
+   in print media it is the only thing on the page, in a light "paper" theme regardless of the app theme. */
+/* Laid out off screen (not display:none) so its web fonts — KaTeX, JetBrains Mono — load before printing. */
+#mn-print-root { position: fixed; left: -100000px; top: 0; width: 7in; pointer-events: none; }
+
+@media print {
+  @page { size: auto; margin: 0.7in 0.75in; }
+  html, body {
+    background: #ffffff !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  html.mn-printing body > *:not(#mn-print-root) { display: none !important; }
+  html.mn-printing #mn-print-root { display: block !important; position: static !important; width: auto !important; }
+}
+
+#mn-print-root {
+  --p-text: #1b1b1a;
+  --p-text-2: #4a4a47;
+  --p-text-3: #8a8a85;
+  --p-line: #e4e4e0;
+  --p-soft: #f5f5f3;
+  --p-code: #f6f6f4;
+  --p-link: #2f5fd0;
+  color: var(--p-text);
+  background: #ffffff;
+  font-family: 'Geist Variable', 'Inter Variable', 'Segoe UI', system-ui, sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.62;
+  font-feature-settings: 'ss01', 'cv11';
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+#mn-print-root[data-font='serif'] { font-family: 'Fraunces Variable', Georgia, serif; }
+#mn-print-root[data-font='mono'] { font-family: 'JetBrains Mono Variable', ui-monospace, monospace; font-size: 9.5pt; }
+#mn-print-root * { box-sizing: border-box; }
+
+#mn-print-root .mx-banner { width: 100%; height: 1.6in; object-fit: cover; border-radius: 6pt; margin: 0 0 18pt; display: block; }
+#mn-print-root .mx-icon { font-size: 30pt; line-height: 1; margin: 0 0 8pt; }
+#mn-print-root .mx-icon img { width: 34pt; height: 34pt; object-fit: cover; border-radius: 6pt; }
+#mn-print-root .mx-title {
+  font-size: 26pt; line-height: 1.15; font-weight: 650; letter-spacing: -0.02em;
+  margin: 0 0 6pt; color: #111110; break-after: avoid;
+}
+#mn-print-root .mx-meta { color: var(--p-text-3); font-size: 8.5pt; letter-spacing: 0.01em; margin: 0 0 20pt; padding-bottom: 12pt; border-bottom: 0.75pt solid var(--p-line); }
+
+#mn-print-root h2, #mn-print-root h3, #mn-print-root h4, #mn-print-root h5 {
+  color: #111110; line-height: 1.25; letter-spacing: -0.012em; break-after: avoid; break-inside: avoid; margin: 1.35em 0 0.4em;
+}
+#mn-print-root h2 { font-size: 17pt; font-weight: 650; }
+#mn-print-root h3 { font-size: 13.5pt; font-weight: 620; }
+#mn-print-root h4, #mn-print-root h5 { font-size: 11.5pt; font-weight: 620; }
+#mn-print-root p { margin: 0 0 0.6em; orphans: 3; widows: 3; }
+#mn-print-root a { color: var(--p-link); text-decoration: underline; text-decoration-thickness: 0.5pt; text-underline-offset: 2pt; }
+#mn-print-root strong { font-weight: 640; }
+#mn-print-root code {
+  font-family: 'JetBrains Mono Variable', ui-monospace, monospace; font-size: 0.86em;
+  background: var(--p-code); border: 0.5pt solid var(--p-line); border-radius: 3pt; padding: 0.5pt 3pt;
+}
+#mn-print-root mark { border-radius: 2pt; padding: 0 1.5pt; color: inherit; background: #fbf0c8; }
+#mn-print-root ul, #mn-print-root ol { margin: 0 0 0.6em; padding-left: 1.4em; }
+#mn-print-root li { margin: 0.12em 0; break-inside: avoid; }
+#mn-print-root li > p { margin: 0; }
+#mn-print-root ul.mx-tasks { list-style: none; padding-left: 0.1em; }
+#mn-print-root li.mx-task { display: flex; gap: 7pt; align-items: flex-start; }
+#mn-print-root li.mx-task > div { flex: 1; min-width: 0; }
+#mn-print-root .mx-check {
+  flex: none; width: 10pt; height: 10pt; margin-top: 3.2pt; border: 0.9pt solid #9a9a95; border-radius: 2.5pt;
+  font-size: 7.5pt; line-height: 8.5pt; text-align: center; color: #fff; font-weight: 700;
+}
+#mn-print-root li.mx-task.done .mx-check { background: #1b1b1a; border-color: #1b1b1a; }
+#mn-print-root li.mx-task.done > div { color: var(--p-text-3); text-decoration: line-through; }
+#mn-print-root blockquote { margin: 0.8em 0; padding: 0.1em 0 0.1em 12pt; border-left: 2pt solid #cfcfca; color: var(--p-text-2); }
+#mn-print-root hr { border: 0; border-top: 0.75pt solid var(--p-line); margin: 1.4em 0; }
+
+#mn-print-root .mx-callout {
+  display: flex; gap: 9pt; background: var(--p-soft); border: 0.5pt solid var(--p-line); border-radius: 6pt;
+  padding: 10pt 12pt; margin: 0.9em 0; break-inside: avoid;
+}
+#mn-print-root .mx-callout-icon { flex: none; font-size: 12pt; line-height: 1.5; }
+#mn-print-root .mx-callout-body { flex: 1; min-width: 0; }
+#mn-print-root .mx-callout-body > :last-child { margin-bottom: 0; }
+
+#mn-print-root pre.mx-code {
+  position: relative; margin: 0.9em 0; padding: 10pt 12pt; background: var(--p-code); border: 0.5pt solid var(--p-line);
+  border-radius: 6pt; white-space: pre-wrap; word-break: break-word; break-inside: avoid;
+  font-family: 'JetBrains Mono Variable', ui-monospace, monospace; font-size: 8.6pt; line-height: 1.55; color: #262624;
+}
+#mn-print-root pre.mx-code code { background: none; border: 0; padding: 0; font-size: inherit; }
+#mn-print-root .mx-lang { position: absolute; top: 5pt; right: 8pt; font-size: 7pt; color: var(--p-text-3); text-transform: lowercase; font-family: inherit; }
+#mn-print-root .hljs-comment, #mn-print-root .hljs-quote { color: #8a8a85; font-style: italic; }
+#mn-print-root .hljs-keyword, #mn-print-root .hljs-selector-tag, #mn-print-root .hljs-doctag { color: #7a3fb0; }
+#mn-print-root .hljs-string, #mn-print-root .hljs-regexp, #mn-print-root .hljs-addition { color: #2d7a4f; }
+#mn-print-root .hljs-number, #mn-print-root .hljs-literal, #mn-print-root .hljs-symbol, #mn-print-root .hljs-bullet { color: #b5560c; }
+#mn-print-root .hljs-title, #mn-print-root .hljs-section, #mn-print-root .hljs-function { color: #2459b8; }
+#mn-print-root .hljs-built_in, #mn-print-root .hljs-type, #mn-print-root .hljs-class { color: #a1453a; }
+#mn-print-root .hljs-attr, #mn-print-root .hljs-attribute, #mn-print-root .hljs-variable, #mn-print-root .hljs-property { color: #2c6b8f; }
+#mn-print-root .hljs-deletion { color: #b33a3a; }
+
+#mn-print-root .mx-math { margin: 0.9em 0; text-align: center; break-inside: avoid; }
+#mn-print-root .katex { font-size: 1.08em; }
+
+#mn-print-root .mx-figure { margin: 1em 0; break-inside: avoid; text-align: center; }
+#mn-print-root .mx-figure[data-align='left'] { text-align: left; }
+#mn-print-root .mx-figure[data-align='right'] { text-align: right; }
+#mn-print-root .mx-figure img { max-width: 100%; max-height: 8.5in; height: auto; border-radius: 4pt; }
+#mn-print-root figcaption { color: var(--p-text-3); font-size: 8.5pt; margin-top: 4pt; }
+#mn-print-root p img { max-width: 100%; height: auto; vertical-align: middle; }
+
+#mn-print-root table.mx-table { width: 100%; border-collapse: collapse; margin: 0.9em 0; font-size: 9.2pt; line-height: 1.45; }
+#mn-print-root table.mx-table th, #mn-print-root table.mx-table td {
+  border: 0.5pt solid #dcdcd7; padding: 4.5pt 7pt; text-align: left; vertical-align: top;
+}
+#mn-print-root table.mx-table th { background: var(--p-soft); font-weight: 620; }
+#mn-print-root table.mx-table td > :last-child, #mn-print-root table.mx-table th > :last-child { margin-bottom: 0; }
+#mn-print-root table.mx-table tr { break-inside: avoid; }
+#mn-print-root table.mx-table thead { display: table-header-group; }
+#mn-print-root .mx-empty { color: var(--p-text-3); font-style: italic; text-align: center; }
+#mn-print-root .mx-db-title { font-weight: 620; margin: 1.2em 0 0; break-after: avoid; }
+
+#mn-print-root .mx-toggle { margin: 0.5em 0; }
+#mn-print-root .mx-toggle-summary { font-weight: 600; }
+#mn-print-root .mx-toggle-summary::before { content: '▾'; color: var(--p-text-3); margin-right: 6pt; font-size: 0.85em; }
+#mn-print-root .mx-toggle-body { padding-left: 14pt; }
+#mn-print-root .mx-columns { display: flex; gap: 16pt; margin: 0.6em 0; }
+#mn-print-root .mx-column { flex: 1; min-width: 0; }
+#mn-print-root .mx-file { color: var(--p-text-2); }
+#mn-print-root .mx-mention { border-bottom: 0.75pt solid #b8b8b2; font-weight: 520; }
+
+#mn-print-root [data-color='gray'] { color: #787774; } #mn-print-root [data-color='brown'] { color: #9f6b53; }
+#mn-print-root [data-color='orange'] { color: #d9730d; } #mn-print-root [data-color='yellow'] { color: #b8860b; }
+#mn-print-root [data-color='green'] { color: #448361; } #mn-print-root [data-color='blue'] { color: #337ea9; }
+#mn-print-root [data-color='purple'] { color: #9065b0; } #mn-print-root [data-color='pink'] { color: #c14c8a; }
+#mn-print-root [data-color='red'] { color: #d44c47; }
+#mn-print-root mark[data-color] { color: inherit; }
+#mn-print-root mark[data-color='gray'] { background: #ebeced; } #mn-print-root mark[data-color='brown'] { background: #e9e5e3; }
+#mn-print-root mark[data-color='orange'] { background: #faebdd; } #mn-print-root mark[data-color='yellow'] { background: #fbf3db; }
+#mn-print-root mark[data-color='green'] { background: #ddedea; } #mn-print-root mark[data-color='blue'] { background: #ddebf1; }
+#mn-print-root mark[data-color='purple'] { background: #eae4f2; } #mn-print-root mark[data-color='pink'] { background: #f4dfeb; }
+#mn-print-root mark[data-color='red'] { background: #fbe4e4; }

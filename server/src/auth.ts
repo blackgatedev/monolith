@@ -231,7 +231,7 @@ export function updateProfile(me: string, patch: unknown): User {
 
 // ── Routes ──────────────────────────────────────────────────────────────────
 export async function authRoutes(app: FastifyInstance) {
-  const strict = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
+  const strict = { config: { rateLimit: { max: Number(process.env.AUTH_RATE_MAX) || 10, timeWindow: '1 minute' } } };
   const loose = { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
 
   app.post('/auth/register', strict, async (req) => {

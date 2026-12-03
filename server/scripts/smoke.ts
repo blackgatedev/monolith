@@ -1,5 +1,6 @@
 // End-to-end smoke test against a running server.
 //   BASE=http://127.0.0.1:8787 npx tsx scripts/smoke.ts
+//   Run against a throwaway server started with AUTH_RATE_MAX=1000 (it registers more than 10 users a minute).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -781,7 +782,7 @@ async function main() {
   const task = newPage({ spaceId: openSp.id, userId: aliceId, parentId: tdbId, title: 'Fix login loop', props: {} });
   await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: task.id, spaceId: openSp.id, patch: task })] }, A);
   await api('POST', '/sync/push', { mutations: [mut({ type: 'page', id: task.id, spaceId: openSp.id, patch: { props: { [assigneeProp?.id ?? 'assignee']: [bobId] } } })] }, A);
-  const nB = await wsB.wait((m) => m.t === 'notification' && m.notification.kind === 'task.assigned');
+  const nB = await wsB.wait((m) => m.t === 'notification' && m.notification.kind === 'task.assigned' && m.notification.target?.pageId === task.id);
   ok(nB?.t === 'notification' && nB.notification.target?.pageId === task.id, 'bob WS gets task.assigned notification');
   const bobNotes = await api('GET', '/notifications', undefined, B);
   ok(bobNotes.body.unread > 0 && bobNotes.body.items.some((n: any) => n.kind === 'task.assigned'), 'GET /notifications lists it');

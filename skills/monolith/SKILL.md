@@ -14,18 +14,20 @@ Monolith is the user's notes and tasks app. You reach it through two MCP tools: 
 
 ## Task workflow (3 calls)
 1. `monolith_read find_work {query:"bugs on golf"}` (add `mine_only:true` for "my"). Summarize briefly: grouped by status, top priority first.
-2. If a task's line shows `AI: …`, another agent has it: **stop and ask the user**. Otherwise call `monolith_write claim_task {task}`. It assigns the task, sets In progress and starts your live presence. No heartbeats: your writes keep it alive.
+2. If a task's line shows `AI: …`, another agent has it: **stop and ask the user**. Otherwise call `monolith_write claim_task {task}`. It assigns the task and sets In progress.
 3. Do the work and verify it (tests, build, the user's criteria). Then call `monolith_write finish_task {task, outcome, summary}` with an honest outcome:
    - `done`: only when verified
    - `implemented_untested`: written but not verified
    - `bugged`: still broken (say what fails)
    - `blocked`: you need something (say what)
 
-Optional: `note {task, markdown}` for root causes and decisions, and `presence_update {status}` only for meaningful status changes.
+Optional: `note {task, markdown}` for root causes and decisions.
+
+Presence is automatic (no presence calls needed); claim_task/finish_task link it to the task.
 
 ## Rules
 - Use Monolith only when the user asks about it.
-- Results span Personal and all workspaces (`workspace:` a name or "personal" narrows). Presence without a page is visible across your workspaces; `workspace` narrows it, "personal" keeps it private.
+- Results span Personal and all workspaces (`workspace:` a name or "personal" narrows).
 - Keep outputs and replies short. Lists cap at 10 (`limit` raises it), `fields` trims, and page bodies truncate (`full:true` gets everything).
 - Confirm destructive ops (deletes, bulk updates, ownership transfer, backup restore) with the user, then pass `confirm:true`.
 - Prefer `update_page {mode:"append"}` over rewriting someone's page. Don't change other people's tasks unless asked. Use `notify_user` only when blocked.

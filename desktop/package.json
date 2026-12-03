@@ -1,6 +1,6 @@
 {
   "name": "@monolith/desktop",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:import-export": "cd .. && tsx --tsconfig desktop/tsconfig.json desktop/test/import-export.test.ts"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
@@ -57,10 +58,12 @@
     "cmdk": "^1.1.1",
     "date-fns": "^4.4.0",
     "dexie": "^4.4.7",
+    "docx": "^9.16.2",
     "fflate": "^0.8.3",
     "katex": "^0.18.10",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.86.0",
+    "mammoth": "^1.13.0",
     "motion": "^14.14.0",
     "nanoid": "^6.0.2",
     "react": "^19.3.1",

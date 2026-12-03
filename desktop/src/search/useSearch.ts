@@ -12,6 +12,7 @@ import {
   type CommandDef, type Person,
 } from './sources';
 import * as devices from '@/store/devices';
+import { useGitHubSearch } from '@/integrations/github/search';
 
 export type TabKey = 'all' | 'pages' | 'tasks' | 'databases' | 'people' | 'files' | 'commands';
 export const TABS: { key: TabKey; label: string }[] = [
@@ -19,10 +20,10 @@ export const TABS: { key: TabKey; label: string }[] = [
   { key: 'people', label: 'People' }, { key: 'files', label: 'Files' }, { key: 'commands', label: 'Commands' },
 ];
 
-export type GroupKey = 'top' | 'continue' | 'ai' | 'recent' | 'page' | 'task' | 'database' | 'space' | 'person' | 'file' | 'command' | 'setting' | 'actions';
+export type GroupKey = 'top' | 'continue' | 'ai' | 'recent' | 'page' | 'task' | 'database' | 'space' | 'person' | 'file' | 'command' | 'setting' | 'actions' | 'github';
 const GROUP_LABEL: Record<GroupKey, string> = {
   top: 'Top hit', continue: 'Continue', ai: 'AI working now', recent: 'Recent', page: 'Pages', task: 'Tasks', database: 'Databases',
-  space: 'Spaces', person: 'People', file: 'Files', command: 'Commands', setting: 'Settings', actions: 'Quick actions',
+  space: 'Spaces', person: 'People', file: 'Files', command: 'Commands', setting: 'Settings', actions: 'Quick actions', github: 'GitHub',
 };
 const KIND_GROUP: Record<ResultKind, GroupKey> = {
   page: 'page', row: 'page', task: 'task', database: 'database', space: 'space', workspace: 'space', file: 'file', person: 'person', command: 'command', setting: 'setting',
@@ -108,6 +109,8 @@ export function useSearch(text: string, chipRaws: string[], tab: TabKey, open: b
   const loading = !empty && native.key !== reqKey;
 
   const aiSessions = useAiStore((s) => s.sessions);
+  // GitHub PRs / issues / repos (only when signed in; debounced, cached) and pasted github.com links
+  const gh = useGitHubSearch(chipRaws.length ? '' : text, open && (tab === 'all' || tab === 'commands'));
 
   const result = useMemo(() => {
     const s = getState();
@@ -234,12 +237,17 @@ export function useSearch(text: string, chipRaws: string[], tab: TabKey, open: b
       if (arr.length > cap && tabFor) shown.push({ key: `more:${g}`, kind: 'more', title: `Show all ${arr.length} ${GROUP_LABEL[g].toLowerCase()}`, titleRanges: [], crumbs: [], moreTab: tabFor });
       groups.push({ key: g, label: GROUP_LABEL[g], items: shown, total: arr.length });
     }
+    if (gh.items.length && (tab === 'all' || tab === 'commands')) {
+      const ghItems: Item[] = gh.items.map((g) => ({ key: g.key, kind: 'command', title: g.title, titleRanges: [], crumbs: g.crumbs, command: { id: g.key, label: g.title, icon: g.icon, group: 'command', run: g.run } }));
+      if (ghItems[0]?.key === 'gh:link') groups.unshift({ key: 'github', label: GROUP_LABEL.github, items: ghItems, total: ghItems.length });
+      else groups.push({ key: 'github', label: GROUP_LABEL.github, items: ghItems, total: ghItems.length });
+    }
     if (parsed.text && !parsed.hasFilters && (tab === 'all' || tab === 'pages') && !(items[0]?.tier === 'exact')) {
       const c = createPageCommand(parsed.text);
       groups.push({ key: 'actions', label: 'Create', items: [cmdItem(c, [])], total: 1 });
     }
     return { groups, counts, capped: hits.length >= LIMIT };
-  }, [empty, native, reqKey, loading, parsed, people, tab, version, aiSessions]);
+  }, [empty, native, reqKey, loading, parsed, people, tab, version, aiSessions, gh.items]);
 
   return { parsed, chipsParsed, ...result, loading, ms: native.key === reqKey ? native.ms : null, empty, suggestions, people };
 }

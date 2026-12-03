@@ -135,7 +135,17 @@ export interface AiToolStatus {
   installed: boolean; // Monolith skill/MCP config present
   skillVersion: string | null;
   configPaths: string[];
+  /** Agent hooks (automatic presence): installed, not installed, no hook support, or left alone because of a user setting. */
+  hooks?: 'on' | 'off' | 'unsupported' | 'conflict';
+  hooksNote?: string;
   error?: string;
+}
+
+/** Automatic AI presence through agent hooks. */
+export interface AiHookSettings {
+  enabled: boolean;
+  /** 'summary' = short redacted prompt summary; 'repo' = only "Working in <repo>". */
+  share: 'summary' | 'repo';
 }
 
 export interface AiEndpointConfig {
@@ -155,6 +165,32 @@ export interface IcsFetchResult {
   lastModified: string | null;
 }
 
+// ── OneDrive (local sync folder of the OneDrive desktop client; no Graph/OAuth) ──
+export interface OneDriveRoot {
+  id: string;
+  /** "Personal", the work/school account's display name, or a SharePoint library's folder name. */
+  label: string;
+  /** 'sharepoint' = a SharePoint/Teams document library synced outside the OneDrive folder. */
+  kind: 'personal' | 'business' | 'sharepoint';
+  path: string;
+  /** SharePoint: the organization the library belongs to (roots are grouped by it). */
+  group?: string;
+}
+export interface OneDriveEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  mtime: Millis;
+  /** lowercase, no dot; '' for folders */
+  ext: string;
+  /** Files On-Demand placeholder (bytes only in the cloud; reading downloads it). */
+  cloudOnly: boolean;
+}
+export interface OneDriveStat { path: string; exists: boolean; size: number; mtime: Millis }
+/** `onedrive://changed`: a watched file's mtime/size changed (or it disappeared) outside Monolith. */
+export interface OneDriveChange { path: string; mtime: Millis; size: number; exists: boolean }
+
 export interface MonolithBridge {
   readonly kind: 'tauri' | 'mock';
 
@@ -162,6 +198,25 @@ export interface MonolithBridge {
     /** http(s)/webcal only; 20 s timeout, 10 MB cap, redirects followed; private/loopback hosts blocked in release builds.
      *  Rejects with a message that never contains the URL. */
     fetchIcs(req: IcsFetchRequest): Promise<IcsFetchResult>;
+  };
+
+  /** Every path must lie inside a detected OneDrive root (enforced natively; symlink escapes rejected). */
+  onedrive: {
+    /** Detected OneDrive folders (empty when the OneDrive app isn't set up, and on non-Windows). */
+    roots(): Promise<OneDriveRoot[]>;
+    /** Folders first, then files, by name; hidden/system files skipped. */
+    list(path: string): Promise<OneDriveEntry[]>;
+    stat(path: string): Promise<OneDriveStat>;
+    /** 50 MB cap. Reading a cloud-only file downloads it. */
+    read(path: string): Promise<Uint8Array>;
+    /** Atomic (temp + rename). The parent folder must exist. */
+    write(path: string, bytes: Uint8Array): Promise<OneDriveStat>;
+    /** Replace the set of polled (linked) files; changes arrive via `onChange`. */
+    watch(paths: string[]): Promise<number>;
+    onChange(cb: (e: OneDriveChange) => void): () => void;
+    reveal(path: string): Promise<void>;
+    /** Open with the default app (executables/scripts refused). */
+    open(path: string): Promise<void>;
   };
 
   db: {
@@ -270,6 +325,9 @@ export interface MonolithBridge {
     /** Writes global skill files + MCP server entries (backs up any file it modifies). Idempotent. */
     install(opts: { tools: AiAgentKind[]; endpoints: AiEndpointConfig[] }): Promise<AiToolStatus[]>;
     uninstall(tools: AiAgentKind[]): Promise<AiToolStatus[]>;
+    hooksGet(): Promise<AiHookSettings>;
+    /** Saves the settings and installs/removes the hooks of every connected tool. */
+    hooksSet(settings: AiHookSettings): Promise<AiToolStatus[]>;
   };
 
   oauth: {
@@ -286,6 +344,15 @@ export interface MonolithBridge {
     startDrag(): Promise<void>;
     openExternal(url: string): Promise<void>;
     pickFile(opts: { accept: string[]; multiple?: boolean }): Promise<{ name: string; mime: string; bytes: Uint8Array }[]>;
+    /** Native folder picker. Returns the folder name and every file (recursively, hidden dirs skipped) whose
+     *  extension is in `accept` (".md", ".png"…); `path` is relative to the folder, `/`-separated. Null = cancelled. */
+    pickFolder(opts: { accept: string[] }): Promise<{ name: string; files: { path: string; name: string; mime: string; bytes: Uint8Array }[]; truncated: boolean } | null>;
+    /** Native "save as" for an export; writes `bytes` to the chosen path. Resolves to the path, null when cancelled. */
+    saveFile(opts: { name: string; bytes: Uint8Array; filters?: { name: string; extensions: string[] }[]; title?: string }): Promise<string | null>;
+    /** Asks for a path and prints this window's `@media print` rendering straight to a PDF (WebView2 PrintToPdf,
+     *  no print dialog). Page size/margins in inches. Null when cancelled; rejects when unsupported
+     *  (the mock always rejects; callers fall back to `window.print()`). */
+    printToPdf(opts: { name: string; page?: { width: number; height: number; marginX: number; marginY: number } }): Promise<string | null>;
   };
 
   app: {

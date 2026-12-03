@@ -3,7 +3,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { create } from 'zustand';
-import { ChevronRight, MoreHorizontal, Plus, Folder, Table2, LayoutDashboard, Settings2, Users, Cloud, Trash2 } from 'lucide-react';
+import { ChevronRight, MoreHorizontal, Plus, Folder, Table2, LayoutDashboard, Settings2, Users, Cloud, Trash2, FileUp, FolderUp, Import } from 'lucide-react';
 import type { ID, PageRecord } from '@monolith/shared';
 import { getState, navigate, selectChildren, setUi, softDelete, updatePage, useChildren, usePage, useSpace, useStore } from '@/store';
 import { IconView } from '@/ui/IconView';
@@ -132,6 +132,12 @@ export const SpaceNode = memo(function SpaceNode({ id }: { id: ID }) {
   const items = [
     { id: 'open', label: 'Space overview', icon: LayoutDashboard, onSelect: () => navigate({ name: 'space', id }) },
     { id: 'new', label: 'New page', icon: Plus, onSelect: () => void openNew({ spaceId: id }) },
+    {
+      id: 'import', label: 'Import', icon: Import, submenu: [
+        { id: 'md', label: 'Markdown files…', icon: FileUp, onSelect: () => void import('./importers').then((m) => m.pickAndImportMarkdown({ spaceId: id })) },
+        { id: 'folder', label: 'Markdown folder…', icon: FolderUp, onSelect: () => void import('./importers').then((m) => m.pickAndImportFolder({ spaceId: id })) },
+      ],
+    },
     ...(space.storage === 'cloud' ? [{ id: 'members', label: 'Members', icon: Users, onSelect: () => navigate({ name: 'space', id, tab: 'members' }) }] : []),
     { id: 'settings', label: 'Space settings', icon: Settings2, onSelect: () => navigate({ name: 'space', id, tab: 'settings' }) },
     {
