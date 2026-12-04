@@ -40,17 +40,24 @@
   const ackFile = !local && typeof window.__MN_SMOKE_ACK__ === 'string' ? window.__MN_SMOKE_ACK__ : null;
   const taken = async () => (local ? Number(window.__smokeShots) : Number(await invoke('qa_file_head', { path: ackFile }).catch(() => '0'))) || 0;
   let steps = 0;
+  let misses = 0;
   let ackLost = false;
   const step = async (name) => {
     steps += 1;
     log(`STEP ${name}`);
     if (name === 'done') return;
     if (ackLost || (local ? typeof window.__smokeShots !== 'number' : !ackFile)) { await sleep(1700); return; }
-    const end = Date.now() + 30000;
+    // Longer than the shell script ever spends on one picture (two tries of 40 s).
+    const end = Date.now() + 150000;
     for (;;) {
       await sleep(150);
-      if (await taken() >= steps) return;
-      if (Date.now() > end) { ackLost = true; log(`note: no picture of "${name}" was confirmed in 30 s; going on without waiting for pictures`); return; }
+      if (await taken() >= steps) { misses = 0; return; }
+      if (Date.now() > end) {
+        misses += 1;
+        ackLost = misses >= 2;
+        log(`note: no picture of "${name}" was confirmed in 150 s${ackLost ? '; going on without waiting for pictures' : ''}`);
+        return;
+      }
     }
   };
   const waitFor = async (fn, ms, what) => {

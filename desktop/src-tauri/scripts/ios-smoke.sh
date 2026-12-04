@@ -124,12 +124,28 @@ fi
 shot() {
   local asked; asked="$(date -u +%H:%M:%S)"
   local t0=$SECONDS
-  limit 40 xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err" || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
+  local got=0
+  # A capture that hangs is ended and tried once more; the QA script waits for both tries.
+  for _ in 1 2; do
+    if limit 40 xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err"; then got=1; break; fi
+  done
+  [ $got -eq 1 ] || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
   echo "$1 asked $asked back $(date -u +%H:%M:%S) ($((SECONDS - t0)) s)" >> "$OUT/shots.txt"
 }
 mark "installed"
-# The first screenshot of a boot takes many seconds (the service starts): spend them before the app runs.
-shot warmup && rm -f "$OUT/warmup.png"
+# A device that has just booted is still migrating and indexing, and on a CI Mac its first captures
+# take from ten seconds to more than a minute. Spend that before the app runs: capture until one
+# comes back quickly (or four minutes have gone).
+WARM_END=$((SECONDS + 240))
+while [ $SECONDS -lt $WARM_END ]; do
+  T0=$SECONDS
+  limit 40 xcrun simctl io "$UDID" screenshot --type=png "$OUT/warmup.png" >/dev/null 2>>"$OUT/screenshot.err" || true
+  echo "warm-up capture took $((SECONDS - T0)) s" >> "$OUT/shots.txt"
+  [ $((SECONDS - T0)) -le 3 ] && break
+  sleep 4
+done
+rm -f "$OUT/warmup.png"
+mark "captures warmed up"
 
 # The device's window, for taps. Without bezels the screen fills the window below its title bar.
 defaults write com.apple.iphonesimulator ShowDeviceBezels -bool false 2>/dev/null || true
@@ -190,10 +206,10 @@ sleep 3
 shot 00-launch
 
 # Follow the QA script, line by line: a picture per "STEP <name>", a click per "TAP <id> <x> <y>",
-# until "STEP done" (or 8 minutes).
+# until "STEP done" (or 10 minutes).
 SEEN=0
 N=0
-END=$((SECONDS + 480))
+END=$((SECONDS + 600))
 DONE=0
 while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
   if ! kill -0 "$CONSOLE" 2>/dev/null; then problem "the app exited before the script finished"; break; fi
