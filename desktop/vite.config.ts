@@ -1,11 +1,38 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const host = process.env.TAURI_DEV_HOST;
 
-export default defineConfig({
-  plugins: [react()],
+/**
+ * The web app (`npm run build:webapp`, mode "webapp"): the browser build made installable on a
+ * phone's home screen. This writes its service worker (webapp/sw.js) with the names of this
+ * build's files in front, so the app starts without a connection and a new build replaces the
+ * old one whole. The desktop and iOS builds do not use this mode and get no service worker.
+ */
+function webAppShell(): Plugin {
+  return {
+    name: 'monolith-webapp-shell',
+    apply: 'build',
+    // After the files are written: by then the bundle holds exactly what is on disk (Vite drops
+    // the empty scripts of style-only chunks late).
+    writeBundle(options, bundle) {
+      const files = Object.keys(bundle).filter((f) => f !== 'index.html' && !f.endsWith('.map')).sort();
+      const build = createHash('sha256').update(files.join('|')).digest('hex').slice(0, 12);
+      const source = readFileSync(fileURLToPath(new URL('./webapp/sw.js', import.meta.url)), 'utf8');
+      const head = [`const BUILD = ${JSON.stringify(build)};`, `const FILES = ${JSON.stringify(files)};`];
+      writeFileSync(join(options.dir ?? 'dist-webapp', 'sw.js'), [...head, source].join('\n'));
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: mode === 'webapp' ? [react(), webAppShell()] : [react()],
+  // The web app may be served from any folder of a site (a project page, for example).
+  base: mode === 'webapp' ? './' : '/',
   clearScreen: false,
   resolve: {
     alias: {
@@ -32,5 +59,7 @@ export default defineConfig({
     cssTarget: ['chrome120', 'safari17'],
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
+    // Its own folder: `dist` is what the desktop and iOS apps bundle.
+    outDir: mode === 'webapp' ? 'dist-webapp' : 'dist',
   },
-});
+}));

@@ -498,7 +498,7 @@ function AboutTab() {
     <div className="about">
       <div className="about-lockup"><Mark size={34} glow /><span className="about-slash" /><WordmarkText size={32} /></div>
       <p>A quiet, local-first workspace.</p>
-      <div className="about-meta">Version {v} · {plat} · {bridge.kind !== 'tauri' ? 'Browser preview' : IS_IOS ? 'iOS app' : 'Desktop'}</div>
+      <div className="about-meta">Version {v} · {plat} · {bridge.kind !== 'tauri' ? (import.meta.env.MODE === 'webapp' ? 'Web app' : 'Browser preview') : IS_IOS ? 'iOS app' : 'Desktop'}</div>
       {CAN.selfUpdate ? <AboutUpdates /> : bridge.kind === 'tauri' && <div className="about-meta">Updates arrive through the App Store.</div>}
     </div>
   );

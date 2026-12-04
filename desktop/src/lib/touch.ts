@@ -138,6 +138,8 @@ const BACKUP_KEY = 'mono.iosBackupAt';
  */
 function installBackgroundBackup(): void {
   if (!('__TAURI_INTERNALS__' in window)) return;
+  // Only the native app has the backup command (the web app's data is in the browser).
+  if (!('__TAURI_INTERNALS__' in window)) return;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'hidden') return;
     let last = 0;

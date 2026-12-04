@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "build:web": "vite build",
+    "build:webapp": "vite build --mode webapp",
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
