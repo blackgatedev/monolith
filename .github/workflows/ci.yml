@@ -238,6 +238,7 @@ jobs:
   # (scripts/ios-smoke.js) and every step is photographed.
   ios:
     runs-on: macos-latest
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -273,6 +274,9 @@ jobs:
         run: npm run tauri -- ios build --debug --target aarch64-sim --features qa
       - name: Start it in a simulator and take pictures
         shell: bash
+        # A whole run takes about six minutes. Every wait inside the script has its own limit;
+        # this one is for a runner that stops answering altogether.
+        timeout-minutes: 22
         run: |
           APP="$(ls -d desktop/src-tauri/gen/apple/build/arm64-sim/*.app | head -1)"
           bash desktop/src-tauri/scripts/ios-smoke.sh "$APP" ios-smoke
@@ -289,6 +293,7 @@ jobs:
   # it here proves the device build links. See desktop/src-tauri/README.md, "iOS".
   ios-ipa:
     runs-on: macos-latest
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

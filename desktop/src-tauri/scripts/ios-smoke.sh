@@ -26,6 +26,23 @@ ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 LOG="$OUT/trace.log"
 FAILED=0
 problem() { echo "$1" | tee -a "$OUT/problems.txt"; FAILED=1; }
+# Where the run is, with the time: if it is ever cut short, runner.log says what it was doing.
+mark() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$OUT/runner.log"; }
+# limit <seconds> <command...>: the command, ended if it has not finished by then (status 124).
+# Nothing here may wait forever: a simulator service that stops answering would hold the CI Mac
+# until the job's own limit. (macOS has no `timeout`.)
+limit() {
+  local secs=$1; shift
+  "$@" &
+  local pid=$!
+  ( sleep "$secs"; kill -TERM "$pid" 2>/dev/null; sleep 3; kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  local dog=$!
+  local rc=0
+  wait "$pid" || rc=$?
+  if kill -0 "$dog" 2>/dev/null; then pkill -P "$dog" 2>/dev/null; kill "$dog" 2>/dev/null; else rc=124; fi
+  wait "$dog" 2>/dev/null
+  return $rc
+}
 
 # The newest iOS runtime on this Mac, and on it a plain current iPhone unless one was asked for.
 PICK="$(xcrun simctl list devices available -j | python3 -c '
@@ -81,14 +98,20 @@ echo "simulator: $DEVICE ($RUNTIME) $UDID"
 # The software keyboard, as on a real phone (a simulator pretends to have a hardware one by default).
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false 2>/dev/null || true
 
+mark "booting $DEVICE"
 xcrun simctl boot "$UDID" 2>&1 | grep -v 'current state: Booted' || true
-xcrun simctl bootstatus "$UDID" -b > "$OUT/boot.txt" 2>&1 || problem "the simulator did not finish booting"
+if ! limit 420 xcrun simctl bootstatus "$UDID" -b > "$OUT/boot.txt" 2>&1; then
+  problem "the simulator did not finish booting in 7 minutes"
+  tail -20 "$OUT/boot.txt"
+  exit 1
+fi
+mark "booted"
 # The status bar of a screenshot, not of a CI machine at 3 am.
 xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 2>/dev/null || true
 xcrun simctl ui "$UDID" appearance dark 2>/dev/null || true
 
 xcrun simctl uninstall "$UDID" "$ID" 2>/dev/null || true
-if ! xcrun simctl install "$UDID" "$APP" > "$OUT/install.txt" 2>&1; then
+if ! limit 180 xcrun simctl install "$UDID" "$APP" > "$OUT/install.txt" 2>&1; then
   cat "$OUT/install.txt"
   problem "the app could not be installed in the simulator"
   exit 1
@@ -101,9 +124,10 @@ fi
 shot() {
   local asked; asked="$(date -u +%H:%M:%S)"
   local t0=$SECONDS
-  xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err" || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
+  limit 40 xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err" || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
   echo "$1 asked $asked back $(date -u +%H:%M:%S) ($((SECONDS - t0)) s)" >> "$OUT/shots.txt"
 }
+mark "installed"
 # The first screenshot of a boot takes many seconds (the service starts): spend them before the app runs.
 shot warmup && rm -f "$OUT/warmup.png"
 
@@ -155,7 +179,7 @@ SIMCTL_CHILD_MONOLITH_QA_SCRIPT="$OUT/qa-script.js" \
 SIMCTL_CHILD_MONOLITH_QA_SAVE_DIR="$OUT/exports" \
   xcrun simctl launch --console-pty "$UDID" "$ID" > "$OUT/stdout.log" 2>&1 &
 CONSOLE=$!
-echo "launched $ID (console pid $CONSOLE)"
+mark "launched $ID (console pid $CONSOLE)"
 
 # The run as a video (run.mp4): what a person would see, including the motion no still can show.
 xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/run.mp4" > "$OUT/record.txt" 2>&1 &
@@ -188,6 +212,7 @@ while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
       N=$((N + 1))
       sleep 0.4
       shot "$(printf '%02d' "$N")-$2"
+      mark "step $N $2"
       echo "$N" > "$ACK.new" && mv -f "$ACK.new" "$ACK"
     elif [ "$1" = "TAP" ]; then
       # Never wait for the click: where posting is not permitted the helper can sit on a system
@@ -209,12 +234,14 @@ if [ $DONE -eq 0 ] && [ $FAILED -eq 0 ]; then
 fi
 grep -q 'SMOKE-FAIL' "$LOG" 2>/dev/null && problem "the QA script reported failures (see SMOKE-FAIL lines)"
 
+mark "walk-through over (done=$DONE)"
 # Ctrl-C is how the recorder is told to finish the file.
 kill -INT "$RECORDER" 2>/dev/null || true
-for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$RECORDER" 2>/dev/null || break; sleep 1; done
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 "$RECORDER" 2>/dev/null || break; sleep 1; done
+kill -KILL "$RECORDER" 2>/dev/null || true
 echo "recording stopped $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
 
-xcrun simctl terminate "$UDID" "$ID" 2>/dev/null || true
+limit 30 xcrun simctl terminate "$UDID" "$ID" 2>/dev/null || true
 sleep 1
 kill "$CONSOLE" 2>/dev/null || true
 
@@ -232,8 +259,9 @@ for f in "$HOME/Library/Logs/DiagnosticReports"/*[Mm]onolith*; do
   [ -f "$f" ] && cp "$f" "$OUT/" && problem "the app crashed: $(basename "$f")"
 done
 # What the system logged about the app (launch refusals, sandbox denials, crashes).
-xcrun simctl spawn "$UDID" log show --last 12m --style compact --predicate 'process == "Monolith" OR eventMessage CONTAINS[c] "app.monolith"' 2>/dev/null | tail -400 > "$OUT/device.log" || true
-xcrun simctl shutdown "$UDID" 2>/dev/null || true
+limit 120 xcrun simctl spawn "$UDID" log show --last 12m --style compact --predicate 'process == "Monolith" OR eventMessage CONTAINS[c] "app.monolith"' 2>/dev/null | tail -400 > "$OUT/device.log" || true
+limit 60 xcrun simctl shutdown "$UDID" 2>/dev/null || true
+mark "finished (failed=$FAILED)"
 
 echo "--- smoke lines"
 grep -E '\[smoke' "$LOG" 2>/dev/null | tail -200 || true
