@@ -12,6 +12,9 @@ import { Menu, Popover, type MenuItem } from '@/ui/Popover';
 import { currentBlock, currentKind, deleteBlock, duplicateBlock, moveBlock, turnInto, type TurnInto } from '../lib/blocks';
 import { KIND_LABEL, TURN_INTO_ORDER } from './BubbleBar';
 
+/** What a non-text inline node (a mention, an inline equation) counts as when reading the text before the caret. */
+const ATOM = String.fromCharCode(0xfffc);
+
 interface BarState { focused: boolean; bold: boolean; italic: boolean; strike: boolean; code: boolean; kind: TurnInto; inList: boolean; canUndo: boolean; canRedo: boolean }
 
 const same = (a: BarState | null, b: BarState | null) => !!a && !!b && (Object.keys(a) as (keyof BarState)[]).every((k) => a[k] === b[k]);
@@ -21,14 +24,14 @@ const same = (a: BarState | null, b: BarState | null) => !!a && !!b && (Object.k
  * caret (and with it the keyboard) where it is. Browsers that deliver only a click still work.
  */
 function Btn({ label, on, disabled, onPress, children }: { label: string; on?: boolean; disabled?: boolean; onPress: () => void; children: React.ReactNode }) {
-  const ran = useRef(0);
-  const run = () => { ran.current = Date.now(); onPress(); };
+  // True between a mousedown that ran the command and the click that belongs to the same press.
+  const ranOnDown = useRef(false);
   return (
     <button
       type="button" className={`mn-tb-btn${on ? ' is-on' : ''}`} aria-label={label} aria-pressed={on} disabled={disabled}
       onPointerDown={(e) => e.preventDefault()}
-      onMouseDown={(e) => { e.preventDefault(); if (!disabled) run(); }}
-      onClick={() => { if (!disabled && Date.now() - ran.current > 500) run(); }}
+      onMouseDown={(e) => { e.preventDefault(); if (!disabled) { ranOnDown.current = true; onPress(); } }}
+      onClick={() => { if (ranOnDown.current) ranOnDown.current = false; else if (!disabled) onPress(); }}
     >
       {children}
     </button>
@@ -69,6 +72,14 @@ export const TouchBar = memo(function TouchBar({ editor }: { editor: Editor }) {
   // Leaving a sheet, by a choice or by dismissing it, goes back to the caret (and the keyboard).
   const close = () => { setSheet(null); editor.commands.focus(); };
 
+  // The menu only opens for a "/" that starts a line or follows a space (so "and/or" stays text):
+  // pressed right after a word, the button brings that space along.
+  const insertSlash = () => {
+    const { $from } = editor.state.selection;
+    const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset, undefined, ATOM);
+    chain().insertContent(before && !/\s/.test(before) ? ' /' : '/').run();
+  };
+
   const turnItems: MenuItem[] = TURN_INTO_ORDER.map((k) => ({ id: k, label: KIND_LABEL[k], checked: s.kind === k, onSelect: () => { editor.commands.focus(); turnInto(editor, k); } }));
   const blockItems: MenuItem[] = [
     { id: 'dup', label: 'Duplicate block', icon: CopyPlus, onSelect: () => { duplicateBlock(editor.view, block()); editor.commands.focus(); } },
@@ -82,7 +93,7 @@ export const TouchBar = memo(function TouchBar({ editor }: { editor: Editor }) {
       <div className="mn-touchbar" ref={bar} role="toolbar" aria-label="Formatting">
         <div className="mn-tb-scroll">
           {/* "/" at the caret opens the same block menu a keyboard user gets by typing it. */}
-          <Btn label="Insert a block" onPress={() => chain().insertContent('/').run()}><Plus size={20} strokeWidth={1.8} /></Btn>
+          <Btn label="Insert a block" onPress={insertSlash}><Plus size={20} strokeWidth={1.8} /></Btn>
           <Btn label={`Turn into (now: ${KIND_LABEL[s.kind]})`} onPress={() => setSheet('turn')}><Type size={19} strokeWidth={1.7} /></Btn>
           <span className="mn-tb-sep" />
           <Btn label="Bold" on={s.bold} onPress={() => chain().toggleBold().run()}><Bold size={19} strokeWidth={2} /></Btn>

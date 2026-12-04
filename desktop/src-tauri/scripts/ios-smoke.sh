@@ -94,8 +94,14 @@ if ! xcrun simctl install "$UDID" "$APP" > "$OUT/install.txt" 2>&1; then
   exit 1
 fi
 
+# shot <name>: one picture of the device. On a busy CI Mac the capture can stall for as long as the
+# app keeps drawing and only return once the screen is still, so each one is timed (shots.txt says
+# when it was asked for and when it came back), and the whole run is also recorded as a video below:
+# frames are written as the device produces them, whatever the stills do.
 shot() {
+  local t0=$SECONDS
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err" || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
+  echo "$1 asked $(date -u +%H:%M:%S -r $(( $(date +%s) - (SECONDS - t0) )) 2>/dev/null) back $(date -u +%H:%M:%S) ($((SECONDS - t0)) s)" >> "$OUT/shots.txt"
 }
 # The first screenshot of a boot takes many seconds (the service starts): spend them before the app runs.
 shot warmup && rm -f "$OUT/warmup.png"
@@ -144,6 +150,11 @@ SIMCTL_CHILD_MONOLITH_QA_SAVE_DIR="$OUT/exports" \
 CONSOLE=$!
 echo "launched $ID (console pid $CONSOLE)"
 
+# The run as a video (run.mp4): what a person would see, including the motion no still can show.
+xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/run.mp4" > "$OUT/record.txt" 2>&1 &
+RECORDER=$!
+echo "recording started $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
+
 sleep 3
 shot 00-launch
 
@@ -189,6 +200,11 @@ if [ $DONE -eq 0 ] && [ $FAILED -eq 0 ]; then
   problem "the QA script did not reach its last step"
 fi
 grep -q 'SMOKE-FAIL' "$LOG" 2>/dev/null && problem "the QA script reported failures (see SMOKE-FAIL lines)"
+
+# Ctrl-C is how the recorder is told to finish the file.
+kill -INT "$RECORDER" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$RECORDER" 2>/dev/null || break; sleep 1; done
+echo "recording stopped $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
 
 xcrun simctl terminate "$UDID" "$ID" 2>/dev/null || true
 sleep 1

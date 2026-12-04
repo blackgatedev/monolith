@@ -272,9 +272,13 @@
       const bold = q('.mn-tb-btn[aria-label="Bold"]');
       if (bold) { await tap(bold, 'Bold'); await sleep(300); log(`bold pressed: on=${bold.classList.contains('is-on')} focus still in the page=${!!document.activeElement?.closest?.('.ProseMirror')}`); await tap(bold, 'Bold'); }
       await tap('.mn-tb-btn[aria-label="Insert a block"]', 'Insert a block');
-      const list = await waitFor(() => q('.mn-suggest'), 3000, 'the block menu');
+      const list = await waitFor(() => q('.mn-suggest'), 8000);
       await sleep(500);
       if (list) { log(`block menu ${rect(list)} (screen is ${innerWidth} wide)`); await step('block-menu'); }
+      else {
+        const sel = getSelection();
+        fail(`the block menu did not open after "Insert a block": text before the caret "${(sel && sel.anchorNode && sel.anchorNode.textContent || '').slice(-24)}", focus in the page=${!!document.activeElement?.closest?.('.ProseMirror')}, document.hasFocus=${document.hasFocus()}, suggestion root in the page=${!!q('.mn-suggest-root')}`);
+      }
       // take the "/" back out and leave the keyboard
       document.execCommand('delete');
       await tap('.mn-tb-btn[aria-label="Hide keyboard"]', 'Hide keyboard');

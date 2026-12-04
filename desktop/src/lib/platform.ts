@@ -18,7 +18,8 @@ import { useSyncExternalStore } from 'react';
 const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
 const hasWindow = typeof window !== 'undefined';
 const params = hasWindow && typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
-const dev = import.meta.env.DEV;
+// (`import.meta.env` is Vite's: under plain Node, where the unit tests run, there is none.)
+const dev = !!import.meta.env?.DEV;
 
 /**
  * The iOS app (iPhone or iPad). An iPad may introduce itself as a Mac, so touch points decide there.
