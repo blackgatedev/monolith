@@ -224,10 +224,11 @@
     environment();
     if (!local) await nativeChecks();
 
-    // 1. The intro while the store boots.
-    await waitFor(() => q('.mn-intro'), 8000, 'the intro');
-    await sleep(900);
-    await step('intro');
+    // 1. The intro while the store boots. It is checked, not photographed: it lasts a few seconds,
+    //    and the first capture after a launch takes longer than that on a CI Mac, so its picture
+    //    showed the screen after it. (A recording shows it: IOS_SMOKE_VIDEO=1 on your own Mac.)
+    const intro = await waitFor(() => q('.mn-intro'), 8000, 'the intro');
+    if (intro) log(`intro ${rect(intro)}`);
 
     // 2. Sign-in screen → offline profile.
     const tab = await waitFor(() => qa('.mn-auth__tab').find((b) => /offline/i.test(b.textContent || '')), 60000, 'the sign-in screen');
