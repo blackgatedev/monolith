@@ -328,13 +328,17 @@ The phone layout also runs in the browser dev build: `npm run dev`, then a narro
 iPhone simulator and runs `scripts/ios-smoke.sh`: `scripts/ios-smoke.js` walks a new profile through
 first run, Home, the drawer, a page and its keyboard bar, search, New, settings, a database and the
 inbox. A picture of the simulator is taken at every step, and the walk-through waits for each one
-before it goes on; the whole run is also recorded (artifact `ios-smoke`: the stills, `run.mp4`,
-`shots.txt` with the time each still took, and the trace log). Look at the video for anything that
-moves or lasts a moment: a still only shows the settled state. The script asks for its taps
-(`TAP x y` in the log) and the runner clicks them in the Simulator window, so the app gets real
-touches and its real keyboard; where clicks cannot be posted (GitHub's runners) it falls back to
-dispatched pointer events and says so, and the on-screen keyboard is then not exercised. `ios-ipa`
-builds the unsigned device `.ipa` (artifact `Monolith-iOS-unsigned`).
+before it goes on (artifact `ios-smoke`: the stills, `shots.txt` with the time each took,
+`runner.log` and the trace log). `ios-ipa` builds the unsigned device `.ipa` (artifact
+`Monolith-iOS-unsigned`).
+
+On a Mac of your own the same script does two things more, each behind a switch because GitHub's
+three-core Macs without a GPU cannot afford them (with both on, two runs froze the runner):
+`IOS_SMOKE_TAPS=1` opens the Simulator window and clicks the taps the walk-through asks for
+(`TAP x y` in the log), so the app gets real touches and its real keyboard; `IOS_SMOKE_VIDEO=1`
+records the run as `run.mp4`, which shows what moves or lasts only a moment. Without real taps
+the walk-through dispatches the same pointer events itself and says so, and the on-screen keyboard
+is not exercised: that is how CI runs, so the keyboard has not been seen by this job.
 
 `ios-smoke.js` also runs against the browser dev build (set `window.__MN_SMOKE_LOCAL__` before it
 loads): a quick way to try a change to the walk-through itself. It says nothing about WebKit.

@@ -274,8 +274,9 @@ jobs:
         run: npm run tauri -- ios build --debug --target aarch64-sim --features qa
       - name: Start it in a simulator and take pictures
         shell: bash
-        # A whole run takes about six minutes. Every wait inside the script has its own limit;
-        # this one is for a runner that stops answering altogether.
+        # A whole run takes six to ten minutes. Every wait inside the script has its own limit;
+        # this one is for a runner that stops answering altogether. The script's video and real
+        # taps (IOS_SMOKE_VIDEO, IOS_SMOKE_TAPS) stay off here: these Macs cannot afford them.
         timeout-minutes: 28
         run: |
           APP="$(ls -d desktop/src-tauri/gen/apple/build/arm64-sim/*.app | head -1)"

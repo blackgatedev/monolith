@@ -9,12 +9,22 @@
 #   cd desktop && npm run tauri -- ios build --debug --target aarch64-sim --features qa
 # The simulator device starts from an empty profile, and nothing outside it is touched.
 #
-# The QA script writes "STEP <name>" markers to the trace log; this script takes a picture at each.
-# It also asks for taps ("TAP <id> <x> <y>", in screen points): those are clicked in the Simulator
-# window, so the app gets real touches and shows its real keyboard. Posting clicks needs the
-# Accessibility permission (CI images grant it); without it the QA script notices that nothing arrives
-# and goes on with dispatched events.
+# The QA script writes "STEP <name>" markers to the trace log; this script takes a picture at each,
+# and the QA script waits for it.
+#
+# Two things a Mac on a desk does well and a CI Mac does not, so they are asked for:
+#   IOS_SMOKE_TAPS=1   open the Simulator window and click the taps the QA script asks for
+#                      ("TAP <id> <x> <y>", in screen points): real touches, the real keyboard.
+#                      Needs the Accessibility permission for the terminal. Without it, or without
+#                      this switch, the QA script notices that no touch arrives and dispatches the
+#                      same pointer events itself; the on-screen keyboard is then not exercised.
+#   IOS_SMOKE_VIDEO=1  record the whole run as run.mp4 (motion, states that last a moment).
+# GitHub's Macs have three cores and no GPU. The window and the video encoder starve the simulator
+# there: with both on, captures took up to a minute and two runs froze the whole machine. Posted
+# clicks do not arrive on them either. So CI runs with neither.
 set -u
+TAPS="${IOS_SMOKE_TAPS:-0}"
+VIDEO="${IOS_SMOKE_VIDEO:-0}"
 
 APP="${1:?path to Monolith.app (simulator build)}"
 OUT="${2:?output directory}"
@@ -118,9 +128,8 @@ if ! limit 180 xcrun simctl install "$UDID" "$APP" > "$OUT/install.txt" 2>&1; th
 fi
 
 # shot <name>: one picture of the device. A capture takes from under a second to many seconds on a
-# CI Mac (the first ones of a boot are the slow ones), so each is timed in shots.txt, the QA script
-# waits for it (see ACK below), and the whole run is also recorded as a video: what a still misses
-# (motion, a state that lasted a moment) is in run.mp4.
+# CI Mac (the first ones of a boot are the slow ones), so each is timed in shots.txt and the QA
+# script waits for it (see ACK below).
 shot() {
   local asked; asked="$(date -u +%H:%M:%S)"
   local t0=$SECONDS
@@ -148,14 +157,17 @@ rm -f "$OUT/warmup.png"
 mark "captures warmed up"
 
 # The device's window, for taps. Without bezels the screen fills the window below its title bar.
-defaults write com.apple.iphonesimulator ShowDeviceBezels -bool false 2>/dev/null || true
-open -a Simulator --args -CurrentDeviceUDID "$UDID" 2>/dev/null || true
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  osascript -e 'tell application "System Events" to (name of processes) contains "Simulator"' 2>/dev/null | grep -q true && break
-  sleep 1
-done
-sleep 3
-osascript -e 'tell application "Simulator" to activate' >/dev/null 2>&1 || true
+if [ "$TAPS" = 1 ]; then
+  defaults write com.apple.iphonesimulator ShowDeviceBezels -bool false 2>/dev/null || true
+  open -a Simulator --args -CurrentDeviceUDID "$UDID" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    osascript -e 'tell application "System Events" to (name of processes) contains "Simulator"' 2>/dev/null | grep -q true && break
+    sleep 1
+  done
+  sleep 3
+  osascript -e 'tell application "Simulator" to activate' >/dev/null 2>&1 || true
+  mark "Simulator window open"
+fi
 
 # tap_at <x> <y>: one click at a point of the device's screen (in points; SW x SH is its size).
 SW=0; SH=0
@@ -198,9 +210,12 @@ CONSOLE=$!
 mark "launched $ID (console pid $CONSOLE)"
 
 # The run as a video (run.mp4): what a person would see, including the motion no still can show.
-xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/run.mp4" > "$OUT/record.txt" 2>&1 &
-RECORDER=$!
-echo "recording started $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
+RECORDER=
+if [ "$VIDEO" = 1 ]; then
+  xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/run.mp4" > "$OUT/record.txt" 2>&1 &
+  RECORDER=$!
+  echo "recording started $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
+fi
 
 sleep 3
 shot 00-launch
@@ -233,7 +248,9 @@ while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
     elif [ "$1" = "TAP" ]; then
       # Never wait for the click: where posting is not permitted the helper can sit on a system
       # prompt for minutes, and the pictures of the steps after it would all be taken too late.
-      if [ "$SW" != 0 ]; then
+      if [ "$TAPS" != 1 ]; then
+        echo "tap $2 at $3,$4: not posted (IOS_SMOKE_TAPS=1 turns real taps on)" >> "$OUT/taps.txt"
+      elif [ "$SW" != 0 ]; then
         ( echo "tap $2 at $3,$4: $(tap_at "$3" "$4")" >> "$OUT/taps.txt" ) &
         TAPPER=$!
         ( sleep 5; kill "$TAPPER" 2>/dev/null ) >/dev/null 2>&1 &
@@ -251,11 +268,13 @@ fi
 grep -q 'SMOKE-FAIL' "$LOG" 2>/dev/null && problem "the QA script reported failures (see SMOKE-FAIL lines)"
 
 mark "walk-through over (done=$DONE)"
-# Ctrl-C is how the recorder is told to finish the file.
-kill -INT "$RECORDER" 2>/dev/null || true
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 "$RECORDER" 2>/dev/null || break; sleep 1; done
-kill -KILL "$RECORDER" 2>/dev/null || true
-echo "recording stopped $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
+if [ -n "$RECORDER" ]; then
+  # Ctrl-C is how the recorder is told to finish the file.
+  kill -INT "$RECORDER" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 "$RECORDER" 2>/dev/null || break; sleep 1; done
+  kill -KILL "$RECORDER" 2>/dev/null || true
+  echo "recording stopped $(date -u +%H:%M:%S)" >> "$OUT/shots.txt"
+fi
 
 limit 30 xcrun simctl terminate "$UDID" "$ID" 2>/dev/null || true
 sleep 1
