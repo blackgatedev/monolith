@@ -322,6 +322,21 @@ the iOS app yet: `release.yml` builds Windows and macOS only.
 The phone layout also runs in the browser dev build: `npm run dev`, then a narrow window, or
 `http://localhost:1420/?ios&safe=59,34` for the iOS behaviour with a notch and a home indicator.
 
+### An iPhone without signing: the web app
+
+An iOS app has to be signed, and a signature made with a free Apple ID lasts seven days. The
+browser client needs none. `npm run build:webapp` (in `desktop/`) builds it into
+`desktop/dist-webapp`: the same interface on the browser store (`src/lib/bridge.mock.ts`,
+IndexedDB), syncing with the server like every other client. Serve that folder over HTTPS from
+any path of any static host, open it in Safari on the phone and choose Share > Add to Home Screen:
+it then opens full screen with the phone layout, starts without a connection (a service worker
+keeps the build's files, `webapp/sw.js`), and never expires.
+
+What it is not is the native app: data lives in the browser's storage for that site (cloud spaces
+also on the server), the session is kept in `localStorage` instead of the Keychain, and exports
+are downloads. The desktop and iOS builds are untouched by this mode (no service worker, same
+`dist`).
+
 ### Checking a change without a Mac
 
 `ci.yml` has two iOS jobs. `ios` builds the app for the simulator with `--features qa`, boots an
