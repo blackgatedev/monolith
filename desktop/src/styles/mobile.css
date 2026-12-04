@@ -1,0 +1,377 @@
+/* ───────────────────────────────────────────────────────────────────────────
+   Monolith on a phone, and under a finger. Same tokens, hairlines and motion as the desktop app;
+   this file only changes where things sit and how big a target is.
+
+   Three markers on <html>, set before the first paint by lib/platform.ts:
+     [data-phone]   the phone layout applies (a narrow screen: an iPhone, a slim iPad split, or a
+                    narrow desktop window)
+     [data-touch]   the finger is the pointer: nothing may depend on hover, targets grow
+     [data-ios]     the iOS app ("iphone" | "ipad"): safe areas, no window, no page-level scrolling
+   and one from lib/touch.ts:
+     [data-keyboard] the on-screen keyboard is up (--vvh is the visible height, --kb what it covers)
+
+   Every rule here is scoped to one of them, so the desktop app is untouched.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* The notch / Dynamic Island, the home indicator, and the rounded corners in landscape. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --mtab-h: 0px;
+}
+
+/* ── iOS: the page is the app ────────────────────────────────────────────── */
+html[data-ios], html[data-ios] body { overscroll-behavior: none; }
+html[data-ios] body { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html[data-ios] input, html[data-ios] textarea, html[data-ios] [contenteditable='true'], html[data-ios] .selectable { -webkit-touch-callout: default; }
+/* The keyboard covers the bottom of the page instead of resizing it: size the app to what is visible. */
+html[data-keyboard] .shell, html[data-keyboard] .auth-root, html[data-keyboard] .mono-modal-root, html[data-keyboard] .us-root { bottom: auto; height: var(--vvh, 100%); }
+
+/* An iPad keeps the desktop layout; it only has to stay clear of the status bar and home indicator. */
+html[data-ios='ipad']:not([data-phone]) { --titlebar-h: calc(40px + var(--safe-top)); }
+html[data-ios='ipad']:not([data-phone]) .titlebar { padding-top: var(--safe-top); }
+html[data-ios='ipad']:not([data-phone]) .sb-top { height: calc(68px + var(--safe-top)); padding-top: calc(6px + var(--safe-top)); }
+html[data-ios='ipad']:not([data-phone]) .sb-footer { padding-bottom: calc(12px + var(--safe-bottom)); }
+
+/* ── Touch: nothing hides behind hover, and targets are finger-sized ─────── */
+html[data-touch] ::-webkit-scrollbar { width: 0; height: 0; }
+html[data-touch] .sb-row-actions, html[data-touch] .page-add, html[data-touch] .banner-tools, html[data-touch] .hero-tools,
+html[data-touch] .sb-collapse { opacity: 1; }
+html[data-touch] .sb-row .mono-avatar-stack, html[data-touch] .sb-row .sb-row-meta { display: none; }
+html[data-touch] .list-row-wrap .list-row-action { opacity: 1; }
+html[data-touch] .list-row-wrap .list-row-meta { opacity: 0; }
+html[data-touch] .mono-iconbtn { width: 36px; height: 36px; border-radius: 10px; }
+html[data-touch] .mono-iconbtn.xs { width: 32px; height: 32px; border-radius: 8px; }
+html[data-touch] .mono-btn { height: 40px; padding: 0 16px; font-size: 15px; }
+html[data-touch] .mono-btn-sm { height: 34px; padding: 0 12px; font-size: 13.5px; }
+html[data-touch] .mono-btn-lg { height: 48px; font-size: 16px; }
+html[data-touch] .mono-switch { width: 46px; height: 28px; }
+html[data-touch] .mono-switch-thumb { width: 22px; height: 22px; }
+html[data-touch] .mono-switch.on .mono-switch-thumb { transform: translateX(18px); }
+/* 16 px keeps iOS from zooming into a field when it takes focus. */
+:where(html[data-touch]) :where(input:not([type='checkbox']):not([type='radio']):not([type='range']), textarea, select) { font-size: max(16px, 1em); }
+html[data-touch] .mono-input { font-size: 16px; }
+html[data-touch] .mono-input { height: 44px; padding: 0 14px; border-radius: 12px; }
+html[data-touch] textarea.mono-input { padding: 12px 14px; }
+html[data-touch] .widget.editing .widget-head, html[data-touch] .reposition, html[data-touch] .db-resize { touch-action: none; }
+/* Pressed, not hovered: a finger leaves :hover stuck on the last thing it touched. */
+html[data-touch] .sb-row:hover:not(.active), html[data-touch] .sb-item:hover:not(.active), html[data-touch] .list-row:hover,
+html[data-touch] .mono-iconbtn:hover:not(:disabled):not(.active), html[data-touch] .notif:hover, html[data-touch] .space-tile:hover { background: none; }
+html[data-touch] .sb-row:active, html[data-touch] .sb-item:active, html[data-touch] .list-row:active,
+html[data-touch] .mono-iconbtn:active:not(:disabled), html[data-touch] .notif:active { background: var(--surface-active); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Phone layout
+   ═══════════════════════════════════════════════════════════════════════════ */
+html[data-phone] {
+  --mbar-h: 46px;
+  --titlebar-h: calc(var(--mbar-h) + var(--safe-top));
+  --mtab-h: 54px;
+  /* One step up: read at arm's length, not at a desk. */
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-md: 16px;
+  --fs-lg: 17px;
+  --page-gutter: 20px;
+}
+
+/* ── Shell ───────────────────────────────────────────────────────────────── */
+html[data-phone] .shell { display: block; }
+html[data-phone] .main { position: absolute; inset: 0; }
+html[data-phone] .content { padding-left: var(--safe-left); padding-right: var(--safe-right); }
+
+/* Navigation bar: back · where you are · status and page controls. Clear over the page's own large
+   title; frosted, with the title, once the page has scrolled under it. */
+html[data-phone] .titlebar.mbar {
+  height: var(--titlebar-h); padding: var(--safe-top) calc(6px + var(--safe-right)) 0 calc(6px + var(--safe-left));
+  display: grid; grid-template-columns: minmax(44px, auto) minmax(0, 1fr) minmax(44px, auto); align-items: center; gap: 4px;
+}
+html[data-phone] .mbar-side { display: flex; align-items: center; gap: 2px; min-width: 44px; }
+html[data-phone] .mbar-side.end { justify-content: flex-end; gap: 6px; padding-right: 4px; }
+html[data-phone] .mbar-btn { width: 40px; height: 40px; border-radius: 12px; color: var(--text); }
+html[data-phone] .mbar-title { min-width: 0; display: flex; justify-content: center; opacity: 0; transform: translateY(4px); transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out); pointer-events: none; }
+html[data-phone] .main[data-scrolled='true'] .mbar-title { opacity: 1; transform: none; }
+html[data-phone] .mbar-title .crumbs { display: flex; margin: 0; font-size: 15.5px; font-weight: 550; letter-spacing: -0.01em; color: var(--text); justify-content: center; }
+html[data-phone] .mbar-title .crumbs > :not(.current) { display: none; }
+html[data-phone] .mbar-title .crumb.current { color: var(--text); max-width: 100%; height: 30px; padding: 0 4px; }
+html[data-phone] .mbar-title .crumb.current .crumb.muted { display: none; }
+/* The sync pill is its icon here; its words are one tap away in Settings › Sync. */
+html[data-phone] .mbar .sync-pill { width: 36px; height: 36px; padding: 0; justify-content: center; box-shadow: none; }
+html[data-phone] .mbar .sync-pill > span { display: none; }
+html[data-phone] .mbar .sync-pill svg { width: 17px; height: 17px; }
+html[data-phone] .mbar .sync-pill.s-synced, html[data-phone] .mbar .sync-pill.s-local { color: var(--text-3); }
+html[data-phone] .mbar .ai-pill { height: 32px; padding: 0 9px; }
+html[data-phone] .mbar .ai-pill-label { display: none; }
+
+/* Tab bar. */
+html[data-phone] .content { bottom: auto; }
+html[data-phone] .main { display: flex; flex-direction: column; }
+html[data-phone] .mtab {
+  flex: none; position: relative; z-index: 55; height: calc(var(--mtab-h) + var(--safe-bottom));
+  padding: 0 calc(6px + var(--safe-right)) var(--safe-bottom) calc(6px + var(--safe-left));
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center;
+  background: color-mix(in srgb, var(--bg-sidebar) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(1.3); -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  box-shadow: 0 -1px 0 var(--line);
+}
+html[data-phone] .mtab-item {
+  height: var(--mtab-h); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  color: var(--text-3); transition: color var(--dur-1) var(--ease-out), transform 140ms var(--ease-out);
+}
+html[data-phone] .mtab-item.active { color: var(--text); }
+html[data-phone] .mtab-item:active { transform: scale(0.94); }
+html[data-phone] .mtab-icon { position: relative; display: inline-flex; }
+html[data-phone] .mtab-label { font-size: 10.5px; font-weight: 500; letter-spacing: 0.01em; line-height: 1; }
+html[data-phone] .mtab-badge {
+  position: absolute; top: -5px; left: calc(100% - 9px); min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--text); color: var(--text-inverse); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+}
+html[data-phone] .mtab-new {
+  justify-self: center; width: 50px; height: 38px; border-radius: 13px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text); background: color-mix(in srgb, var(--surface-2) 80%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong);
+  transition: background-color var(--dur-1) var(--ease-out), transform 140ms var(--ease-out);
+}
+html[data-phone] .mtab-new:active { transform: scale(0.94); background: var(--surface-3); }
+/* While typing, the keyboard has the bottom edge: the tab bar steps aside for the page. */
+html[data-keyboard][data-phone] .mtab { display: none; }
+
+/* Drawer: the sidebar, over the page. */
+html[data-phone] .sidebar.drawer {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 210; width: min(86vw, 344px); height: auto;
+  background: var(--bg-sidebar); box-shadow: 1px 0 0 var(--line-strong), 24px 0 80px -20px rgba(0, 0, 0, 0.9);
+  padding-left: var(--safe-left); touch-action: pan-y;
+}
+html[data-phone] .sidebar.drawer:not([data-open]) { visibility: hidden; transition: visibility 0s 0.3s; }
+html[data-phone] .sidebar.drawer .sb-inner { width: 100%; }
+html[data-phone] .drawer-scrim { position: fixed; inset: 0; z-index: 205; background: var(--overlay); }
+html[data-phone] .drawer .sb-top { height: calc(62px + var(--safe-top)); padding: calc(8px + var(--safe-top)) 14px 0 18px; }
+html[data-phone] .drawer .sb-nav { padding: 6px 10px 4px; }
+html[data-phone] .drawer .sb-nav:empty { display: none; }
+html[data-phone] .drawer .sb-item { height: 46px; font-size: 16px; gap: 14px; border-radius: 12px; }
+html[data-phone] .drawer .sb-item svg { width: 20px; height: 20px; }
+html[data-phone] .drawer .sb-section { margin-top: 10px; }
+html[data-phone] .drawer .sb-section-head { height: 36px; padding: 0 12px 0 22px; font-size: 13px; }
+html[data-phone] .drawer .sb-section-btn { width: 36px; height: 36px; }
+html[data-phone] .drawer .sb-row { height: 44px; margin: 0 10px; width: calc(100% - 20px); font-size: 15.5px; border-radius: 10px; gap: 8px; }
+html[data-phone] .drawer .sb-row-icon { width: 24px; }
+html[data-phone] .drawer .tree-chev { width: 28px; height: 28px; border-radius: 8px; }
+html[data-phone] .drawer .sb-row-actions { gap: 2px; }
+html[data-phone] .drawer .sb-scroll { padding-bottom: 20px; overscroll-behavior: contain; }
+html[data-phone] .drawer .sb-footer { padding: 8px 10px calc(10px + var(--safe-bottom)); box-shadow: 0 -1px 0 var(--line); }
+html[data-phone] .drawer .sb-user { height: 54px; border-radius: 12px; }
+html[data-phone] .drawer .sb-user-name { font-size: 16px; }
+html[data-phone] .drawer .sb-empty { padding: 13px 14px; font-size: 15px; border-radius: 12px; }
+html[data-phone] .sb-resize { display: none; }
+
+/* ── Dialogs as sheets ───────────────────────────────────────────────────── */
+html[data-phone] .mono-modal-root.as-sheet { display: flex; flex-direction: column; justify-content: flex-end; padding: 0; }
+html[data-phone] .mono-modal.sheet {
+  width: 100%; max-width: 640px; margin: 0 auto; max-height: calc(100% - var(--safe-top) - 20px);
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 20px 20px 0 0; background: var(--surface-1);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 -24px 80px -20px rgba(0, 0, 0, 0.9);
+}
+html[data-phone] .mono-modal.sheet::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 100vh; background: inherit; }
+html[data-phone] .mono-modal.sheet.padded { padding: 0 20px calc(18px + var(--safe-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+html[data-keyboard][data-phone] .mono-modal.sheet.padded { padding-bottom: 16px; }
+html[data-phone] .mono-modal.sheet > .mono-sheet-grip { margin: 0 -20px; position: sticky; top: 0; z-index: 3; background: inherit; }
+html[data-phone] .mono-modal.sheet:not(.padded) > .mono-sheet-grip { margin: 0; position: absolute; left: 0; right: 0; }
+html[data-phone] .mono-modal-head { margin: 4px 0 18px; padding-right: 40px; }
+html[data-phone] .mono-modal-head h2 { font-size: 19px; }
+html[data-phone] .mono-modal-head p { font-size: 15px; }
+html[data-phone] .mono-modal-x { top: -6px; right: -8px; }
+html[data-phone] .mono-modal-actions { margin-top: 22px; gap: 10px; }
+html[data-phone] .mono-modal-actions .mono-btn { flex: 1; height: 48px; font-size: 16px; border-radius: 13px; }
+
+/* ── Toasts: above the tab bar, the width of the screen ──────────────────── */
+html[data-phone] .mono-toaster { left: calc(12px + var(--safe-left)); right: calc(12px + var(--safe-right)); bottom: calc(var(--mtab-h) + var(--safe-bottom) + 10px); align-items: stretch; }
+html[data-keyboard][data-phone] .mono-toaster { bottom: calc(var(--kb, 0px) + 10px); }
+html[data-phone] .mono-toast { min-width: 0; max-width: none; padding: 13px 14px; font-size: 15px; border-radius: 13px; }
+
+/* ── Home ────────────────────────────────────────────────────────────────── */
+html[data-phone] .home { --home-pad: var(--page-gutter); }
+html[data-phone] .hero { height: auto; min-height: calc(var(--titlebar-h) + 150px); padding-top: calc(var(--titlebar-h) + 34px); }
+html[data-phone] .hero-art { width: 100%; height: 260px; opacity: 0.9; }
+html[data-phone] .hero-text { padding-bottom: 22px; }
+html[data-phone] .hero-eyebrow { font-size: 12px; margin-bottom: 8px; }
+html[data-phone] .hero-title { font-size: 34px; }
+html[data-phone] .hero-tools { right: var(--home-pad); bottom: 22px; }
+html[data-phone] .home-body { padding-bottom: 48px; }
+/* Quick actions: one row to flick through, not a wall of buttons. */
+html[data-phone] .quick-actions { flex-wrap: nowrap; gap: 10px; margin: 0 calc(var(--home-pad) * -1); padding: 2px var(--home-pad); overflow-x: auto; scroll-snap-type: x proximity; scroll-padding: 0 var(--home-pad); scrollbar-width: none; }
+html[data-phone] .quick-actions::-webkit-scrollbar { display: none; }
+html[data-phone] .qa { flex: none; height: 44px; min-width: 0; padding: 0 16px 0 14px; gap: 10px; font-size: 15px; scroll-snap-align: start; white-space: nowrap; }
+html[data-phone] .qa-more { width: 48px; padding: 0; }
+html[data-phone] .widget-grid { margin-top: 34px; gap: 30px; }
+html[data-phone] .widget-col { gap: 30px; }
+html[data-phone] .widget.col-side { padding: 16px 18px 18px; border-radius: 16px; }
+html[data-phone] .list-row { height: 50px; gap: 12px; padding: 0 4px; }
+html[data-phone] .task { min-height: 48px; gap: 12px; }
+html[data-phone] .checkbox { width: 22px; height: 22px; border-radius: 7px; }
+html[data-phone] .capture { height: 50px; }
+html[data-phone] .space-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html[data-phone] .edit-bar { bottom: calc(var(--mtab-h) + var(--safe-bottom) + 12px); max-width: calc(100vw - 24px); }
+
+/* ── Page ────────────────────────────────────────────────────────────────── */
+html[data-phone] .page-inner, html[data-phone] .page-inner.full, html[data-phone] .page-inner.wide { --gutter: var(--page-gutter); max-width: none; padding: calc(var(--titlebar-h) + 26px) var(--gutter) 40vh; }
+html[data-phone] .page-inner.has-banner { padding-top: 22px; }
+html[data-phone] .page-inner.has-banner.has-icon { padding-top: 0; margin-top: -40px; }
+html[data-phone] .page-banner { height: calc(150px + var(--safe-top)); }
+html[data-phone] .banner-tools { right: var(--page-gutter); bottom: 52px; }
+html[data-phone] .page-icon { width: 68px; height: 68px; margin-left: -6px; border-radius: 14px; }
+html[data-phone] .page-title { font-size: 30px; letter-spacing: -0.028em; }
+html[data-phone] .page.font-mono .page-title { font-size: 27px; }
+html[data-phone] .page-add { height: 36px; flex-wrap: wrap; }
+html[data-phone] .page-add-btn { height: 34px; padding: 0 10px; font-size: 14px; }
+html[data-phone] .page-inner.has-icon .page-add { position: static; margin: 0 0 4px -8px; }
+html[data-phone] .page-missing { padding-top: var(--titlebar-h); }
+
+/* ── Inbox, space and workspace views ────────────────────────────────────── */
+html[data-phone] .inbox-head h1, html[data-phone] .space-name { font-size: 30px; letter-spacing: -0.028em; }
+html[data-phone] .notif { padding: 14px 4px; }
+html[data-phone] .tabs { margin: 20px calc(var(--page-gutter) * -1) 18px; padding: 0 var(--page-gutter); overflow-x: auto; scrollbar-width: none; }
+html[data-phone] .tabs::-webkit-scrollbar { display: none; }
+html[data-phone] .tab { height: 44px; padding: 0 12px; font-size: 15px; flex: none; }
+html[data-phone] .page-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+html[data-phone] .member { padding: 12px 2px; }
+html[data-phone] .set-row { gap: 14px; padding: 15px 0; }
+html[data-phone] .form-grid { grid-template-columns: 1fr; }
+html[data-phone] .form-grid .span2 { grid-column: auto; }
+html[data-phone] .storage-choice { grid-template-columns: 1fr; }
+html[data-phone] .cs-body { padding: 48px 20px calc(20px + var(--safe-bottom)); }
+
+/* ── Search: the whole screen, results under the field ───────────────────── */
+html[data-phone] .us-overlay { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-phone] .us-panel {
+  left: 0; top: 0; width: 100%; height: 100%; margin: 0; border-radius: 0; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+  background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
+}
+html[data-phone] .us-input { min-height: 58px; padding: 8px 8px 8px 18px; gap: 10px; }
+html[data-phone] .us-cancel { flex: none; height: 40px; padding: 0 12px; border-radius: 10px; color: var(--text-2); font-size: 15.5px; }
+html[data-phone] .us-cancel:active { background: var(--surface-active); color: var(--text); }
+html[data-phone] .us-suggest-tip { display: none; }
+html[data-phone] .us-suggest { overflow-x: auto; scrollbar-width: none; padding: 10px 16px; }
+html[data-phone] .us-suggest button { height: 34px; padding: 0 12px; font-size: 13.5px; flex: none; }
+html[data-phone] .us-tabs { height: 46px; padding: 0 10px; }
+html[data-phone] .us-tab { padding: 0 12px; font-size: 15px; }
+html[data-phone] .us-body, html[data-phone] .us-body.nopreview { grid-template-columns: minmax(0, 1fr); }
+html[data-phone] .us-preview { display: none; }
+html[data-phone] .us-list { border-right: 0; padding-bottom: calc(var(--safe-bottom) + 12px); }
+html[data-phone] .us-list-inner { margin: 0 10px; }
+html[data-phone] .us-title { font-size: 15.5px; }
+html[data-phone] .us-crumbs { font-size: 12.5px; }
+html[data-phone] .us-snip { font-size: 13.5px; }
+/* The footer is a legend of keys; the hints on rows are shortcuts. */
+html[data-phone] .us-foot, html[data-phone] .us-row .us-hint, html[data-phone] .us-row .us-enter { display: none; }
+html[data-phone] .us-sel::before { display: none; }
+
+/* ── New (template gallery): one column. Search, categories as chips, the grid, then the action bar.
+   The three panes of the desktop dialog are flattened into one flex column with `display: contents`. */
+html[data-phone] .tg-root { padding: 0; place-items: stretch; }
+html[data-phone] .tg-overlay { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-phone] .tg-panel {
+  width: 100%; height: 100%; display: flex; flex-direction: column; border-radius: 0;
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+  background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
+}
+html[data-phone] .tg-main { display: contents; }
+html[data-phone] .tg-search { order: 1; height: 56px; padding: 0 60px 0 18px; }
+html[data-phone] .tg-close { position: absolute; top: calc(var(--safe-top) + 9px); right: calc(var(--safe-right) + 10px); width: 38px; height: 38px; border-radius: 11px; color: var(--text-2); }
+html[data-phone] .tg-rail {
+  order: 2; flex: none; flex-direction: row; align-items: center; gap: 6px; padding: 10px 14px; overflow-x: auto; scrollbar-width: none;
+  border-right: 0; border-bottom: 1px solid var(--line); background: none;
+}
+html[data-phone] .tg-rail::-webkit-scrollbar { display: none; }
+html[data-phone] .tg-rail-title, html[data-phone] .tg-rail-foot { display: none; }
+html[data-phone] .tg-rail-group { flex-direction: row; gap: 6px; flex: none; }
+html[data-phone] .tg-rail-sep { width: 1px; height: 22px; margin: 0 4px; flex: none; }
+html[data-phone] .tg-rail-item { flex: none; width: auto; height: 36px; padding: 0 13px; gap: 7px; border-radius: 999px; font-size: 14px; box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
+html[data-phone] .tg-rail-item.on { box-shadow: inset 0 0 0 1px var(--line-strong); }
+html[data-phone] .tg-rail-item em { margin-left: 2px; }
+html[data-phone] .tg-grid-head { order: 3; padding: 16px 18px 10px; }
+html[data-phone] .tg-grid { order: 4; padding: 4px 16px 18px; gap: 10px; overscroll-behavior: contain; }
+html[data-phone] .tg-card-name { font-size: 14.5px; }
+html[data-phone] .tg-card-desc { font-size: 12.5px; }
+html[data-phone] .tg-card-desc > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+html[data-phone] .tg-kind { display: none; }
+/* The preview pane keeps only its footer: what you get, and the button that makes it. */
+html[data-phone] .tg-preview { display: block; order: 5; flex: none; position: static; border-left: 0; border-top: 1px solid var(--line); background: var(--bg-sidebar); padding-bottom: var(--safe-bottom); }
+html[data-phone] .tg-pv-meta, html[data-phone] .tg-sheet-wrap { display: none; }
+html[data-phone] .tg-pv-foot { padding: 10px 14px 10px 18px; min-height: 66px; }
+html[data-phone] .tg-switch { font-size: 14px; }
+html[data-phone] .tg-foot-note { font-size: 13.5px; }
+html[data-phone] .tg-use { height: 46px; padding: 0 20px; border-radius: 13px; font-size: 15.5px; }
+html[data-phone] .tg-use kbd { display: none; }
+html[data-keyboard][data-phone] .tg-root { bottom: auto; height: var(--vvh, 100%); }
+
+/* ── Settings: the whole sheet. Sections as a row of chips, the open one below it. ───────────── */
+html[data-phone] .mono-modal.sheet.settings-modal { height: calc(100% - var(--safe-top) - 12px); }
+html[data-phone] .settings { flex-direction: column; height: 100%; min-height: 0; padding-top: 20px; }
+html[data-phone] .settings-nav {
+  width: auto; flex: none; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 6px; padding: 0 16px 12px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  background: none; box-shadow: 0 1px 0 var(--line);
+}
+html[data-phone] .settings-nav::-webkit-scrollbar { display: none; }
+html[data-phone] .settings-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 6px 16px 12px 20px; font-size: 19px; font-weight: 600; letter-spacing: -0.015em; color: var(--text); }
+html[data-phone] .settings-done { height: 36px; padding: 0 14px; border-radius: 10px; font-size: 15.5px; font-weight: 500; color: var(--text); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-strong); }
+html[data-phone] .settings-tab { flex: none; height: 36px; padding: 0 13px; gap: 8px; border-radius: 999px; font-size: 14px; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line); }
+html[data-phone] .settings-tab.active { box-shadow: inset 0 0 0 1px var(--line-strong); }
+html[data-phone] .settings-main { padding: 20px 20px calc(28px + var(--safe-bottom)); overscroll-behavior: contain; }
+html[data-phone] .settings-h { font-size: 22px; margin-bottom: 14px; }
+html[data-phone] .settings-sub { font-size: 13px; margin-top: 28px; }
+html[data-phone] .settings-p { font-size: 15px; }
+html[data-phone] .set-row { align-items: flex-start; }
+html[data-phone] .set-row-ctl { padding-top: 2px; }
+html[data-phone] .set-row-body { font-size: 13.5px; }
+html[data-phone] .set-row:has(.segmented), html[data-phone] .set-row:has(.accent-row), html[data-phone] .set-row:has(.time-range), html[data-phone] .set-row:has(.mono-input) { flex-direction: column; align-items: stretch; gap: 12px; }
+html[data-phone] .segmented { display: flex; }
+html[data-phone] .segmented button { flex: 1; height: 36px; font-size: 14px; padding: 0 6px; }
+html[data-phone] .accent-row { gap: 12px; flex-wrap: wrap; }
+html[data-phone] .mono-swatch.lg { width: 30px; height: 30px; }
+html[data-phone] .account-card { gap: 14px; }
+html[data-phone] .backup-actions .mono-btn { flex: 1 1 calc(50% - 8px); }
+html[data-phone] .backup-kind { width: 70px; }
+html[data-phone] .sync-hero { flex-wrap: wrap; }
+html[data-phone] .about { padding: 36px 0; }
+html[data-phone] .chip { height: 36px; padding: 0 14px; font-size: 14px; }
+
+/* ── Editor under a finger ───────────────────────────────────────────────── */
+/* The formatting bar rides on the keyboard (--kb is what the keyboard covers; 0 without one). */
+html[data-touch] .mn-touchbar {
+  position: fixed; left: 0; right: 0; bottom: var(--kb, 0px); z-index: 80; height: 48px;
+  display: flex; align-items: center; padding: 0 var(--safe-right) 0 var(--safe-left);
+  background: var(--surface-2);
+  box-shadow: 0 -1px 0 var(--line-strong);
+}
+/* Without a keyboard (a hardware one is attached) the bar sits on the home indicator's strip. */
+html[data-touch]:not([data-keyboard]) .mn-touchbar { height: calc(48px + var(--safe-bottom)); padding-bottom: var(--safe-bottom); }
+html[data-touch] .mn-tb-scroll { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior: contain; }
+html[data-touch] .mn-tb-scroll::-webkit-scrollbar { display: none; }
+html[data-touch] .mn-tb-btn { flex: none; width: 42px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; color: var(--text-2); }
+html[data-touch] .mn-tb-btn.is-on { color: var(--text); background: var(--surface-active); box-shadow: inset 0 0 0 1px var(--line-strong); }
+html[data-touch] .mn-tb-btn:active:not(:disabled) { background: var(--surface-active); color: var(--text); }
+html[data-touch] .mn-tb-btn:disabled { opacity: 0.3; }
+html[data-touch] .mn-tb-sep { flex: none; width: 1px; height: 22px; margin: 0 5px; background: var(--line-strong); }
+html[data-touch] .mn-tb-end { flex: none; display: flex; padding: 0 6px 0 4px; box-shadow: -1px 0 0 var(--line-strong); }
+/* While the bar is up, the page ends above it. */
+html[data-editing] .page.scroll, html[data-editing] .route .scroll { scroll-padding-bottom: 72px; }
+html[data-editing][data-phone] .mtab { display: none; }
+html[data-editing] .content { padding-bottom: 48px; }
+html[data-editing]:not([data-keyboard]) .content { padding-bottom: calc(48px + var(--safe-bottom)); }
+html[data-phone] .mn-editor { --mn-fs: 16.5px; }
+/* The "/" block menu, mentions and emoji: docked above the bar across the width of the screen,
+   instead of hanging off the caret (where half of it would be off the edge). */
+html[data-phone] .mn-suggest-root {
+  position: fixed !important; left: calc(8px + var(--safe-left)) !important; right: calc(8px + var(--safe-right)) !important; top: auto !important;
+  bottom: calc(var(--kb, 0px) + 56px) !important; transform: none !important; width: auto !important;
+}
+html[data-phone]:not([data-keyboard]) .mn-suggest-root { bottom: calc(56px + var(--safe-bottom)) !important; }
+html[data-phone] .mn-suggest, html[data-phone] .mn-suggest-slash, html[data-phone] .mn-suggest-compact { width: auto; }
+html[data-phone] .mn-suggest-scroll { max-height: min(300px, calc(var(--vvh, 100vh) * 0.42)); overscroll-behavior: contain; }
+html[data-phone] .mn-suggest-item { min-height: 48px; }
+html[data-phone] .mn-suggest-title { font-size: 15.5px; }
+html[data-phone] .mn-suggest-foot, html[data-phone] .mn-suggest-hint { display: none; }

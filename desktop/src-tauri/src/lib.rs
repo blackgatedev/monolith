@@ -222,6 +222,7 @@ pub fn run() {
             assets::assets_missing,
             backup::backup_list,
             backup::backup_create,
+            backup::backup_auto,
             backup::backup_restore,
             backup::backup_delete,
             backup::backup_dir,

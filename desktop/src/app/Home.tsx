@@ -281,6 +281,7 @@ function WidgetGrid({ home, setHome, editing }: { home: HomeConfig; setHome: (p:
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
       document.body.classList.remove('widget-dragging');
       setDrag(null);
       setHome({ widgets: widgetsRef.current });
@@ -288,6 +289,8 @@ function WidgetGrid({ home, setHome, editing }: { home: HomeConfig; setHome: (p:
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    // Touch: the system may take the gesture away (the header has touch-action none, so it rarely does).
+    window.addEventListener('pointercancel', up);
   };
 
   const update = (id: string, patch: Partial<HomeWidget> | null) => {

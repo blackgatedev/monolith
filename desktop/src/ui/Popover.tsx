@@ -1,5 +1,7 @@
 // Shared floating primitives: Popover (anchored panel) and Menu (list of actions).
 // Positioning: flips vertically when out of space; portals to body; closes on outside click / Esc.
+// Phone layout: the same content rises as a sheet from the bottom instead (ui/Sheet.tsx), so every
+// menu, picker and property editor in the app is within reach of a thumb without its own code.
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -7,7 +9,8 @@ import { Check, ChevronRight } from 'lucide-react';
 import type { Icon } from '@monolith/shared';
 import { IconView } from './IconView';
 import './popover.css';
-import { keys } from '@/lib/platform';
+import { keys, usePhone } from '@/lib/platform';
+import { Sheet } from './Sheet';
 
 export interface PopoverProps {
   open: boolean;
@@ -27,9 +30,10 @@ const escLayers: object[] = [];
 export function Popover({ open, onClose, anchor, children, placement = 'bottom-start', offset = 6, width, className }: PopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number; origin: string } | null>(null);
+  const phone = usePhone();
 
   useLayoutEffect(() => {
-    if (!open || !anchor) return;
+    if (!open || !anchor || phone) return;
     const r = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : anchor;
     const el = ref.current;
     const w = el?.offsetWidth ?? 240, h = el?.offsetHeight ?? 200;
@@ -41,7 +45,7 @@ export function Popover({ open, onClose, anchor, children, placement = 'bottom-s
     if (x + w > vw - 8) x = Math.max(8, vw - w - 8);
     if (x < 8) x = 8;
     setPos({ x, y, origin });
-  }, [open, anchor, placement, offset, children]);
+  }, [open, anchor, placement, offset, children, phone]);
 
   // The layer lives as long as the popover is open (onClose/anchor changes must not reorder it).
   const layer = useRef<object>({});
@@ -55,6 +59,8 @@ export function Popover({ open, onClose, anchor, children, placement = 'bottom-s
   useLayoutEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => {
+      // A sheet covers the screen with its own scrim, which closes it (and only it, when sheets stack).
+      if (phone) return;
       const t = e.target as Node;
       if (ref.current?.contains(t)) return;
       if (anchor instanceof HTMLElement && anchor.contains(t)) return;
@@ -71,7 +77,16 @@ export function Popover({ open, onClose, anchor, children, placement = 'bottom-s
     return () => {
       window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true);
     };
-  }, [open, onClose, anchor]);
+  }, [open, onClose, anchor, phone]);
+
+  if (phone) {
+    return createPortal(
+      <AnimatePresence>
+        {open && <Sheet sheetRef={ref} onClose={onClose} className={className}>{children}</Sheet>}
+      </AnimatePresence>,
+      document.body,
+    );
+  }
 
   const w = width === 'anchor' && anchor ? (anchor instanceof HTMLElement ? anchor.offsetWidth : anchor.width) : width;
   return createPortal(
@@ -108,6 +123,9 @@ export interface MenuItem {
   section?: string; // section heading rendered before this item
 }
 
+/** Hints that are keyboard shortcuts ("Ctrl ,", "Alt ↑", "Del"), as opposed to notes ("Cloud only"). */
+const SHORTCUT = /\b(Ctrl|Alt|Shift|Cmd)\b|^(Del|Delete|Enter|Esc|Tab|F\d{1,2})$/;
+
 export function Menu({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
   const [active, setActive] = useState(0);
   const [sub, setSub] = useState<{ idx: number; el: HTMLElement } | null>(null);
@@ -133,7 +151,7 @@ export function Menu({ items, onClose }: { items: MenuItem[]; onClose: () => voi
           >
             {it.icon && <span className="mono-menu-icon">{renderIcon(it.icon)}</span>}
             <span className="mono-menu-label">{it.label}</span>
-            {it.hint && <span className="mono-menu-hint">{typeof it.hint === 'string' ? keys(it.hint) : it.hint}</span>}
+            {it.hint && <span className={`mono-menu-hint${typeof it.hint === 'string' && SHORTCUT.test(it.hint) ? ' is-keys' : ''}`}>{typeof it.hint === 'string' ? keys(it.hint) : it.hint}</span>}
             {it.checked && <Check size={14} strokeWidth={2} />}
             {it.submenu && <ChevronRight size={14} className="mono-menu-hint" />}
           </button>

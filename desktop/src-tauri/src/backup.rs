@@ -303,6 +303,15 @@ pub async fn backup_create(kind: Option<String>, backups: St<'_, Backups>, store
     tauri::async_runtime::spawn_blocking(move || b.create(&s, kind.as_deref().unwrap_or("manual"))).await.s()?
 }
 
+/// An automatic backup now, if anything changed since the last one: what the 30-minute timer and the
+/// exit hook do. The iOS app asks for it when it goes to the background, because iOS ends apps
+/// without telling them, so there is no exit to hang a backup on.
+#[tauri::command]
+pub async fn backup_auto(backups: St<'_, Backups>, store: St<'_, Store>) -> AppResult<Option<BackupInfo>> {
+    let (b, s) = (backups.inner().clone(), store.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || b.auto_if_changed(&s)).await.s()?
+}
+
 #[tauri::command]
 pub async fn backup_restore(id: String, backups: St<'_, Backups>, store: St<'_, Store>, assets: St<'_, AssetStore>) -> AppResult<RestoreResult> {
     let (b, s, a) = (backups.inner().clone(), store.inner().clone(), assets.inner().clone());

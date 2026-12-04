@@ -1,6 +1,7 @@
 // Onboarding demo tour. Mount <DemoTour/> once; call startDemoTour() to replay,
 // maybeAutoPlayTour() once after the first sign-in (kv `onboarding.tourSeen`).
 import { bridge } from '@/lib/bridge';
+import { IS_TOUCH, isPhone } from '@/lib/platform';
 import { startDemoTour, endDemoTour, goToScene, TOUR_SEEN_KEY } from './tour';
 
 export { DemoTour } from './DemoTour';
@@ -18,6 +19,12 @@ export async function maybeAutoPlayTour() {
   while (!document.querySelector('.shell') && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 120));
   if (!document.querySelector('.shell')) return;
   await new Promise((r) => setTimeout(r, 1100)); // let the shell's entrance settle
+  // The tour is a scripted mouse pointer moving through the desktop layout: with a finger, or in the
+  // phone layout, there is nothing for it to point at.
+  if (IS_TOUCH || isPhone()) {
+    try { await bridge.kv.set(TOUR_SEEN_KEY, true); } catch { /* ignore */ }
+    return;
+  }
   if (innerWidth < MIN_W || innerHeight < MIN_H) {
     try { await bridge.kv.set(TOUR_SEEN_KEY, true); } catch { /* ignore */ }
     const { toast } = await import('@/ui/Toast');

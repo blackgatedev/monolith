@@ -19,7 +19,7 @@ import { needlesFor, TABS, useSearch, type Group, type Item, type TabKey } from 
 import { Preview, type PreviewHandle } from './Preview';
 import { installRevealListener, revealBlock } from './reveal';
 import './search.css';
-import { keyCaps, keys } from '@/lib/platform';
+import { keyCaps, keys, usePhone } from '@/lib/platform';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const EXAMPLES = ['Search everything…', 'status:bugged in:golf', '@john edited:week', 'is:task priority:high', '"exact phrase" has:image', 'Settings: shortcuts'];
@@ -96,6 +96,7 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [selKey, setSelKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const phone = usePhone();
   const listRef = useRef<HTMLDivElement>(null);
   const preview = useRef<PreviewHandle>(null);
   const [previewCount, setPreviewCount] = useState(0);
@@ -266,7 +267,8 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
             {!showPlaceholder && !text && <span className="us-ph-inline">Add words or filters…</span>}
           </div>
         </div>
-        <Kbd>Esc</Kbd>
+        {/* Phone: search fills the screen, and this is the way out of it. */}
+        {phone ? <button className="us-cancel" onClick={closeSearch}>Cancel</button> : <Kbd>Esc</Kbd>}
         <div className={`us-progress ${s.loading ? 'on' : ''}`} />
       </div>
 

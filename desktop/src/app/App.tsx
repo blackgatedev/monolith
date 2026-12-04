@@ -4,6 +4,7 @@ import { MotionConfig } from 'motion/react';
 import { initStore, useSession, useSettings, useStore } from '@/store';
 import { resumeSession } from '@/lib/api';
 import { bridge, isTauri } from '@/lib/bridge';
+import { CAN } from '@/lib/platform';
 import { lazyExport, Lazy, loadIntro, type IntroModule } from './external';
 import { FallbackAuth, FallbackIntro } from './Boot';
 import { Shell } from './Shell';
@@ -15,6 +16,7 @@ import { startUpdater } from '@/lib/updater';
 import { DemoTour } from '@/onboarding';
 import './app.css';
 import './wave2.css';
+import '@/styles/mobile.css'; // phone layout and touch: scoped to html[data-phone|touch|ios]
 
 type IntroProps = { onDone: () => void; onExited?: () => void; ready?: boolean; short?: boolean };
 const Intro = lazyExport<IntroProps>(loadIntro, (m: IntroModule) => m.Intro as never, FallbackIntro);
@@ -30,6 +32,7 @@ const launchedHidden: Promise<boolean> = isTauri ? bridge.app.launchedHidden().c
 
 /** Default "launch at startup" to on after the first successful sign-in (respects a saved choice). */
 async function defaultAutostartOn() {
+  if (!CAN.background) return;
   try { if ((await bridge.kv.get<boolean>('app.autostart')) == null) await bridge.app.autostart.set(true); } catch { /* ignore */ }
 }
 
@@ -45,7 +48,8 @@ export function App() {
   const reduce = useSettings()?.theme.reduceMotion;
 
   // Updates are checked from launch on every screen (intro, sign-in, app), not only once signed in.
-  useEffect(() => startUpdater(), []);
+  // (The iOS app is updated by the App Store.)
+  useEffect(() => { if (CAN.selfUpdate) return startUpdater(); }, []);
 
   useEffect(() => {
     void initStore().then(() => resumeSession()).catch((e) => console.error('[monolith] store init failed', e));
@@ -107,7 +111,7 @@ export function App() {
 /** Tray integration: tooltip mirrors the sync state; tray menu actions (sync now, pause notifications). */
 function useBackgroundShell(signedIn: boolean) {
   useEffect(() => {
-    if (!isTauri || !signedIn) return;
+    if (!isTauri || !signedIn || !CAN.background) return;
     let stop: (() => void) | null = null;
     let cancelled = false;
     void import('@/lib/sync').then(({ useSyncStore, forceSync }) => {

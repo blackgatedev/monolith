@@ -2,7 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover: on iOS the page runs under the notch and the home indicator, and the
+         layout keeps clear of them itself (env(safe-area-inset-*) in styles/mobile.css). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Monolith</title>
     <link rel="icon" href="/favicon.svg" />
   </head>

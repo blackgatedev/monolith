@@ -15,6 +15,7 @@ import { SaveAsTemplateDialog } from './SaveAsTemplate';
 import { IcsImportHost, openIcsImport } from '@/integrations/ics/ImportDialog';
 import { openOneDriveBrowser } from '@/integrations/onedrive/state';
 import { closeTemplateGallery, createFromEntry, useTemplatesUi, type GalleryOpts } from './store';
+import { CAN, IS_TOUCH } from '@/lib/platform';
 import './templates.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -114,13 +115,14 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
     else if (!inInput && ev.key.length === 1 && !ev.metaKey && !ev.ctrlKey && !ev.altKey) input.current?.focus();
   };
 
-  useEffect(() => { requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }, []);
+  // With a finger, focusing the field would raise the keyboard over the gallery before it was seen.
+  useEffect(() => { if (!IS_TOUCH) requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }, []);
   useLayoutEffect(() => {
     grid.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(selected?.id ?? '')}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [selected?.id]);
 
   const railItem = (id: Cat, label: string, Icon: React.ComponentType<{ size?: number; strokeWidth?: number }>) => (
-    <button key={id} className={`tg-rail-item ${!query && cat === id ? 'on' : ''}`} onClick={() => { setCat(id); setQuery(''); input.current?.focus(); }}>
+    <button key={id} className={`tg-rail-item ${!query && cat === id ? 'on' : ''}`} onClick={() => { setCat(id); setQuery(''); if (!IS_TOUCH) input.current?.focus(); }}>
       <Icon size={15} strokeWidth={1.6} /><span>{label}</span><em>{counts[id] ?? 0}</em>
     </button>
   );
@@ -131,7 +133,7 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
 
   return (
     <motion.div className="tg-root" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.22 } }} transition={{ duration: 0.2 }}>
-      <div className="tg-overlay" onPointerDown={() => closeTemplateGallery()} />
+      <div className="tg-overlay" onPointerDown={IS_TOUCH ? undefined : () => closeTemplateGallery()} onClick={IS_TOUCH ? () => closeTemplateGallery() : undefined} />
       <motion.div
         role="dialog" aria-modal="true" aria-label="New from template" className="tg-panel" onKeyDown={onKey}
         initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -154,9 +156,11 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
             <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openIcsImport({ spaceId: opts.spaceId ?? null }); }} title="Subscribe to or import an iCal / ICS / webcal link">
               <CalendarPlus size={15} strokeWidth={1.6} /><span>Import calendar URL…</span>
             </button>
-            <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openOneDriveBrowser({ spaceId: opts.spaceId, parentId: opts.parentId ?? null }); }} title="Open a Markdown or Word file from OneDrive or SharePoint">
-              <Cloud size={15} strokeWidth={1.6} /><span>Open from OneDrive…</span>
-            </button>
+            {CAN.onedrive && (
+              <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openOneDriveBrowser({ spaceId: opts.spaceId, parentId: opts.parentId ?? null }); }} title="Open a Markdown or Word file from OneDrive or SharePoint">
+                <Cloud size={15} strokeWidth={1.6} /><span>Open from OneDrive…</span>
+              </button>
+            )}
           </nav>
           <div className="tg-rail-foot"><span><kbd>↑</kbd><kbd>↓</kbd> Browse</span><span><kbd>↵</kbd> Use</span><span><kbd>esc</kbd> Close</span></div>
         </aside>

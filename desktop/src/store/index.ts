@@ -53,6 +53,8 @@ export interface UiState {
   createWorkspaceOpen: boolean;
   joinWorkspaceOpen: boolean;
   browseSpacesOpen: boolean;
+  /** Phone layout: the sidebar is a drawer over the page. Never persisted (sidebarOpen is the desktop choice). */
+  drawerOpen: boolean;
 }
 
 function readPref<T>(key: string, fallback: T): T {
@@ -71,7 +73,7 @@ export const useStore = create<State>(() => ({
   ui: {
     sidebarOpen: readPref('mono.sidebarOpen', true), searchOpen: false, settingsOpen: false, settingsTab: 'account', sidebarWidth: readPref('mono.sidebarWidth', 264),
     createSpaceOpen: false, joinSpaceOpen: false, homeEditing: false, paletteMode: 'all', focusMode: false,
-    createWorkspaceOpen: false, joinWorkspaceOpen: false, browseSpacesOpen: false,
+    createWorkspaceOpen: false, joinWorkspaceOpen: false, browseSpacesOpen: false, drawerOpen: false,
   },
 }));
 

@@ -24,7 +24,7 @@ import { QUICK_ACTIONS, WIDGET_LABEL } from './Home';
 import { WIDGETS } from './HomeWidgets';
 import { AiToolsSection, DevicesTab, NotificationsTab } from './SettingsExtra';
 import { AboutUpdates } from './UpdateChip';
-import { IS_MAC, keyCaps, OS } from '@/lib/platform';
+import { CAN, IS_IOS, IS_MAC, keyCaps, OS, usePhone } from '@/lib/platform';
 
 const TABS = [
   { id: 'account', label: 'Account', icon: User },
@@ -40,17 +40,24 @@ const TABS = [
   { id: 'about', label: 'About', icon: Info },
 ] as const;
 
+/** The tabs this platform has: a phone has no local AI tools to set up and no keyboard shortcuts to list. */
+const tabsHere = () => TABS.filter((t) => (t.id !== 'mcp' || CAN.localAi) && (t.id !== 'shortcuts' || CAN.shortcuts));
+
 export function SettingsModal() {
   const open = useUi((u) => u.settingsOpen);
   const tab = useUi((u) => u.settingsTab);
   const close = () => setUi({ settingsOpen: false });
-  const cur = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const phone = usePhone();
+  const tabs = tabsHere();
+  const cur = tabs.find((t) => t.id === tab) ?? tabs[0]!;
   return (
     <Modal open={open} onClose={close} width={880} padded={false} className="settings-modal">
       <div className="settings">
+        {/* Phone: the title and the way out sit above the sections, which scroll sideways as chips. */}
+        {phone && <div className="settings-head"><span>Settings</span><button className="settings-done" onClick={close}>Done</button></div>}
         <nav className="settings-nav">
-          <div className="settings-nav-title">Settings</div>
-          {TABS.map((t) => (
+          {!phone && <div className="settings-nav-title">Settings</div>}
+          {tabs.map((t) => (
             <button key={t.id} className={`settings-tab ${cur.id === t.id ? 'active' : ''}`} onClick={() => setUi({ settingsTab: t.id })}>
               <t.icon size={15} strokeWidth={1.6} />{t.label}
             </button>
@@ -175,11 +182,11 @@ function BackgroundRows() {
   const [auto, setAuto] = useState<boolean | null>(null);
   const [tray, setTray] = useState<boolean | null>(null);
   useEffect(() => {
-    if (bridge.kind !== 'tauri') return;
+    if (bridge.kind !== 'tauri' || !CAN.background) return;
     void bridge.app.autostart.get().then(setAuto).catch(() => setAuto(false));
     void bridge.app.tray.get().then(setTray).catch(() => setTray(true));
   }, []);
-  if (bridge.kind !== 'tauri') return null;
+  if (bridge.kind !== 'tauri' || !CAN.background) return null;
   return (
     <>
       <Row title="Launch at startup (in the background)" body="Starts hidden when you sign in to your computer, so sync, notifications and AI tools are ready.">
@@ -299,7 +306,8 @@ function BackupsTab() {
           if (!(await confirm({ title: 'Import a .monolith file?', body: 'Records in the file replace matching records here. A backup is made first.', confirm: 'Choose file' }))) return;
           const r = await bridge.backup.importFile(); if (r) toast.success(`Imported ${r.records} records and ${r.assets} files`);
         })}>Import</Button>
-        <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>
+        {/* iOS keeps an app's files to itself: there is no folder to open, exports go through "Export". */}
+        {!IS_IOS && <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>}
       </div>
       <div className="backup-list">
         {list === null && <div className="form-note">Loading…</div>}
@@ -333,7 +341,16 @@ const CalendarFeedsPanel = lazyExport<object>(() => import('@/integrations/ics')
 const GitHubPanel = lazyExport<object>(() => import('@/integrations/github/Panel'), (m: { GitHubPanel?: React.ComponentType }) => m.GitHubPanel as never, () => null);
 const DiscordPanel = lazyExport<object>(() => import('@/integrations/discord/Panel'), (m: { DiscordPanel?: React.ComponentType }) => m.DiscordPanel as never, () => null);
 function IntegrationsTab() {
-  return <div className="settings-rows"><Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy><Lazy fallback={null}><CalendarFeedsPanel /></Lazy><Lazy fallback={null}><OneDrivePanel /></Lazy><Lazy fallback={null}><GitHubPanel /></Lazy><Lazy fallback={null}><DiscordPanel /></Lazy></div>;
+  return (
+    <div className="settings-rows">
+      {CAN.loopbackOAuth && <Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy>}
+      <Lazy fallback={null}><CalendarFeedsPanel /></Lazy>
+      {CAN.onedrive && <Lazy fallback={null}><OneDrivePanel /></Lazy>}
+      <Lazy fallback={null}><GitHubPanel /></Lazy>
+      {CAN.discord && <Lazy fallback={null}><DiscordPanel /></Lazy>}
+      {IS_IOS && <p className="form-note">Google Calendar, OneDrive and Discord are connected from Monolith on a Mac or a Windows PC.</p>}
+    </div>
+  );
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────
@@ -478,8 +495,8 @@ function AboutTab() {
     <div className="about">
       <div className="about-lockup"><Mark size={34} glow /><span className="about-slash" /><WordmarkText size={32} /></div>
       <p>A quiet, local-first workspace.</p>
-      <div className="about-meta">Version {v} · {plat} · {bridge.kind === 'tauri' ? 'Desktop' : 'Browser preview'}</div>
-      <AboutUpdates />
+      <div className="about-meta">Version {v} · {plat} · {bridge.kind !== 'tauri' ? 'Browser preview' : IS_IOS ? 'iOS app' : 'Desktop'}</div>
+      {CAN.selfUpdate ? <AboutUpdates /> : bridge.kind === 'tauri' && <div className="about-meta">Updates arrive through the App Store.</div>}
     </div>
   );
 }

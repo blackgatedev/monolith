@@ -544,7 +544,7 @@ export interface NotificationPrefs {
 export interface DeviceInfo {
   id: ID; // server session id (stable per device login)
   name: string; // user-editable, default = hostname, e.g. "John's Laptop"
-  platform: 'windows' | 'macos' | 'linux' | 'web';
+  platform: 'windows' | 'macos' | 'linux' | 'ios' | 'web';
   appVersion: string;
   createdAt: Millis;
   lastSeenAt: Millis;

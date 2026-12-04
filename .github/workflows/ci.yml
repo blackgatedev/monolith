@@ -7,6 +7,7 @@
 #   macos-dmg-launch  that installer copied to Applications and started on the other kind of Mac
 #   release-workflow  GitHub reads release-macos.yml, so a mistake in it shows here and not on release day
 #   ios        the iPhone app built for the simulator, started there and photographed step by step
+#   ios-ipa    the iPhone app built for devices, unsigned, uploaded as an artifact
 name: CI
 
 on:
@@ -267,16 +268,6 @@ jobs:
           else
             npm run tauri -- ios init --skip-targets-install
           fi
-      - name: Keep the generated project (to commit it)
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-xcode-project
-          path: |
-            desktop/src-tauri/gen/apple
-            !desktop/src-tauri/gen/apple/build
-            !desktop/src-tauri/gen/apple/Externals
-          include-hidden-files: true
-          if-no-files-found: warn
       - name: Build Monolith.app for the simulator (debug, with the QA hooks)
         working-directory: desktop
         run: npm run tauri -- ios build --debug --target aarch64-sim --features qa
@@ -291,3 +282,45 @@ jobs:
           name: ios-smoke
           path: ios-smoke
           if-no-files-found: warn
+
+  # The app as an iPhone gets it (arm64, release), without a signature: there is no Apple developer
+  # account behind this repository yet. An unsigned .ipa cannot be installed as it is; it is what a
+  # signing step (or a sideloading tool that signs with a personal Apple ID) starts from, and building
+  # it here proves the device build links. See desktop/src-tauri/README.md, "iOS".
+  ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: ios-ipa
+      - run: npm ci
+      - name: Build the unsigned .ipa
+        working-directory: desktop
+        run: npm run tauri -- ios build --no-sign
+      - name: Describe it
+        shell: bash
+        run: |
+          IPA="$(ls desktop/src-tauri/gen/apple/build/arm64/*.ipa | head -1)"
+          ls -la "$IPA"
+          mkdir -p ipa-check && unzip -q "$IPA" -d ipa-check
+          APP="$(ls -d ipa-check/Payload/*.app | head -1)"
+          du -sh "$APP"
+          /usr/libexec/PlistBuddy -c Print "$APP/Info.plist"
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          file "$APP/$EXE"
+          lipo -archs "$APP/$EXE"
+          ls "$APP" | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Monolith-iOS-unsigned
+          path: desktop/src-tauri/gen/apple/build/arm64/*.ipa
+          if-no-files-found: error

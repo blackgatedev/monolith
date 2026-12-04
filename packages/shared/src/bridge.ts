@@ -357,7 +357,7 @@ export interface MonolithBridge {
 
   app: {
     version(): Promise<string>;
-    platform(): Promise<'windows' | 'macos' | 'linux' | 'web'>;
+    platform(): Promise<'windows' | 'macos' | 'linux' | 'ios' | 'web'>;
     /** Machine hostname, for the default device name. */
     deviceName(): Promise<string>;
     /** Fires when the OS is about to suspend/lock or resumes (flush outbox / show handoff). */

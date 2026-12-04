@@ -3,6 +3,7 @@ import type { AuthRes, DeviceActivity, DeviceInfo, JoinRequest, LoginReq, Regist
 import { newId } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 import { getState, setSession } from '@/store';
+import { IS_IPAD } from './platform';
 
 export const DEFAULT_SERVER_URL: string =
   (import.meta.env.VITE_SERVER_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8787';
@@ -69,7 +70,8 @@ export async function deviceDescriptor() {
     bridge.app.platform().catch(() => 'web' as const),
     bridge.app.version().catch(() => '0.0.0'),
   ]);
-  return { name, platform, appVersion };
+  // iOS does not tell apps the device's own name; the core says "iPhone", and the webview knows an iPad.
+  return { name: IS_IPAD && name === 'iPhone' ? 'iPad' : name, platform, appVersion };
 }
 
 export async function register(serverUrl: string, req: RegisterReq): Promise<Session> {

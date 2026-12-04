@@ -5,7 +5,7 @@ import { defaultHome, newId } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 import { devicesApi, workspacesApi } from '@/lib/api';
 import { useSyncStore } from '@/lib/sync';
-import { getState, mutateMany, navigate, selectSpaces, switchWorkspace } from '@/store';
+import { getState, mutateMany, navigate, openSettings, selectSpaces, setUi, switchWorkspace } from '@/store';
 import { endAiSession, recordLocalAiSession, setAiLastActive, upsertAiSessions } from '@/store/ai';
 import { pushNotification } from '@/store/notifications';
 import { setActivities, setCurrentDeviceId, useDevices } from '@/store/devices';
@@ -202,6 +202,8 @@ const api = {
     upsertAiSessions(Object.values(useAiStore.getState().sessions).filter((s) => !s.endedAt).map((s) => ({ ...s, status: STATUSES[st % STATUSES.length]!, updatedAt: Date.now(), progress: Math.min(1, (s.progress ?? 0) + 0.1) })));
   },
   go: navigate, switchWorkspace,
+  /** The live store (a module imported again from the console is a second copy after a hot update). */
+  getState, setUi, openSettings, bridge,
   openDb() { const p = [...getState().records.values()].find((r) => r.type === 'page' && !r.deleted && r.kind === 'database'); if (p) navigate({ name: 'page', id: p.id }); },
   openRow(i = 0) { const r = rows()[i]; if (r) navigate({ name: 'page', id: r.id }); },
   openWorkspace(tab?: string) { navigate({ name: 'workspace', id: 'ws-blackgate', tab: tab as never }); },

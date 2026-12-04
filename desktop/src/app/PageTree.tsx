@@ -35,7 +35,8 @@ interface DragState { dragId: ID | null; targetId: string | null; pos: DropPos |
 const useDrag = create<DragState>(() => ({ dragId: null, targetId: null, pos: null, x: 0, y: 0, label: '' }));
 
 function beginPointerDrag(e: React.PointerEvent, page: PageRecord) {
-  if (e.button !== 0) return;
+  // A finger that moves is scrolling the tree: on touch a page is moved from its menu ("Move to").
+  if (e.button !== 0 || e.pointerType === 'touch') return;
   const sx = e.clientX, sy = e.clientY;
   let started = false;
   const move = (ev: PointerEvent) => {

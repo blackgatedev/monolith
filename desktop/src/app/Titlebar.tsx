@@ -1,11 +1,13 @@
 // 40px custom titlebar: history, breadcrumb, sync pill, + New, window controls (Windows; macOS has native ones).
+// Phone layout: the same bar as a navigation bar under the status bar (PhoneBar): back, the name of
+// where you are, and the same status and page controls. "New" lives in the tab bar there.
 import { memo, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { relTime } from './format';
-import { ArrowLeft, ArrowRight, Plus, PanelLeft, Minus, Square, X, Copy, ChevronRight, Cloud, CloudOff, RefreshCw, AlertTriangle, HardDrive, Check } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Plus, PanelLeft, Minus, Square, X, Copy, ChevronLeft, ChevronRight, Cloud, CloudOff, RefreshCw, AlertTriangle, HardDrive, Check } from 'lucide-react';
 import type { PageRecord } from '@monolith/shared';
 import { bridge, isTauri } from '@/lib/bridge';
-import { MAC_WINDOW } from '@/lib/platform';
+import { CAN, MAC_WINDOW, usePhone } from '@/lib/platform';
 import { forceSync, useSyncStatus, useSyncStore } from '@/lib/sync';
 import { goBack, goForward, navigate, openSettings, selectAncestors, toggleSidebar, useRoute, useStore, useUi, usePage, useSpace } from '@/store';
 import { IconView } from '@/ui/IconView';
@@ -21,6 +23,37 @@ import { useDiscord } from '@/integrations/discord/state';
 import { DiscordIcon } from '@/integrations/discord/icon';
 
 export function Titlebar() {
+  return usePhone() ? <PhoneBar /> : <DesktopTitlebar />;
+}
+
+/** Home and Inbox are where the tab bar leads: nothing to go back to from them. */
+const TAB_ROOTS = new Set(['home', 'inbox']);
+
+function PhoneBar() {
+  const route = useRoute();
+  const canBack = useStore((s) => s.back.length > 0);
+  const showBack = canBack && !TAB_ROOTS.has(route.name);
+  return (
+    <header className="titlebar mbar">
+      <div className="mbar-side">
+        {showBack && (
+          <button className="mono-iconbtn mbar-btn" onClick={goBack} aria-label="Back"><ChevronLeft size={24} strokeWidth={1.7} /></button>
+        )}
+      </div>
+      <div className="mbar-title"><Breadcrumb /></div>
+      <div className="mbar-side end">
+        {route.name === 'page' && <Presence pageId={route.id} />}
+        <AiPill />
+        <DevicesButton />
+        {CAN.selfUpdate && <UpdateChip />}
+        <SyncPill />
+        {route.name === 'page' && <PageMenuButton id={route.id} />}
+      </div>
+    </header>
+  );
+}
+
+function DesktopTitlebar() {
   const sidebarOpen = useUi((u) => u.sidebarOpen);
   const canBack = useStore((s) => s.back.length > 0);
   const canFwd = useStore((s) => s.forward.length > 0);

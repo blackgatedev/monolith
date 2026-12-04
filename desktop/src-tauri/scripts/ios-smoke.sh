@@ -10,6 +10,10 @@
 # The simulator device starts from an empty profile, and nothing outside it is touched.
 #
 # The QA script writes "STEP <name>" markers to the trace log; this script takes a picture at each.
+# It also asks for taps ("TAP <id> <x> <y>", in screen points): those are clicked in the Simulator
+# window, so the app gets real touches and shows its real keyboard. Posting clicks needs the
+# Accessibility permission (CI images grant it); without it the QA script notices that nothing arrives
+# and goes on with dispatched events.
 set -u
 
 APP="${1:?path to Monolith.app (simulator build)}"
@@ -93,6 +97,39 @@ fi
 shot() {
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err" || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
 }
+# The first screenshot of a boot takes many seconds (the service starts): spend them before the app runs.
+shot warmup && rm -f "$OUT/warmup.png"
+
+# The device's window, for taps. Without bezels the screen fills the window below its title bar.
+defaults write com.apple.iphonesimulator ShowDeviceBezels -bool false 2>/dev/null || true
+open -a Simulator --args -CurrentDeviceUDID "$UDID" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  osascript -e 'tell application "System Events" to (name of processes) contains "Simulator"' 2>/dev/null | grep -q true && break
+  sleep 1
+done
+sleep 3
+osascript -e 'tell application "Simulator" to activate' >/dev/null 2>&1 || true
+
+# tap_at <x> <y>: one click at a point of the device's screen (in points; SW x SH is its size).
+SW=0; SH=0
+tap_at() {
+  osascript -l JavaScript - "$1" "$2" "$SW" "$SH" <<'JXA' 2>&1
+function run(argv) {
+  ObjC.import('CoreGraphics');
+  const [x, y, sw, sh] = argv.map(Number);
+  const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
+  const wins = all.filter((w) => (w.kCGWindowOwnerName || '') === 'Simulator' && w.kCGWindowLayer === 0 && w.kCGWindowBounds.Height > 300);
+  wins.sort((a, b) => b.kCGWindowBounds.Height - a.kCGWindowBounds.Height);
+  const w = wins[0];
+  if (!w) return 'no Simulator window';
+  const b = w.kCGWindowBounds, scale = b.Width / sw, bar = b.Height - sh * scale;
+  const px = b.X + x * scale, py = b.Y + bar + y * scale;
+  const post = (type) => { const e = $.CGEventCreateMouseEvent($(), type, { x: px, y: py }, 0); $.CGEventPost(0, e); };
+  post(5); delay(0.06); post(1); delay(0.09); post(2);
+  return 'clicked ' + Math.round(px) + ',' + Math.round(py) + ' (window ' + Math.round(b.X) + ',' + Math.round(b.Y) + ' ' + Math.round(b.Width) + 'x' + Math.round(b.Height) + ', scale ' + scale.toFixed(3) + ', title bar ' + Math.round(bar) + ')';
+}
+JXA
+}
 
 # A simulator app is an ordinary process of this Mac: it reads the QA script and writes its trace
 # log through plain paths. "Save as" sheets are skipped in QA builds: exports land in the folder.
@@ -110,24 +147,34 @@ echo "launched $ID (console pid $CONSOLE)"
 sleep 3
 shot 00-launch
 
-# Follow the QA script: one picture per "STEP <name>" line, until "STEP done" (or 7 minutes).
+# Follow the QA script, line by line: a picture per "STEP <name>", a click per "TAP <id> <x> <y>",
+# until "STEP done" (or 8 minutes).
 SEEN=0
 N=0
-END=$((SECONDS + 420))
+END=$((SECONDS + 480))
 DONE=0
 while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
   if ! kill -0 "$CONSOLE" 2>/dev/null; then problem "the app exited before the script finished"; break; fi
-  TOTAL=$(grep -c 'STEP ' "$LOG" 2>/dev/null || true)
+  if [ "$SW" = 0 ]; then
+    SIZE="$(grep -o 'screen=[0-9]*x[0-9]*' "$LOG" 2>/dev/null | head -1 | cut -d= -f2)"
+    if [ -n "$SIZE" ]; then SW="${SIZE%x*}"; SH="${SIZE#*x}"; fi
+  fi
+  TOTAL=$(grep -c -E 'smoke\] (STEP|TAP) ' "$LOG" 2>/dev/null || true)
   TOTAL=${TOTAL:-0}
   while [ "$SEEN" -lt "$TOTAL" ]; do
     SEEN=$((SEEN + 1))
-    STEP="$(grep 'STEP ' "$LOG" | sed -n "${SEEN}p" | sed -E 's/.*STEP ([a-z0-9-]+).*/\1/')"
-    if [ "$STEP" = "done" ]; then DONE=1; break; fi
-    N=$((N + 1))
-    sleep 0.4
-    shot "$(printf '%02d' "$N")-$STEP"
+    LINE="$(grep -E 'smoke\] (STEP|TAP) ' "$LOG" | sed -n "${SEEN}p" | sed -E 's/.*smoke\] //')"
+    set -- $LINE
+    if [ "$1" = "STEP" ] && [ "$2" = "done" ]; then DONE=1; break; fi
+    if [ "$1" = "STEP" ]; then
+      N=$((N + 1))
+      sleep 0.4
+      shot "$(printf '%02d' "$N")-$2"
+    elif [ "$1" = "TAP" ]; then
+      if [ "$SW" != 0 ]; then echo "tap $2 at $3,$4: $(tap_at "$3" "$4")" >> "$OUT/taps.txt"; else echo "tap $2: the screen size is not known yet" >> "$OUT/taps.txt"; fi
+    fi
   done
-  sleep 0.3
+  sleep 0.25
 done
 if [ $DONE -eq 0 ] && [ $FAILED -eq 0 ]; then
   shot 99-where-it-stopped

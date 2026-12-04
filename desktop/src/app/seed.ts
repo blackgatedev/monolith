@@ -2,7 +2,7 @@
 // and a Tasks database wired up as the Quick Capture inbox.
 import { keyBetween, newPage } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
-import { keys } from '@/lib/platform';
+import { IS_TOUCH, isPhone, keys } from '@/lib/platform';
 import { defaultHomeWithAi, getState, mutateMany, selectSettings, selectSpaces, updateSettings } from '@/store';
 import { createDatabase, createSpace } from './actions';
 
@@ -15,12 +15,21 @@ const li = (...c: (string | N)[]): N => ({ type: 'listItem', content: [p(...c)] 
 const k = (hint: string): N => t(keys(hint), 'code');
 const task = (checked: boolean, ...c: (string | N)[]): N => ({ type: 'taskItem', attrs: { checked }, content: [p(...c)] });
 
+/** On a phone the same first page talks about taps and the tab bar instead of keys and the sidebar. */
+const PHONE = IS_TOUCH && isPhone();
+const b = (text: string): N => t(text, 'bold');
+
 export const GETTING_STARTED: N = {
   type: 'doc',
   content: [
     p('Monolith is a quiet place for everything you’re working on. Notes, docs, tasks and databases all live in ', t('spaces', 'bold'), ', and everything is saved on this device first.'),
     h(2, 'The basics'),
-    { type: 'bulletList', content: [
+    { type: 'bulletList', content: PHONE ? [
+      li('Tap ', b('Search'), ' to find anything, jump to a page or run a command.'),
+      li('Tap ', b('+'), ' for a new page, and ', b('Browse'), ' (or swipe in from the left edge) for your spaces and pages.'),
+      li('While you write, the bar above the keyboard inserts headings, lists, tables, code, math and more. Typing ', t('/', 'code'), ' does the same.'),
+      li('Press and hold a page in ', b('Browse'), ' for its menu: rename, move, duplicate, delete.'),
+    ] : [
       li('Press ', k('Ctrl Space'), ' to search, jump anywhere or run a command.'),
       li('Press ', k('Ctrl N'), ' for a new page, and ', k('Ctrl \\'), ' to hide the sidebar.'),
       li('Type ', t('/', 'code'), ' on an empty line to insert headings, lists, tables, code, math and more.'),
@@ -32,8 +41,8 @@ export const GETTING_STARTED: N = {
     h(3, 'A checklist to get going'),
     { type: 'taskList', content: [
       task(true, 'Open Monolith'),
-      task(false, 'Give this space an icon and a banner (hover the top of the page)'),
-      task(false, 'Create a page with ', k('Ctrl N')),
+      PHONE ? task(false, 'Give this page an icon and a banner (the buttons above its title)') : task(false, 'Give this space an icon and a banner (hover the top of the page)'),
+      PHONE ? task(false, 'Create a page with the ', b('+'), ' button') : task(false, 'Create a page with ', k('Ctrl N')),
       task(false, 'Capture a thought from Home with Quick Capture'),
       task(false, 'Customize Home: hit ', t('Edit home', 'bold'), ' and drag the widgets around'),
     ] },
@@ -41,7 +50,7 @@ export const GETTING_STARTED: N = {
     p('Databases hold structured things: tasks, bugs, reading lists, journals. Each one can be viewed as a ', t('table', 'bold'), ', ', t('board', 'bold'), ' or ', t('calendar', 'bold'), '. Your ', t('Tasks', 'italic'), ' database in this space feeds the Today widget on Home.'),
     { type: 'codeBlock', attrs: { language: 'ts' }, content: [t('// Code blocks are syntax highlighted\nconst focus = (task: string) => `Doing ${task}, nothing else.`;')] },
     h(2, 'Local or cloud'),
-    p('A ', t('local', 'bold'), ' space never leaves this computer. A ', t('cloud', 'bold'), ' space syncs to your server so you can share it, and still keeps a full copy here. Backups run automatically every 30 minutes; find them under Settings → Backups.'),
+    p('A ', t('local', 'bold'), ' space never leaves this ', PHONE ? 'phone' : 'computer', '. A ', t('cloud', 'bold'), ' space syncs to your server so you can share it, and still keeps a full copy here. Backups run automatically every 30 minutes; find them under Settings → Backups.'),
     { type: 'horizontalRule' },
     p(t('Delete this page whenever you like. It’s yours.', 'italic')),
   ],

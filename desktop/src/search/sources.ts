@@ -14,6 +14,7 @@ import { DiscordIcon } from '@/integrations/discord/icon';
 import { getState, navigate, openSettings, selectSettings, selectSpaces, selectWorkspaces, setUi, switchWorkspace, toggleSidebar, createPage } from '@/store';
 import { useMembership } from '@/app/members';
 import { useAiStore } from '@/store/ai';
+import { CAN, IS_TOUCH, isPhone } from '@/lib/platform';
 
 type LucideIcon = React.ComponentType<{ size?: number; strokeWidth?: number }>;
 
@@ -79,7 +80,18 @@ export function commands(): CommandDef[] {
   ];
   out.push({ id: 'settings', label: 'Open settings', icon: Settings, hint: 'Ctrl ,', keywords: 'preferences', group: 'setting', run: () => openSettings() });
   for (const [id, label, icon, kw] of tabs) out.push({ id: `settings:${id}`, label: `Settings: ${label}`, icon, keywords: `${kw} preferences`, group: 'setting', run: () => openSettings(id) });
-  return out;
+  // Leave out what this platform or layout does not have, so search never offers a dead end.
+  const phone = isPhone();
+  const hidden = new Set<string>([
+    ...(CAN.onedrive ? [] : ['onedrive']),
+    ...(CAN.discord ? [] : ['discord']),
+    ...(CAN.folderImport ? [] : ['import-folder']),
+    ...(CAN.localAi ? [] : ['settings:mcp']),
+    ...(CAN.shortcuts ? [] : ['settings:shortcuts']),
+    ...(phone ? ['sidebar', 'focus'] : []),
+    ...(phone || IS_TOUCH ? ['tour'] : []),
+  ]);
+  return hidden.size ? out.filter((c) => !hidden.has(c.id)) : out;
 }
 
 async function newTask() {

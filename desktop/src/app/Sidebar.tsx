@@ -1,4 +1,6 @@
 // Sidebar: brand, primary nav, pinned, spaces with page trees, user menu. Resizable + collapsible.
+// Phone layout: the same content as a drawer that slides in over the page (opened from the tab bar's
+// "Browse" or by a swipe from the left edge, closed by a tap outside, a swipe back or by going somewhere).
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, PinOff, KeyRound, Compass, Cloud, Lock, MoreHorizontal, ArrowUp, ArrowDown, Table2 } from 'lucide-react';
@@ -26,6 +28,8 @@ import { openOneDriveBrowser, useOneDrive } from '@/integrations/onedrive/state'
 import { GithubIcon } from '@/integrations/github/icon';
 import { DiscordIcon } from '@/integrations/discord/icon';
 import { loadDiscordPrefs, selectBadge, useDiscord } from '@/integrations/discord/state';
+import { CAN, IS_TOUCH, usePhone } from '@/lib/platform';
+import { useEdgeSwipe } from './PhoneNav';
 
 const DiscordSidebar = lazy(() => import('@/integrations/discord/DiscordSidebar'));
 
@@ -33,17 +37,16 @@ const MIN_W = 220, MAX_W = 360;
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 export function Sidebar() {
+  return usePhone() ? <Drawer /> : <DesktopSidebar />;
+}
+
+function DesktopSidebar() {
   const open = useUi((u) => u.sidebarOpen);
   const focus = useUi((u) => u.focusMode);
   const width = useUi((u) => u.sidebarWidth);
   const [dragW, setDragW] = useState<number | null>(null);
   const w = dragW ?? width;
   const shown = open && !focus;
-  // Discord mode: the whole sidebar swaps to Discord's navigation while the Discord route is open.
-  const discordRoute = useRoute().name === 'discord';
-  const discordAllowed = useFeature('discord');
-  const discordEnabled = useDiscord((s) => s.prefs.enabled);
-  const discordMode = discordRoute && discordAllowed && discordEnabled;
 
   return (
     <motion.aside
@@ -57,31 +60,93 @@ export function Sidebar() {
         className="sb-inner" style={{ width: w }}
         variants={{ hidden: { opacity: 0, x: -18 }, shown: { opacity: 1, x: 0, transition: { duration: 0.56, ease: EASE } } }}
       >
-        <AnimatePresence initial={false} mode="popLayout">
-          {discordMode ? (
-            <motion.div key="discord" className="sb-mode" initial={{ x: 48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 48, opacity: 0 }} transition={{ duration: 0.32, ease: EASE }}>
-              <Suspense fallback={null}><DiscordSidebar /></Suspense>
-            </motion.div>
-          ) : (
-            <motion.div key="monolith" className="sb-mode" initial={{ x: -48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -48, opacity: 0 }} transition={{ duration: 0.32, ease: EASE }}>
-              <div className="sb-top" data-tauri-drag-region>
-                <WorkspaceSwitcher />
-                <Tooltip content="Hide sidebar" shortcut="Ctrl \">
-                  <button className="mono-iconbtn sb-collapse" onClick={toggleSidebar} aria-label="Hide sidebar"><PanelLeftClose size={16} strokeWidth={1.6} /></button>
-                </Tooltip>
-              </div>
-              <PrimaryNav />
-              <WorkspaceScoped>
-                <PinnedSection />
-                <SpacesSection />
-              </WorkspaceScoped>
-              <UserFooter />
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <SidebarBody />
       </motion.div>
       {shown && <ResizeHandle width={width} onDrag={setDragW} />}
     </motion.aside>
+  );
+}
+
+/** What the sidebar holds, in both of its forms. */
+function SidebarBody({ drawer }: { drawer?: boolean }) {
+  // Discord mode: the whole sidebar swaps to Discord's navigation while the Discord route is open.
+  const discordRoute = useRoute().name === 'discord';
+  const discordAllowed = useFeature('discord');
+  const discordEnabled = useDiscord((s) => s.prefs.enabled);
+  const discordMode = CAN.discord && discordRoute && discordAllowed && discordEnabled;
+  return (
+    <AnimatePresence initial={false} mode="popLayout">
+      {discordMode ? (
+        <motion.div key="discord" className="sb-mode" initial={{ x: 48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 48, opacity: 0 }} transition={{ duration: 0.32, ease: EASE }}>
+          <Suspense fallback={null}><DiscordSidebar /></Suspense>
+        </motion.div>
+      ) : (
+        <motion.div key="monolith" className="sb-mode" initial={{ x: -48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -48, opacity: 0 }} transition={{ duration: 0.32, ease: EASE }}>
+          <div className="sb-top" data-tauri-drag-region>
+            <WorkspaceSwitcher />
+            {!drawer && (
+              <Tooltip content="Hide sidebar" shortcut="Ctrl \">
+                <button className="mono-iconbtn sb-collapse" onClick={toggleSidebar} aria-label="Hide sidebar"><PanelLeftClose size={16} strokeWidth={1.6} /></button>
+              </Tooltip>
+            )}
+          </div>
+          <PrimaryNav drawer={drawer} />
+          <WorkspaceScoped>
+            <PinnedSection />
+            <SpacesSection />
+          </WorkspaceScoped>
+          <UserFooter />
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/**
+ * The sidebar's phone form. It stays mounted while closed (the page tree keeps its scroll position and
+ * open folders) but is inert there, so nothing in it can be focused or tapped through the page.
+ */
+function Drawer() {
+  const open = useUi((u) => u.drawerOpen);
+  const close = useCallback(() => setUi({ drawerOpen: false }), []);
+  const aside = useRef<HTMLElement>(null);
+  // Going anywhere closes it: the drawer is how you get somewhere, not a place to stay.
+  const routeKey = useStore((s) => JSON.stringify(s.route));
+  const overlays = useUi((u) => u.searchOpen || u.settingsOpen);
+  useEffect(() => { setUi({ drawerOpen: false }); }, [routeKey, overlays]);
+  useEffect(() => () => setUi({ drawerOpen: false }), []);
+  useEffect(() => {
+    const el = aside.current;
+    if (!el) return;
+    if (open) el.removeAttribute('inert'); else el.setAttribute('inert', '');
+  }, [open]);
+  useEdgeSwipe();
+
+  return (
+    <>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            key="scrim" className="drawer-scrim" aria-hidden
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.2 } }} transition={{ duration: 0.24 }}
+            onClick={close}
+          />
+        )}
+      </AnimatePresence>
+      <motion.aside
+        ref={aside}
+        className="sidebar drawer"
+        data-open={open || undefined}
+        aria-hidden={!open}
+        initial={false}
+        animate={{ x: open ? '0%' : '-104%' }}
+        transition={{ duration: open ? 0.36 : 0.26, ease: EASE }}
+        drag={open ? 'x' : false} dragDirectionLock dragConstraints={{ left: 0, right: 0 }} dragElastic={{ left: 0.9, right: 0 }}
+        onDragEnd={(_, info) => { if (info.offset.x < -64 || info.velocity.x < -480) close(); }}
+      >
+        <div className="sb-inner"><SidebarBody drawer /></div>
+      </motion.aside>
+    </>
   );
 }
 
@@ -104,18 +169,19 @@ function ResizeHandle({ width, onDrag }: { width: number; onDrag: (w: number | n
   return <div className="sb-resize" onPointerDown={onPointerDown} onDoubleClick={() => setUi({ sidebarWidth: 264 })} title="Drag to resize" />;
 }
 
-const PrimaryNav = memo(function PrimaryNav() {
+const PrimaryNav = memo(function PrimaryNav({ drawer }: { drawer?: boolean }) {
   const route = useRoute();
   const count = useStore((s) => inboxCount(s.records));
   const unread = useNotifications((s) => s.unread);
   return (
     <nav className="sb-nav">
-      <NavItem icon={HomeIcon} label="Home" active={route.name === 'home'} onClick={() => navigate({ name: 'home' })} />
-      <NavItem icon={InboxIcon} label="Inbox" active={route.name === 'inbox'} onClick={() => navigate({ name: 'inbox' })} badge={unread + count || undefined} />
-      <SearchTrigger />
-      <OneDriveNav />
+      {/* The drawer sits beside a tab bar that already has Home, Inbox and Search. */}
+      {!drawer && <NavItem icon={HomeIcon} label="Home" active={route.name === 'home'} onClick={() => navigate({ name: 'home' })} />}
+      {!drawer && <NavItem icon={InboxIcon} label="Inbox" active={route.name === 'inbox'} onClick={() => navigate({ name: 'inbox' })} badge={unread + count || undefined} />}
+      {!drawer && <SearchTrigger />}
+      {CAN.onedrive && <OneDriveNav />}
       <GatedNavItem feature="github" icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
-      <DiscordNav />
+      {CAN.discord && <DiscordNav />}
     </nav>
   );
 });
@@ -293,6 +359,7 @@ function SpacesSection() {
 
 function UserFooter() {
   const session = useSession();
+  const phone = usePhone();
   const menu = useMenu();
   const btn = useRef<HTMLButtonElement>(null);
   const onSignOut = useCallback(async () => {
@@ -320,7 +387,7 @@ function UserFooter() {
         { id: 'settings', label: 'Settings', icon: Settings, hint: 'Ctrl ,', separatorBefore: true, onSelect: () => openSettings('account') },
         { id: 'backups', label: 'Backups', icon: Archive, onSelect: () => openSettings('backups') },
         { id: 'join', label: 'Join a space', icon: UserPlus, disabled: session.mode !== 'cloud', onSelect: () => setUi({ joinSpaceOpen: true }) },
-        { id: 'tour', label: 'Watch the tour', icon: Compass, onSelect: () => void import('@/onboarding').then((m) => m.startDemoTour()) },
+        ...(IS_TOUCH || phone ? [] : [{ id: 'tour', label: 'Watch the tour', icon: Compass, onSelect: () => void import('@/onboarding').then((m) => m.startDemoTour()) }]),
         { id: 'out', label: 'Sign out', icon: LogOut, separatorBefore: true, onSelect: () => void onSignOut() },
       ], 'top-start')}
     </div>

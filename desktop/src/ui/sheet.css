@@ -1,0 +1,41 @@
+/* Bottom sheets (phone layout). Same surfaces and hairlines as popovers and modals; only the shape
+   and where they come from change. Safe areas come from styles/mobile.css (--safe-*). */
+.mono-sheet-root { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; justify-content: flex-end; }
+html[data-keyboard] .mono-sheet-root { bottom: auto; height: var(--vvh, 100%); }
+.mono-sheet-scrim { position: absolute; inset: 0; background: var(--overlay); }
+
+.mono-popover.mono-sheet {
+  position: relative; inset: auto; z-index: auto; left: auto !important; top: auto !important;
+  width: 100% !important; max-width: 640px; margin: 0 auto;
+  max-height: calc(100% - var(--safe-top, 0px) - 28px);
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 20px 20px 0 0;
+  background: rgba(17, 17, 17, 0.97);
+  backdrop-filter: blur(28px) saturate(1.4); -webkit-backdrop-filter: blur(28px) saturate(1.4);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 -24px 80px -20px rgba(0, 0, 0, 0.9);
+  transform-origin: 50% 100%;
+  /* Overshoot of the drag shows the sheet's own surface, not the page behind it. */
+  padding-bottom: 0;
+}
+.mono-popover.mono-sheet::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 100vh; background: inherit; }
+.mono-sheet-grip { flex: none; height: 22px; display: grid; place-items: center; touch-action: none; cursor: grab; }
+.mono-sheet-grip span { width: 36px; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.22); }
+.mono-sheet-body {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  padding-bottom: calc(var(--safe-bottom, 0px) + 10px);
+}
+html[data-keyboard] .mono-sheet-body { padding-bottom: 10px; }
+
+/* Menus inside a sheet: rows a thumb can hit, in the app's own type. */
+.mono-sheet .mono-menu { padding: 2px 10px 4px; min-width: 0; }
+.mono-sheet .mono-menu-item { min-height: 48px; padding: 0 12px; gap: 14px; border-radius: 12px; font-size: 16px; transition: none; }
+.mono-sheet .mono-menu-item.active { background: none; }
+.mono-sheet .mono-menu-item:active:not(:disabled) { background: var(--surface-active); }
+.mono-sheet .mono-menu-icon { width: 22px; }
+.mono-sheet .mono-menu-icon svg { width: 19px; height: 19px; }
+.mono-sheet .mono-menu-label { white-space: normal; }
+.mono-sheet .mono-menu-section { padding: 14px 12px 6px; font-size: 12.5px; }
+.mono-sheet .mono-menu-sep { margin: 6px 12px; }
+.mono-sheet .mono-menu-hint { font-size: 13px; }
+/* Keyboard shortcuts mean nothing on a phone; other hints ("Cloud only") stay. */
+html[data-phone]:not([data-ios='ipad']) .mono-menu-hint.is-keys { display: none; }

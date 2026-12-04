@@ -64,7 +64,8 @@ function refocus(group: string, id: string) {
  * clicks still click; after a real drag the trailing click is swallowed. `onDrop` gets the drop target.
  */
 export function beginReorder(e: React.PointerEvent, opts: { group: string; id: string; onDrop: (dragId: string, targetId: string, pos: ReorderPos) => void }) {
-  if (e.button !== 0 || (e.target as HTMLElement).closest('button:not([data-reorder-id]), input, [data-no-drag]')) return;
+  // A finger that moves is scrolling the list: on touch, order is changed from the row's menu instead.
+  if (e.button !== 0 || e.pointerType === 'touch' || (e.target as HTMLElement).closest('button:not([data-reorder-id]), input, [data-no-drag]')) return;
   const { group, id } = opts;
   const sx = e.clientX, sy = e.clientY;
   let started = false;

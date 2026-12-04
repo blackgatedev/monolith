@@ -1,22 +1,78 @@
-// What differs between the Windows and macOS apps, known synchronously so the first paint is right.
-// The interface is the same on both. Only three things change on a Mac:
-//   1. the window: macOS draws its own close/minimize/zoom buttons at the top left, so the custom
-//      Windows buttons are not rendered and the top-left corner keeps clear of them (MAC_WINDOW);
-//   2. shortcut hints show the Mac modifier symbols (keys());
-//   3. a few words name the Mac equivalent (OS.tray → "menu bar", OS.fileManager → "Finder").
+// What differs between the Windows, macOS and iOS apps, known synchronously so the first paint is right.
+// The interface is the same everywhere. What changes:
+//   macOS  1. the window: macOS draws its own close/minimize/zoom buttons at the top left, so the
+//             custom Windows buttons are not rendered and that corner keeps clear of them (MAC_WINDOW);
+//          2. shortcut hints show the Mac modifier symbols (keys());
+//          3. a few words name the Mac equivalent (OS.tray → "menu bar", OS.fileManager → "Finder").
+//   iOS    1. no window at all: the page fills the screen and keeps clear of the notch and the home
+//             indicator (safe areas, styles/mobile.css);
+//          2. touch instead of a pointer: nothing depends on hover, menus open as sheets from the
+//             bottom, a long press stands in for the right click (lib/touch.ts);
+//          3. on a phone-sized screen the layout is the phone layout: the sidebar is a drawer and a
+//             tab bar sits at the bottom (PHONE / usePhone(), html[data-phone]);
+//          4. what a phone cannot have is not offered: tray, launch at sign-in, the self-updater,
+//             the Discord panel, OneDrive folders, the local MCP endpoint and AI-tool setup (CAN).
 // Every shortcut handler already accepts Ctrl or ⌘, so this file is about what is shown, not what works.
+import { useSyncExternalStore } from 'react';
 
 const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+const hasWindow = typeof window !== 'undefined';
+const params = hasWindow && typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
+const dev = import.meta.env.DEV;
+
+/**
+ * The iOS app (iPhone or iPad). An iPad may introduce itself as a Mac, so touch points decide there.
+ * Dev only: `?ios` previews it in a desktop browser (with `?safe=59,34` for a notch and home bar).
+ */
+export const IS_IOS = /iPhone|iPad|iPod/.test(ua)
+  || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
+  || (dev && params.has('ios'));
+
+/** An iPad: the desktop layout fits, with touch. */
+export const IS_IPAD = IS_IOS && !/iPhone|iPod/.test(ua) && (/iPad|Macintosh/.test(ua));
 
 /** A Mac keyboard and Mac vocabulary (also true for the browser dev build opened on a Mac). */
-export const IS_MAC = /Macintosh|Mac OS X/.test(ua);
+export const IS_MAC = /Macintosh|Mac OS X/.test(ua) && !IS_IOS;
 
-const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+/** Apple's modifier symbols: on a Mac, and on an iPad with a keyboard attached. */
+const APPLE_KEYS = IS_MAC || IS_IOS;
+
+const inTauri = hasWindow && '__TAURI_INTERNALS__' in window;
 // Dev only: `?macwindow` previews the macOS window layout in a browser.
-const forced = import.meta.env.DEV && typeof location !== 'undefined' && new URLSearchParams(location.search).has('macwindow');
+const forced = dev && params.has('macwindow');
 
 /** The native macOS window with traffic lights overlaying the top-left corner of the page. */
 export const MAC_WINDOW = (IS_MAC && inTauri) || forced;
+
+/** The finger is the pointer: no hover, bigger targets, long press for context menus. */
+export const IS_TOUCH = IS_IOS || (hasWindow && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches);
+
+/**
+ * What this platform can do. A phone has no tray, no launch at sign-in, no second webview and no
+ * local AI tools; the interface leaves those out instead of showing controls that cannot work.
+ */
+export const CAN = {
+  /** Tray / menu bar icon, close-to-tray, launch at sign-in, quitting from inside the app. */
+  background: !IS_IOS,
+  /** The self-updater (the App Store updates the iOS app). */
+  selfUpdate: !IS_IOS,
+  /** Always-on-top popup notifications outside the app. */
+  desktopPopups: !IS_IOS,
+  /** The Discord panel (Discord's own app in a second webview). */
+  discord: !IS_IOS,
+  /** OneDrive and SharePoint folders synced to this computer. */
+  onedrive: !IS_IOS,
+  /** The local MCP endpoint, the skill and the hooks for AI tools on this computer. */
+  localAi: !IS_IOS,
+  /** Sign-in through the system browser with a loopback redirect (Google Calendar). */
+  loopbackOAuth: !IS_IOS,
+  /** Export a page straight to PDF. */
+  pdfExport: !IS_IOS,
+  /** Import a whole folder (an Obsidian vault). */
+  folderImport: !IS_IOS,
+  /** Global keyboard shortcuts are worth showing. */
+  shortcuts: !IS_IOS || IS_IPAD,
+} as const;
 
 const MAC_MOD: Record<string, string> = { Ctrl: '⌘', Shift: '⇧', Alt: '⌥' };
 const MAC_ORDER = ['⌃', '⌥', '⇧', '⌘'];
@@ -27,7 +83,7 @@ const MAC_ORDER = ['⌃', '⌥', '⇧', '⌘'];
  * Search stays on Control ("⌃ Space"): ⌘Space belongs to Spotlight and never reaches the app.
  */
 export function keys(hint: string): string {
-  if (!IS_MAC) return hint;
+  if (!APPLE_KEYS) return hint;
   return hint.replace(/((?:\b(?:Ctrl|Shift|Alt)\b[ +]*)+)([^\s/,;)]*)/g, (_all, mods: string, key: string) => {
     const names = mods.match(/Ctrl|Shift|Alt/g) ?? [];
     const syms = names.map((n) => (n === 'Ctrl' && key === 'Space' ? '⌃' : MAC_MOD[n]!));
@@ -39,7 +95,7 @@ export function keys(hint: string): string {
 /** A hint as separate key caps: "Ctrl Shift H" → ["Ctrl", "Shift", "H"], on macOS ["⇧", "⌘", "H"]. */
 export function keyCaps(hint: string): string[] {
   const parts = hint.split(' ').filter(Boolean);
-  if (!IS_MAC) return parts;
+  if (!APPLE_KEYS) return parts;
   const space = parts.includes('Space');
   const out: string[] = [];
   let run: string[] = [];
@@ -53,16 +109,16 @@ export function keyCaps(hint: string): string[] {
 }
 
 /** The modifier of app shortcuts, on its own (for split <kbd> hints). */
-export const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl';
+export const MOD_KEY = APPLE_KEYS ? '⌘' : 'Ctrl';
 
-/** Names of system things that are called differently on a Mac. */
+/** Names of system things that are called differently on each platform. */
 export const OS = {
   /** Where the background icon lives. */
   tray: IS_MAC ? 'menu bar' : 'tray',
-  fileManager: IS_MAC ? 'Finder' : 'File Explorer',
+  fileManager: IS_IOS ? 'Files' : IS_MAC ? 'Finder' : 'File Explorer',
   /** The system's "do not disturb" feature. */
-  focus: IS_MAC ? 'Focus' : 'Focus Assist',
-  computer: IS_MAC ? 'Mac' : 'PC',
+  focus: IS_MAC || IS_IOS ? 'Focus' : 'Focus Assist',
+  computer: IS_IPAD ? 'iPad' : IS_IOS ? 'iPhone' : IS_MAC ? 'Mac' : 'PC',
 } as const;
 
 /**
@@ -86,4 +142,51 @@ export function installMacWindow(): void {
     // Resize events arrive in bursts; one IPC round-trip after they settle is enough.
     void win.onResized(() => { if (timer) clearTimeout(timer); timer = setTimeout(check, 120); });
   }).catch(() => {});
+}
+
+// ── Phone layout ─────────────────────────────────────────────────────────────
+// The phone layout is a matter of room, not of device: an iPhone always has it, an iPad gets it in
+// a narrow split view, and a narrow desktop window gets it too (which is also how it is previewed
+// in the browser dev build). Height counts as well: a phone on its side is still a phone.
+
+/** Below this width (CSS px) the sidebar no longer fits beside the content. */
+export const PHONE_MAX_WIDTH = 760;
+const PHONE_QUERY = `(max-width: ${PHONE_MAX_WIDTH - 1}px), (max-height: 480px) and (pointer: coarse)`;
+const phoneMql = hasWindow && window.matchMedia ? window.matchMedia(PHONE_QUERY) : null;
+
+/** Whether the phone layout applies right now (not reactive: use usePhone() in components). */
+export function isPhone(): boolean {
+  return !!phoneMql?.matches;
+}
+
+function subscribePhone(cb: () => void): () => void {
+  phoneMql?.addEventListener('change', cb);
+  return () => phoneMql?.removeEventListener('change', cb);
+}
+
+/** True while the phone layout applies. Follows rotation, split view and window resizing. */
+export function usePhone(): boolean {
+  return useSyncExternalStore(subscribePhone, isPhone, () => false);
+}
+
+/**
+ * Marks <html> for styles/mobile.css before the first paint:
+ * `data-ios` in the iOS app, `data-touch` when the finger is the pointer, `data-phone` while the
+ * phone layout applies. Called once from main.tsx. On a desktop with a wide window it sets nothing.
+ */
+export function installPlatform(): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (IS_IOS) root.dataset.ios = IS_IPAD ? 'ipad' : 'iphone';
+  if (IS_TOUCH) root.dataset.touch = '';
+  const sync = () => { if (isPhone()) root.dataset.phone = ''; else delete root.dataset.phone; };
+  sync();
+  subscribePhone(sync);
+  // Dev only: `?safe=59,34` stands in for a notch and a home indicator in a desktop browser.
+  const safe = dev ? params.get('safe') : null;
+  if (safe) {
+    const [top = '0', bottom = '0'] = safe.split(',');
+    root.style.setProperty('--safe-top', `${Number(top) || 0}px`);
+    root.style.setProperty('--safe-bottom', `${Number(bottom) || 0}px`);
+  }
 }

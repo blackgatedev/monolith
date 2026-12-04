@@ -24,6 +24,8 @@ import { OneDriveHost } from '@/integrations/onedrive/Host';
 import { FeatureGate } from './FeatureGate';
 import { installMarkdownDrop } from './dropImport';
 import { useDiscord } from '@/integrations/discord/state';
+import { CAN, usePhone } from '@/lib/platform';
+import { PhoneTabs } from './PhoneNav';
 
 const SpaceView = lazy(() => import('./SpaceView').then((m) => ({ default: m.SpaceView })));
 const SettingsModal = lazy(() => import('./Settings').then((m) => ({ default: m.SettingsModal })));
@@ -38,22 +40,24 @@ export function Shell({ entering }: { entering?: boolean }) {
   const session = useSession();
   const settingsOpen = useUi((u) => u.settingsOpen);
   const focusMode = useUi((u) => u.focusMode);
+  const phone = usePhone();
 
   // background services
   useEffect(() => {
     if (session?.mode === 'cloud') startSync(); else stopSync();
     return () => stopSync();
   }, [session?.mode, session?.user.id]);
-  useEffect(() => { startMcpHost(); return () => stopMcpHost(); }, []);
+  // The MCP host answers AI tools on this computer (and, signed in, the server's): not on a phone.
+  useEffect(() => { if (!CAN.localAi) return; startMcpHost(); return () => stopMcpHost(); }, []);
   useEffect(() => listenNotifyClicks(), []);
   useEffect(() => { installRevealListener(); }, []);
   useEffect(() => installMarkdownDrop(), []);
-  useEffect(() => { if (session) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
+  useEffect(() => { if (session && CAN.localAi) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
   useEffect(() => {
     if (!session) return;
     void loadGoogle().then((m) => { try { void m?.startGoogleSync?.(); } catch (e) { console.error(e); } });
     void import('@/integrations/ics').then((m) => m.startIcsSync()).catch((e) => console.error('[ics]', e));
-    void import('@/integrations/onedrive/engine').then((m) => m.startOneDriveSync()).catch((e) => console.error('[onedrive]', e));
+    if (CAN.onedrive) void import('@/integrations/onedrive/engine').then((m) => m.startOneDriveSync()).catch((e) => console.error('[onedrive]', e));
   }, [session?.user.id]);
 
   useShortcuts();
@@ -78,6 +82,7 @@ export function Shell({ entering }: { entering?: boolean }) {
             if (main && main.dataset.scrolled !== scrolled) main.dataset.scrolled = scrolled;
           }}
         ><Routed /></div>
+        {phone && <PhoneTabs />}
       </motion.main>
       <DragGhost />
       <UniversalSearch />
@@ -88,8 +93,8 @@ export function Shell({ entering }: { entering?: boolean }) {
       <JoinWorkspaceModal />
       <BrowseSpacesModal />
       <ContinueCard />
-      <OneDriveHost />
-      <DiscordHostSlot />
+      {CAN.onedrive && <OneDriveHost />}
+      {CAN.discord && <DiscordHostSlot />}
       {settingsOpen && <Suspense fallback={null}><SettingsModal /></Suspense>}
     </motion.div>
   );
@@ -116,7 +121,7 @@ function Routed() {
         {route.name === 'settings' && <SettingsRedirect tab={route.tab} />}
         {route.name === 'workspace' && <Suspense fallback={null}><WorkspaceView id={route.id} tab={route.tab} /></Suspense>}
         {route.name === 'github' && <FeatureGate feature="github" title="GitHub"><Suspense fallback={null}><GitHubView /></Suspense></FeatureGate>}
-        {route.name === 'discord' && <Suspense fallback={null}><DiscordView /></Suspense>}
+        {route.name === 'discord' && CAN.discord && <Suspense fallback={null}><DiscordView /></Suspense>}
       </motion.div>
     </AnimatePresence>
   );

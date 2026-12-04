@@ -343,7 +343,7 @@ export function createTauriBridge(): MonolithBridge {
 
     app: {
       version: () => getVersion(),
-      platform: () => invoke<'windows' | 'macos' | 'linux'>('app_platform'),
+      platform: () => invoke<'windows' | 'macos' | 'linux' | 'ios'>('app_platform'),
       deviceName: () => invoke<string>('app_device_name'),
       onPower: (cb) => power.on(cb),
       autostart: {

@@ -4,6 +4,7 @@ import type { AppNotification, ID, NotificationKind, NotificationPrefs } from '@
 import { newId } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 import { getState, selectSettings } from './index';
+import { CAN } from '@/lib/platform';
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   desktop: true, inApp: true, sound: false, respectFocusAssist: true,
@@ -108,7 +109,7 @@ async function deliver(n: AppNotification) {
   if (n.kind.startsWith('ai.') && p.aiActivity === 'off' && n.kind !== 'ai.needsInput') return;
   // The desktop popup shows whether or not Monolith is focused. The in-app toast is only the fallback
   // when desktop popups are off, in quiet hours, or in the browser mock.
-  const popup = bridge.kind !== 'mock' && p.desktop && !inQuietHours(p.quietHours);
+  const popup = bridge.kind !== 'mock' && CAN.desktopPopups && p.desktop && !inQuietHours(p.quietHours);
   if (!popup) {
     const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
     if (!p.inApp || !focused) return;
@@ -210,7 +211,7 @@ export async function sendTestNotification() {
   const p = notificationPrefs();
   // test both channels explicitly
   const { toast } = await import('@/ui/Toast');
-  if (bridge.kind === 'tauri' && p.desktop) {
+  if (bridge.kind === 'tauri' && CAN.desktopPopups && p.desktop) {
     const r = await bridge.notify.show({ id: n.id, title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
     if (!r.shown) toast('The desktop popup was suppressed');
   }

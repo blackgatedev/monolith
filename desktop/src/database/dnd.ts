@@ -11,7 +11,9 @@ export function useReorder(axis: 'x' | 'y', onReorder: (from: number, to: number
   const [st, setSt] = useState<{ from: number; over: number; delta: number; size: number } | null>(null);
   const rects = useRef<DOMRect[]>([]);
   const start = useCallback((e: React.PointerEvent, index: number, container: HTMLElement | null) => {
-    if (e.button !== 0 || !container) return;
+    // A finger that moves is scrolling (and the browser then cancels the pointer, which nothing here
+    // listens for): drags are for a mouse or pen.
+    if (e.button !== 0 || e.pointerType === 'touch' || !container) return;
     const startPos = axis === 'x' ? e.clientX : e.clientY;
     const els = [...container.querySelectorAll<HTMLElement>(':scope [data-reorder]')].filter((el) => el.closest('[data-reorder-root]') === container);
     rects.current = els.map((el) => el.getBoundingClientRect());
@@ -71,7 +73,7 @@ export function useFreeDrag<P>(handlers: { onMove?: (s: DragSession<P>, ev: Poin
   const [session, setSession] = useState<DragSession<P> | null>(null);
   const h = useRef(handlers); h.current = handlers;
   const start = useCallback((e: React.PointerEvent, payload: P, el: HTMLElement) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.pointerType === 'touch') return;
     const r = el.getBoundingClientRect();
     const sx = e.clientX, sy = e.clientY;
     let active = false;
