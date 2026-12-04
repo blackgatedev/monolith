@@ -247,7 +247,8 @@
     await tap('.mn-auth__submit', 'Continue offline');
 
     // 3. Home.
-    const shell = await waitFor(() => q('.shell'), 30000, 'the app shell');
+    // (Seeding the first space and painting Home takes 5 s on a healthy CI Mac, over 30 on a slow one.)
+    const shell = await waitFor(() => q('.shell'), 120000, 'the app shell');
     if (!shell) { await step('done'); return; }
     await sleep(3200);
     log(`html ${marks()}`);
