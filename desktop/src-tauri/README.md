@@ -340,6 +340,13 @@ records the run as `run.mp4`, which shows what moves or lasts only a moment. Wit
 the walk-through dispatches the same pointer events itself and says so, and the on-screen keyboard
 is not exercised: that is how CI runs, so the keyboard has not been seen by this job.
 
+Some of GitHub's Macs are several times slower than others (same image; the simulator boots in
+40 s on one and in two minutes or more on the next). On a slow one a capture takes a minute and the
+walk-through cannot finish, so a run that fails after a slow boot ends with the warning "iOS
+walk-through not judged" instead of failing the job: run it again. `runner.log` in the artifact
+has the boot time and what the machine was busy with. A failure on a machine that booted normally
+fails the job. `IOS_SMOKE_STRICT=1` turns the leniency off.
+
 `ios-smoke.js` also runs against the browser dev build (set `window.__MN_SMOKE_LOCAL__` before it
 loads): a quick way to try a change to the walk-through itself. It says nothing about WebKit.
 

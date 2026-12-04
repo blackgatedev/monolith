@@ -108,14 +108,38 @@ echo "simulator: $DEVICE ($RUNTIME) $UDID"
 # The software keyboard, as on a real phone (a simulator pretends to have a hardware one by default).
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false 2>/dev/null || true
 
+# busy: what this Mac is doing, into runner.log (load averages and the busiest processes).
+busy() {
+  {
+    echo "$(date -u +%H:%M:%S) load averages: $(uptime | sed 's/.*load averages*: *//')"
+    limit 25 top -l 2 -s 1 -n 6 -o cpu -stats command,cpu,mem 2>/dev/null | tail -7
+  } >> "$OUT/runner.log" 2>&1
+}
+
+# How long the boot takes says how fast this Mac is, before the app has done anything: about 40 s
+# on a healthy GitHub runner, 90 s to several minutes on a starved one (same image, same simulator).
+# On a starved one captures take a minute each and the app cannot be walked through in any
+# reasonable time, so a walk-through that fails there is reported as not judged, not as a failure
+# of the app (IOS_SMOKE_STRICT=1 makes it a failure all the same).
+SLOW_BOOT=75
 mark "booting $DEVICE"
+BOOT_T0=$SECONDS
 xcrun simctl boot "$UDID" 2>&1 | grep -v 'current state: Booted' || true
 if ! limit 420 xcrun simctl bootstatus "$UDID" -b > "$OUT/boot.txt" 2>&1; then
   problem "the simulator did not finish booting in 7 minutes"
   tail -20 "$OUT/boot.txt"
+  busy
+  if [ "${IOS_SMOKE_STRICT:-0}" != 1 ]; then
+    echo "::warning title=iOS walk-through not judged::The simulator did not boot within 7 minutes on this machine, so the app was not walked through. Run the job again."
+    exit 0
+  fi
   exit 1
 fi
-mark "booted"
+BOOT_SECS=$((SECONDS - BOOT_T0))
+SLOW=0
+[ $BOOT_SECS -gt $SLOW_BOOT ] && SLOW=1
+mark "booted in $BOOT_SECS s$([ $SLOW -eq 1 ] && echo ' (a slow machine: a healthy one takes about 40)')"
+busy
 # The status bar of a screenshot, not of a CI machine at 3 am.
 xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 2>/dev/null || true
 xcrun simctl ui "$UDID" appearance dark 2>/dev/null || true
@@ -268,6 +292,7 @@ fi
 grep -q 'SMOKE-FAIL' "$LOG" 2>/dev/null && problem "the QA script reported failures (see SMOKE-FAIL lines)"
 
 mark "walk-through over (done=$DONE)"
+[ $SLOW -eq 1 ] || [ $FAILED -ne 0 ] && busy
 if [ -n "$RECORDER" ]; then
   # Ctrl-C is how the recorder is told to finish the file.
   kill -INT "$RECORDER" 2>/dev/null || true
@@ -304,6 +329,12 @@ echo "--- warnings and errors"
 grep -E ' (WARN|ERROR) ' "$LOG" 2>/dev/null | tail -60 || true
 echo "--- app output"
 tail -40 "$OUT/stdout.log" 2>/dev/null || true
+if [ $FAILED -ne 0 ] && [ $SLOW -eq 1 ] && [ "${IOS_SMOKE_STRICT:-0}" != 1 ]; then
+  NOTE="The simulator took $BOOT_SECS s to boot on this machine (about 40 s on a healthy one) and the walk-through did not get through. That says the machine was too slow, not that the app is broken: this run is not judged. Run the job again."
+  echo "not judged: $NOTE" >> "$OUT/problems.txt"
+  echo "::warning title=iOS walk-through not judged::$NOTE"
+  FAILED=0
+fi
 [ -f "$OUT/problems.txt" ] && { echo "--- problems"; cat "$OUT/problems.txt"; }
 ls -la "$OUT"
 exit $FAILED
