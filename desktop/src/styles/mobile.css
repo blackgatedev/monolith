@@ -199,7 +199,8 @@ html[data-phone] .hero-art { width: 100%; height: 260px; opacity: 0.9; }
 html[data-phone] .hero-text { padding-bottom: 22px; }
 html[data-phone] .hero-eyebrow { font-size: 12px; margin-bottom: 8px; }
 html[data-phone] .hero-title { font-size: 34px; }
-html[data-phone] .hero-tools { right: var(--home-pad); bottom: 22px; }
+/* "Edit home" sits on the greeting's line, clear of a title that may wrap. */
+html[data-phone] .hero-tools { right: var(--home-pad); bottom: auto; top: calc(var(--titlebar-h) + 26px); }
 html[data-phone] .home-body { padding-bottom: 48px; }
 /* Quick actions: one row to flick through, not a wall of buttons. */
 html[data-phone] .quick-actions { flex-wrap: nowrap; gap: 10px; margin: 0 calc(var(--home-pad) * -1); padding: 2px var(--home-pad); overflow-x: auto; scroll-snap-type: x proximity; scroll-padding: 0 var(--home-pad); scrollbar-width: none; }
@@ -210,11 +211,13 @@ html[data-phone] .widget-grid { margin-top: 34px; gap: 30px; }
 html[data-phone] .widget-col { gap: 30px; }
 html[data-phone] .widget.col-side { padding: 16px 18px 18px; border-radius: 16px; }
 html[data-phone] .list-row { height: 50px; gap: 12px; padding: 0 4px; }
-html[data-phone] .task { min-height: 48px; gap: 12px; }
+html[data-phone] .tasks > .task { min-height: 48px; gap: 12px; }
 html[data-phone] .checkbox { width: 22px; height: 22px; border-radius: 7px; }
 html[data-phone] .capture { height: 50px; }
 html[data-phone] .space-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html[data-phone] .edit-bar { bottom: calc(var(--mtab-h) + var(--safe-bottom) + 12px); max-width: calc(100vw - 24px); }
+html[data-phone] .edit-bar-label, html[data-phone] .edit-bar-sep { display: none; }
+html[data-phone] .edit-bar-btn, html[data-phone] .edit-bar-done { white-space: nowrap; height: 40px; padding: 0 14px; font-size: 15px; }
 
 /* ── Page ────────────────────────────────────────────────────────────────── */
 html[data-phone] .page-inner, html[data-phone] .page-inner.full, html[data-phone] .page-inner.wide { --gutter: var(--page-gutter); max-width: none; padding: calc(var(--titlebar-h) + 26px) var(--gutter) 40vh; }
@@ -375,3 +378,52 @@ html[data-phone] .mn-suggest-scroll { max-height: min(300px, calc(var(--vvh, 100
 html[data-phone] .mn-suggest-item { min-height: 48px; }
 html[data-phone] .mn-suggest-title { font-size: 15.5px; }
 html[data-phone] .mn-suggest-foot, html[data-phone] .mn-suggest-hint { display: none; }
+
+/* ── Databases under a finger ────────────────────────────────────────────── */
+html[data-touch] .db-root { --db-row-h: 44px; }
+/* What hover used to reveal. The row grip goes: a moving finger scrolls, so rows are not dragged. */
+html[data-touch] .db-open, html[data-touch] .db-group-add, html[data-touch] .db-calc-btn.empty, html[data-touch] .db-col-head .db-iconbtn,
+html[data-touch] .db-day-add, html[data-touch] .db-opt-more { opacity: 1; }
+html[data-touch] .db-tr .db-grip { display: none; }
+html[data-touch] .db-open { height: 30px; padding: 0 10px; font-size: 12.5px; border-radius: 8px; }
+html[data-touch] .db-iconbtn { min-width: 34px; min-height: 34px; }
+html[data-touch] .db-toolbtn { min-width: 36px; height: 36px; justify-content: center; }
+html[data-touch] .db-tab { height: 38px; }
+html[data-touch] .db-addrow, html[data-touch] .db-col-add { min-height: 44px; }
+html[data-touch] .db-menu-btn { min-height: 44px; font-size: 15.5px; }
+html[data-phone] .db-td, html[data-phone] .db-th { font-size: 15px; }
+/* Views on one row (they scroll), the tools on the next: side by side they squeeze each other. */
+html[data-phone] .db-bar { flex-wrap: wrap; gap: 0 8px; min-height: 0; border-bottom: 0; }
+html[data-phone] .db-tabs { flex: 1 0 100%; min-height: 44px; box-shadow: inset 0 -1px 0 var(--line); }
+html[data-phone] .db-toolbar { flex: 1; min-height: 48px; justify-content: flex-start; box-shadow: inset 0 -1px 0 var(--line); }
+html[data-phone] .db-toolbar > :last-child { margin-left: auto; }
+/* Calendar: the month's name gets its own line; a day is too small a target for its own "+". */
+html[data-phone] .db-cal-head { flex-wrap: wrap; row-gap: 8px; }
+html[data-phone] .db-cal-title { flex: 1 0 100%; }
+html[data-phone] .db-day-add { display: none; }
+html[data-phone] .db-newbtn-main { height: 36px; }
+/* Board: one column at a time, the next one peeking in. */
+html[data-phone] .db-board { margin: 0 calc(var(--page-gutter) * -1); padding: 14px var(--page-gutter) 24px; gap: 10px; scroll-snap-type: x proximity; scroll-padding: 0 var(--page-gutter); }
+html[data-phone] .db-col { width: min(80vw, 320px); scroll-snap-align: start; }
+html[data-phone] .db-card-title { font-size: 15px; }
+html[data-phone] .db-card-prop { font-size: 13px; }
+html[data-phone] .db-list-row { min-height: 48px; }
+/* A row opened for a look fills the screen, like any page. */
+html[data-phone] .db-peek { top: 0; right: 0; bottom: 0; left: 0; width: auto; border-radius: 0; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); box-shadow: none; }
+html[data-phone] .db-peek-bar { height: 48px; padding: 0 8px; }
+html[data-phone] .db-peek-inner { padding: 22px var(--page-gutter) calc(80px + var(--safe-bottom)); }
+html[data-phone] .db-peek-title { font-size: 26px; }
+html[data-keyboard][data-phone] .db-peek { bottom: auto; height: var(--vvh, 100%); }
+
+/* ── Pickers in a sheet ──────────────────────────────────────────────────── */
+/* The icon grid keeps its cell size (it is virtualized) and sits in the middle; the banner gallery
+   takes the width it is given, two tiles across. */
+html[data-phone] .mono-sheet .mono-picker { margin: 0 auto; max-width: 100%; padding: 4px 16px 10px; }
+html[data-phone] .mono-sheet .mono-picker:has(.mono-bp) { width: 100% !important; }
+html[data-phone] .mono-bp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html[data-phone] .mono-bp-hint { display: none; }
+html[data-phone] .mono-bp-scroll { max-height: 52vh; }
+html[data-phone] .mono-bp-chip { height: 32px; padding: 0 13px; font-size: 14px; }
+html[data-phone] .mono-picker-tab { height: 36px; padding: 0 12px; font-size: 14.5px; }
+html[data-phone] .mono-picker-search { height: 42px; }
+html[data-phone] .mono-banner-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

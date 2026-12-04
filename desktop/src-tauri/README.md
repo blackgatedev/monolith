@@ -38,6 +38,7 @@ Rust: `export PATH="$HOME/.cargo/bin:$PATH"` in Git Bash. Logs: `RUST_LOG=monoli
 | `src/aitools.rs` | Skill + MCP config install for Claude Code, Codex, Cursor, Gemini CLI, Claude Desktop |
 | `src/power.rs` | `power://event` (suspend/resume/lock/unlock), `app_device_name` |
 | `src/mac.rs` | macOS only: the native counterpart of the `win` modules (power and lock events, Focus / fullscreen state, popup window behaviour, PDF export, page-to-Rust messages) |
+| `src/mobile.rs` | iOS only: what answers in place of `shell.rs`, `notify.rs` and `discord/`, which a phone does not have (same command names) |
 | `src/qa.rs` | `qa` feature only: commands for the CI smoke run (never in release builds) |
 | `icons/make_spark.py` | Draws the 1024 px spark; then `npx tauri icon icons/spark-1024.png` |
 | `scripts/mcp-test.sh` | curl smoke test for the running MCP endpoint |
@@ -95,7 +96,8 @@ plain text from walking the ProseMirror JSON `text` nodes. Only non-deleted page
 | `oauth_loopback_start` | – | port |
 | `win_show` | – | – |
 | `win_pick_file` / `win_take_file` | `accept, multiple` / `token` | `{token,name,mime,size}[]` / raw bytes |
-| `app_platform` | – | `'windows'\|'macos'\|'linux'` |
+| `app_platform` | – | `'windows'\|'macos'\|'ios'\|'linux'` |
+| `backup_auto` | – | `BackupInfo` or `null` (a backup now, if anything changed: the iOS app calls it when it goes to the background) |
 
 Minimize, maximize, close, drag and resize use `@tauri-apps/api/window` directly; external URLs use
 the opener plugin.
@@ -270,6 +272,70 @@ profile.
 `release.yml` and `release-macos.yml` only run on a `v*` tag, and a run publishes to every user, so
 they cannot be tried out. The `release-workflow` job has GitHub read `release-macos.yml` with
 `check_only`, which builds nothing; a mistake in that file fails CI instead of the next release.
+
+## iOS
+
+The iPhone and iPad app is the same app again: the same Rust core, the same page. `tauri.ios.conf.json`
+is merged over `tauri.conf.json` for iOS (identifier `app.monolith.mobile`, iOS 17 and later),
+`Info.ios.plist` holds the iOS-only plist keys, and `gen/apple/` is the Xcode project that
+`tauri ios init` generated (its icons and dark launch screen are ours; the rest is as generated).
+
+What a phone does not have is not compiled in: `shell.rs`, `notify.rs` and `discord/` are desktop
+modules, and `src/mobile.rs` answers the same commands in their place, so the page calls one command
+list on every platform. On the page side `desktop/src/lib/platform.ts` decides what is offered (`CAN`)
+and when the phone layout applies; `desktop/src/styles/mobile.css` holds that layout.
+
+| Desktop | iOS |
+|---|---|
+| A window with a sidebar and a titlebar | The whole screen. On a phone-sized screen the sidebar is a drawer (Browse, or a swipe from the left edge), the titlebar a navigation bar, and a tab bar carries Home, Search, New, Inbox and Browse. An iPad in full width keeps the desktop layout |
+| Menus, pickers and dialogs float beside what opened them | They rise as sheets from the bottom edge (`ui/Sheet.tsx`, used by every `Popover` and `Modal`) |
+| Right click | Long press: WebKit on iOS sends no `contextmenu` event, `lib/touch.ts` dispatches one |
+| Hover shows the block handle; a bubble appears over a selection | A formatting bar above the keyboard (`editor/menus/TouchBar.tsx`) |
+| Drag to reorder pages, rows and cards | Not with a finger (a moving finger scrolls): "Move to", "Move up" and "Move down" in the menus |
+| Tray, launch at sign-in, close-to-tray, Quit | None: iOS starts, suspends and ends the app |
+| Exit backup | A backup when the app goes to the background (`backup_auto`, at most one per half hour) |
+| Self-updater | The App Store or TestFlight |
+| Desktop popups (`notify.rs`) | The in-app notice while the app is open. There are no push notifications yet: they need Apple's push service and a server part |
+| Save dialogs write to a chosen path | The system sheet copies a file the app wrote first (`files.rs` `export_staged`) |
+| PDF export, folder import | Not available yet (Word and Markdown export work; files are imported one by one) |
+| Discord panel, OneDrive folders, local MCP endpoint and AI-tool setup, Google Calendar sign-in | Not on iOS: a second webview, a synced folder, tools on the same computer and a loopback redirect are things a phone does not have. GitHub and calendar URLs work |
+
+### Building it
+
+On a Mac with Xcode (the iOS commands of the Tauri CLI only exist on macOS):
+
+```sh
+cd desktop
+npm run tauri -- ios dev                     # a simulator, or a connected iPhone, with hot reload
+npm run tauri -- ios build --target aarch64-sim --debug   # Monolith.app for the simulator
+npm run tauri -- ios build --no-sign         # gen/apple/build/arm64/Monolith.ipa, unsigned
+```
+
+A device will only run a signed app. With an Apple developer account, set the team once
+(`bundle > iOS > developmentTeam` in `tauri.ios.conf.json`, or `APPLE_DEVELOPMENT_TEAM`) and build
+`npm run tauri -- ios build --export-method app-store-connect` for TestFlight and the App Store. On a
+build machine without Xcode's account, the CLI signs from `IOS_CERTIFICATE`,
+`IOS_CERTIFICATE_PASSWORD` and `IOS_MOBILE_PROVISION`, or provisions through App Store Connect with
+`APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH`. Nothing in this repository publishes
+the iOS app yet: `release.yml` builds Windows and macOS only.
+
+The phone layout also runs in the browser dev build: `npm run dev`, then a narrow window, or
+`http://localhost:1420/?ios&safe=59,34` for the iOS behaviour with a notch and a home indicator.
+
+### Checking a change without a Mac
+
+`ci.yml` has two iOS jobs. `ios` builds the app for the simulator with `--features qa`, boots an
+iPhone simulator and runs `scripts/ios-smoke.sh`: `scripts/ios-smoke.js` walks a new profile through
+first run, Home, the drawer, a page and its keyboard bar, search, New, settings, a database and the
+inbox, and a picture of the simulator is taken at every step (artifact `ios-smoke`, with the trace
+log). The script asks for its taps (`TAP x y` in the log) and the runner clicks them in the Simulator
+window, so the app gets real touches and its real keyboard; where clicks cannot be posted it falls
+back to dispatched pointer events and says so. `ios-ipa` builds the unsigned device `.ipa`
+(artifact `Monolith-iOS-unsigned`).
+
+From Windows the Rust side can at least be type-checked for iOS: `cargo check --target
+aarch64-apple-ios` needs no Apple SDK when the C compiler and archiver are stand-ins that only
+create their output files (checking never links).
 
 ## Background mode (tray, autostart, close-to-tray)
 

@@ -171,7 +171,15 @@ while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
       sleep 0.4
       shot "$(printf '%02d' "$N")-$2"
     elif [ "$1" = "TAP" ]; then
-      if [ "$SW" != 0 ]; then echo "tap $2 at $3,$4: $(tap_at "$3" "$4")" >> "$OUT/taps.txt"; else echo "tap $2: the screen size is not known yet" >> "$OUT/taps.txt"; fi
+      # Never wait for the click: where posting is not permitted the helper can sit on a system
+      # prompt for minutes, and the pictures of the steps after it would all be taken too late.
+      if [ "$SW" != 0 ]; then
+        ( echo "tap $2 at $3,$4: $(tap_at "$3" "$4")" >> "$OUT/taps.txt" ) &
+        TAPPER=$!
+        ( sleep 5; kill "$TAPPER" 2>/dev/null ) >/dev/null 2>&1 &
+      else
+        echo "tap $2: the screen size is not known yet" >> "$OUT/taps.txt"
+      fi
     fi
   done
   sleep 0.25

@@ -21,7 +21,7 @@ html[data-keyboard] .mono-sheet-root { bottom: auto; height: var(--vvh, 100%); }
 .mono-sheet-grip { flex: none; height: 22px; display: grid; place-items: center; touch-action: none; cursor: grab; }
 .mono-sheet-grip span { width: 36px; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.22); }
 .mono-sheet-body {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   padding-bottom: calc(var(--safe-bottom, 0px) + 10px);
 }
 html[data-keyboard] .mono-sheet-body { padding-bottom: 10px; }

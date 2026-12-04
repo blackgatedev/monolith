@@ -3,6 +3,7 @@
 // `data-reorder-id`; while dragging, each row reads its own drop indicator from `useReorderRow`.
 // Keyboard: `reorderKey(e, …)` maps Alt+↑ / Alt+↓ to a one-step move for accessibility.
 import { create } from 'zustand';
+import { IS_TOUCH } from '@/lib/platform';
 
 export type ReorderPos = 'before' | 'after';
 
@@ -65,7 +66,7 @@ function refocus(group: string, id: string) {
  */
 export function beginReorder(e: React.PointerEvent, opts: { group: string; id: string; onDrop: (dragId: string, targetId: string, pos: ReorderPos) => void }) {
   // A finger that moves is scrolling the list: on touch, order is changed from the row's menu instead.
-  if (e.button !== 0 || e.pointerType === 'touch' || (e.target as HTMLElement).closest('button:not([data-reorder-id]), input, [data-no-drag]')) return;
+  if (e.button !== 0 || (IS_TOUCH && e.pointerType === 'touch') || (e.target as HTMLElement).closest('button:not([data-reorder-id]), input, [data-no-drag]')) return;
   const { group, id } = opts;
   const sx = e.clientX, sy = e.clientY;
   let started = false;

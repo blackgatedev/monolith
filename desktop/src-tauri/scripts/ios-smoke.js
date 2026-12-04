@@ -13,11 +13,21 @@
 (() => {
   if (window.__mnSmoke) return;
   window.__mnSmoke = true;
+  // `window.__MN_SMOKE_LOCAL__` runs the same walk-through against the browser dev build (mock
+  // bridge, phone-sized window), to try a change to this script without a Mac: no native checks, the
+  // log lines collect in window.__smokeLog.
+  const local = !!window.__MN_SMOKE_LOCAL__;
   const internals = window.__TAURI_INTERNALS__;
   const appOrigin = location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
-  if (!internals || !appOrigin) return;
+  if (!local && (!internals || !appOrigin)) return;
 
-  const invoke = (cmd, args) => internals.invoke(cmd, args);
+  const invoke = local
+    ? async (cmd, args) => {
+      if (cmd === 'trace_log') (window.__smokeLog = window.__smokeLog || []).push(args.line);
+      else if (cmd === 'kv_set') { for (let i = 0; i < 100 && !window.__mnDev; i++) await new Promise((r) => setTimeout(r, 100)); return window.__mnDev.bridge.kv.set(args.key, args.value); }
+      return null;
+    }
+    : (cmd, args) => internals.invoke(cmd, args);
   const log = (m) => { try { void invoke('trace_log', { line: `[smoke] ${m}` }).catch(() => {}); } catch { /* ignore */ } };
   const fail = (m) => log(`SMOKE-FAIL ${m}`);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -55,8 +65,9 @@
   };
   const css = (el, p) => (el ? getComputedStyle(el).getPropertyValue(p).trim() : '(missing)');
   const rect = (el) => { if (!el) return '(missing)'; const r = el.getBoundingClientRect(); return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`; };
-  const root = document.documentElement;
-  const marks = () => `data-ios=${root.dataset.ios ?? '(none)'} data-phone=${'phone' in root.dataset ? 'yes' : 'no'} data-touch=${'touch' in root.dataset ? 'yes' : 'no'} data-keyboard=${'keyboard' in root.dataset ? 'yes' : 'no'} data-editing=${'editing' in root.dataset ? 'yes' : 'no'}`;
+  /** <html> (looked up when used: it may not exist yet when this script is injected). */
+  const html = () => document.documentElement;
+  const marks = () => `data-ios=${html().dataset.ios ?? '(none)'} data-phone=${'phone' in html().dataset ? 'yes' : 'no'} data-touch=${'touch' in html().dataset ? 'yes' : 'no'} data-keyboard=${'keyboard' in html().dataset ? 'yes' : 'no'} data-editing=${'editing' in html().dataset ? 'yes' : 'no'}`;
   /** The safe-area insets as CSS sees them (the notch and the home indicator). */
   const insets = () => {
     const probe = document.createElement('div');
@@ -69,7 +80,7 @@
   };
 
   // ── taps ─────────────────────────────────────────────────────────────────
-  let fingers = true; // until a requested tap fails to arrive
+  let fingers = !local; // until a requested tap fails to arrive
   let tapSeq = 0;
   const synthetic = (el, x, y) => {
     const at = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0 };
@@ -78,9 +89,9 @@
     const now = document.elementFromPoint(x, y);
     (now && (now === el || el.contains(now) || now.contains(el)) ? el : now || el).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y }));
   };
-  /** Tap the middle of an element (or a point): a real finger when the machine has one to lend. */
-  const tapAt = async (x, y, what) => {
-    const el = document.elementFromPoint(x, y) || document.body;
+  /** Tap a point (on `el` when given, else on whatever is there): a real finger when the machine has one to lend. */
+  const tapAt = async (x, y, what, el) => {
+    el = el || document.elementFromPoint(x, y) || document.body;
     if (fingers) {
       const id = ++tapSeq;
       let seen = false;
@@ -106,8 +117,16 @@
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     await sleep(60);
     const r = el.getBoundingClientRect();
-    return tapAt(r.left + r.width / 2, r.top + r.height / 2, what || (typeof target === 'string' ? target : el.className));
+    return tapAt(r.left + r.width / 2, r.top + r.height / 2, what || (typeof target === 'string' ? target : el.className), el);
   };
+  /** Tap beside an open sheet: on its scrim, above the sheet (the scrim's own middle is under the sheet). */
+  const tapOutsideSheet = async () => {
+    const sheets = qa('.mono-sheet');
+    const top = sheets.length ? sheets[sheets.length - 1].getBoundingClientRect().top : innerHeight / 2;
+    return tapAt(innerWidth / 2, Math.max(pageTopInset() + 8, top - 40), 'outside the sheet');
+  };
+  /** Where the page's own content may start: below the status bar when the page runs under it. */
+  const pageTopInset = () => parseFloat(insets().split(' ')[0].split('=')[1]) || 0;
   /** A long press, always dispatched: iOS has no contextmenu event, the app makes its own from these. */
   const press = async (el, ms = 700) => {
     const r = el.getBoundingClientRect();
@@ -176,7 +195,7 @@
 
   async function run() {
     environment();
-    await nativeChecks();
+    if (!local) await nativeChecks();
 
     // 1. The intro while the store boots.
     await waitFor(() => q('.mn-intro'), 8000, 'the intro');
@@ -206,7 +225,8 @@
     log(`html ${marks()}`);
     log(`top bar ${rect(q('.titlebar'))} tab bar ${rect(q('.mtab'))} drawer ${rect(q('.sidebar'))} content ${rect(q('.content'))} viewport ${innerWidth}x${innerHeight} safe ${insets()}`);
     log(`body font=${css(document.body, 'font-family').slice(0, 60)} bg=${css(document.body, 'background-color')}`);
-    if (!('phone' in root.dataset)) fail('the phone layout did not apply on an iPhone-sized screen');
+    if (!('phone' in html().dataset)) fail('the phone layout did not apply on an iPhone-sized screen');
+    if (!local && pageTopInset() < 20) fail(`the page does not see the status bar inset (safe area ${insets()}): it would draw under the clock`);
     if (!q('.mtab')) fail('no tab bar');
     if (q('.winctl')) fail('window buttons are drawn on a phone');
     await step('home');
@@ -226,7 +246,7 @@
       const sheet = await waitFor(() => q('.mono-sheet'), 3000, 'the menu sheet after a long press');
       await sleep(600);
       if (sheet) { log(`menu sheet ${rect(sheet)} with ${qa('.mono-sheet .mono-menu-item').length} actions`); await step('page-menu'); }
-      await tap('.mono-sheet-scrim', 'outside the sheet');
+      await tapOutsideSheet();
       await waitFor(() => !q('.mono-sheet-root'), 3000, 'the sheet to close');
       if (!q('.sidebar.drawer[data-open]')) fail('closing the sheet also closed the drawer (the tap went through)');
     } else fail('no page rows in the drawer');
@@ -246,7 +266,7 @@
       if (how !== 'finger') { pm.focus(); const r = document.createRange(); r.selectNodeContents(para); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
       await sleep(1800);
       const vv = window.visualViewport;
-      log(`editing (${how}): ${marks()} visual viewport ${Math.round(vv.width)}x${Math.round(vv.height)} offsetTop=${Math.round(vv.offsetTop)} innerHeight=${innerHeight} --kb=${css(root, '--kb') || '(unset)'} --vvh=${css(root, '--vvh') || '(unset)'} bar ${rect(q('.mn-touchbar'))} top bar ${rect(q('.titlebar'))} scrollY=${scrollY}`);
+      log(`editing (${how}): ${marks()} visual viewport ${Math.round(vv.width)}x${Math.round(vv.height)} offsetTop=${Math.round(vv.offsetTop)} innerHeight=${innerHeight} --kb=${css(html(), '--kb') || '(unset)'} --vvh=${css(html(), '--vvh') || '(unset)'} bar ${rect(q('.mn-touchbar'))} top bar ${rect(q('.titlebar'))} scrollY=${scrollY}`);
       if (!q('.mn-touchbar')) fail('the formatting bar did not appear while editing');
       await step('editing');
       const bold = q('.mn-tb-btn[aria-label="Bold"]');

@@ -42,7 +42,7 @@ export function Tooltip({ content, shortcut, children, side = 'bottom', delay = 
       if (typeof r === 'function') r(n); else if (r && typeof r === 'object') (r as { current: unknown }).current = n;
     },
     // A hint is for a pointer that can hover: under a finger it would stick after the tap.
-    onPointerEnter: (e: React.PointerEvent) => { (props.onPointerEnter as Handler)?.(e); if (e.pointerType === 'mouse') show(); },
+    onPointerEnter: (e: React.PointerEvent) => { (props.onPointerEnter as Handler)?.(e); if (e.pointerType !== 'touch') show(); },
     onPointerLeave: (e: React.PointerEvent) => { (props.onPointerLeave as Handler)?.(e); hide(); },
     onPointerDown: (e: React.PointerEvent) => { (props.onPointerDown as Handler)?.(e); hide(); },
   });

@@ -88,7 +88,8 @@ function installKeyboard(): void {
     frame = 0;
     if (orientation() !== facing) { facing = orientation(); tallest = vv.height; }
     tallest = Math.max(tallest, vv.height);
-    const open = tallest - vv.height > 120;
+    // (A pinch-zoomed page also has a smaller visual viewport: that is not a keyboard.)
+    const open = vv.scale <= 1.01 && tallest - vv.height > 120;
     const covered = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
     root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
     root.style.setProperty('--kb', `${open ? covered : 0}px`);

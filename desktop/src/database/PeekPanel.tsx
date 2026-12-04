@@ -8,7 +8,7 @@ import { IconView } from '@/ui/IconView';
 import { RowProperties } from './RowProperties';
 import { contentPreview } from './views/ListGallery';
 import { EASE, Lucide } from './primitives';
-import { keys } from '@/lib/platform';
+import { keys, usePhone } from '@/lib/platform';
 
 const editorMods = import.meta.glob(['../editor/index.ts', '../editor/index.tsx']);
 const editorLoader = Object.values(editorMods)[0];
@@ -67,11 +67,13 @@ export function PeekPanel({ rowId, rowIds, onClose, onNavigate, readOnly }: { ro
 function PeekContent({ rowId, rowIds, onClose, onNavigate, readOnly }: { rowId: ID; rowIds: ID[]; onClose: () => void; onNavigate: (id: ID) => void; readOnly?: boolean }) {
   const row = usePage(rowId);
   const i = rowIds.indexOf(rowId);
+  // Phone: the row fills the screen, so leaving it is "back", not "push the panel aside".
+  const phone = usePhone();
   if (!row) return null;
   return (
     <>
       <div className="db-peek-bar">
-        <button className="db-iconbtn" title="Close (Esc)" onClick={onClose}><Lucide name="ChevronsRight" size={16} /></button>
+        <button className="db-iconbtn" title={phone ? 'Back' : 'Close (Esc)'} aria-label={phone ? 'Back' : 'Close'} onClick={onClose}><Lucide name={phone ? 'ChevronLeft' : 'ChevronsRight'} size={phone ? 22 : 16} /></button>
         <button className="db-iconbtn" title="Open as full page" onClick={() => { onClose(); navigate({ name: 'page', id: row.id }); }}><Lucide name="Maximize2" size={14} /></button>
         <span className="db-peek-spacer" />
         <button className="db-iconbtn" title={keys('Previous (Ctrl+↑)')} disabled={i <= 0} onClick={() => i > 0 && onNavigate(rowIds[i - 1]!)}><Lucide name="ChevronUp" size={16} /></button>

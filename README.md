@@ -147,7 +147,7 @@ The full guide is in **[deploy/README.md](deploy/README.md)**.
 
 | Package | What's inside |
 |---|---|
-| [`desktop/`](desktop) | The Tauri 2 app: React webview in `src/`, Rust core in `src-tauri/` |
+| [`desktop/`](desktop) | The Tauri 2 app for Windows, macOS and iOS: React webview in `src/`, Rust core in `src-tauri/` |
 | [`server/`](server) | The sync server |
 | [`packages/shared/`](packages/shared) | Types, protocol, Markdown, queries, merge, MCP tool definitions |
 | [`deploy/`](deploy) | Server install script, Caddy, systemd, backups |
@@ -166,6 +166,9 @@ npm run dev:desktop          # http://localhost:1420
 # the full desktop app
 cd desktop && npm run app:dev
 
+# the iPhone / iPad app (on a Mac with Xcode), in a simulator or on a connected device
+cd desktop && npm run tauri -- ios dev
+
 # the sync server
 npm run dev:server
 
@@ -173,9 +176,11 @@ npm run dev:server
 npm run typecheck
 ```
 
-**Toolchain:** Node 24+, npm 11, Rust stable, and on Windows the MSVC Build Tools plus WebView2, on macOS the Xcode command line tools.
+**Toolchain:** Node 24+, npm 11, Rust stable, and on Windows the MSVC Build Tools plus WebView2, on macOS the Xcode command line tools (Xcode itself for the iOS app).
 
-Releases are cut by pushing a `v*` tag. GitHub Actions builds, signs and publishes the Windows installer, the universal macOS `.dmg` and one updater manifest for both. Every push to a `contributor/*` branch and every pull request runs `ci.yml`: tests on both platforms, plus a Mac build that is launched on the runner and photographed (see `desktop/src-tauri/README.md`).
+**iOS:** the same app with a phone layout, built from the same sources (`desktop/src-tauri/gen/apple` is its Xcode project). It is not released yet: shipping it needs an Apple developer account for signing. What differs on a phone, how to build it and how CI runs it in a simulator are in [`desktop/src-tauri/README.md`](desktop/src-tauri/README.md#ios).
+
+Releases are cut by pushing a `v*` tag. GitHub Actions builds, signs and publishes the Windows installer, the universal macOS `.dmg` and one updater manifest for both. Every push to a `contributor/*` branch and every pull request runs `ci.yml`: tests on both desktop platforms, a Mac build that is launched on the runner and photographed, and the iOS app built, started in an iPhone simulator and photographed step by step (see `desktop/src-tauri/README.md`).
 
 ---
 

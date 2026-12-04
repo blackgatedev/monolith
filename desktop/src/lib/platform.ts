@@ -44,8 +44,13 @@ const forced = dev && params.has('macwindow');
 /** The native macOS window with traffic lights overlaying the top-left corner of the page. */
 export const MAC_WINDOW = (IS_MAC && inTauri) || forced;
 
-/** The finger is the pointer: no hover, bigger targets, long press for context menus. */
-export const IS_TOUCH = IS_IOS || (hasWindow && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches);
+/**
+ * The finger is the pointer: no hover, bigger targets, long press for context menus.
+ * Only the iOS app for now. A Windows PC with a touchscreen keeps the desktop behaviour it has, mouse
+ * and all: its on-screen keyboard and touch gestures in WebView2 have not been tried with this.
+ * Dev only: `?touch` turns it on in a desktop browser.
+ */
+export const IS_TOUCH = IS_IOS || (dev && params.has('touch'));
 
 /**
  * What this platform can do. A phone has no tray, no launch at sign-in, no second webview and no

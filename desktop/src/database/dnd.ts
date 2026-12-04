@@ -1,5 +1,6 @@
 // Pointer-based drag helpers (HTML5 DnD is unreliable inside the Tauri webview on Windows).
 import { useCallback, useRef, useState, type CSSProperties } from 'react';
+import { IS_TOUCH } from '@/lib/platform';
 
 const THRESHOLD = 4;
 
@@ -13,7 +14,7 @@ export function useReorder(axis: 'x' | 'y', onReorder: (from: number, to: number
   const start = useCallback((e: React.PointerEvent, index: number, container: HTMLElement | null) => {
     // A finger that moves is scrolling (and the browser then cancels the pointer, which nothing here
     // listens for): drags are for a mouse or pen.
-    if (e.button !== 0 || e.pointerType === 'touch' || !container) return;
+    if (e.button !== 0 || (IS_TOUCH && e.pointerType === 'touch') || !container) return;
     const startPos = axis === 'x' ? e.clientX : e.clientY;
     const els = [...container.querySelectorAll<HTMLElement>(':scope [data-reorder]')].filter((el) => el.closest('[data-reorder-root]') === container);
     rects.current = els.map((el) => el.getBoundingClientRect());
@@ -73,7 +74,7 @@ export function useFreeDrag<P>(handlers: { onMove?: (s: DragSession<P>, ev: Poin
   const [session, setSession] = useState<DragSession<P> | null>(null);
   const h = useRef(handlers); h.current = handlers;
   const start = useCallback((e: React.PointerEvent, payload: P, el: HTMLElement) => {
-    if (e.button !== 0 || e.pointerType === 'touch') return;
+    if (e.button !== 0 || (IS_TOUCH && e.pointerType === 'touch')) return;
     const r = el.getBoundingClientRect();
     const sx = e.clientX, sy = e.clientY;
     let active = false;

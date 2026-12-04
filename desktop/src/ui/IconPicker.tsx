@@ -7,6 +7,7 @@ import { Popover, type PopoverProps } from './Popover';
 import { VirtualList, chunk } from './VirtualGrid';
 import { toast } from './Toast';
 import './ui.css';
+import { IS_TOUCH } from '@/lib/platform';
 
 type Tab = 'emoji' | 'icons' | 'upload';
 interface EmojiItem { e: string; n: string }
@@ -76,7 +77,7 @@ export function IconPicker({ value, onChange, onClose, spaceId, allowRemove = tr
       {tab !== 'upload' && (
         <div className="mono-picker-search">
           <Search size={14} strokeWidth={1.7} />
-          <input autoFocus placeholder={tab === 'emoji' ? 'Search emoji' : `Search ${ICON_NAMES.length.toLocaleString()} icons`} value={q} onChange={(e) => setQ(e.target.value)} />
+          <input autoFocus={!IS_TOUCH} placeholder={tab === 'emoji' ? 'Search emoji' : `Search ${ICON_NAMES.length.toLocaleString()} icons`} value={q} onChange={(e) => setQ(e.target.value)} />
           <button
             className="mono-iconbtn" title="Random" aria-label="Random"
             onClick={async () => {
