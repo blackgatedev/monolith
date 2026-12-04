@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Merged into the generated Info.plist of Monolith.app (macOS only). -->
+	<!-- Merged into the generated Info.plist of Monolith.app on macOS, and of the iOS app as well
+	     (iOS-only keys are in Info.ios.plist). The camera and microphone lines serve Discord calls,
+	     which only the Mac app has; iOS never asks for either. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Monolith uses the microphone for Discord voice and video calls.</string>
 	<key>NSCameraUsageDescription</key>

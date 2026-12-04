@@ -24,10 +24,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
-tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
@@ -54,6 +50,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 url = "2"
 # Discord gateway frames observed over CDP: zlib-stream (flate2) / zstd-stream (zstd, above).
 flate2 = "1"
+
+# Desktop only: a phone has one instance, no tray or sign-in autostart, and updates come from the
+# App Store / TestFlight (see src/mobile.rs for what answers in their place on iOS).
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-autostart = "2"
 
 [target.'cfg(windows)'.dependencies]
 # Same version tauri/wry use: lets us flip ICoreWebView2Controller::IsVisible for hidden mode.

@@ -1,4 +1,4 @@
-# Checks a branch on both desktop platforms. Never publishes anything (release.yml does that, on a v* tag).
+# Checks a branch on Windows, macOS and iOS. Never publishes anything (release.yml does that, on a v* tag).
 #   web        typecheck, UI tests and the production web build
 #   windows    cargo test of the Rust core on Windows
 #   macos      cargo test on macOS, then a debug Monolith.app launched on the runner: screenshots
@@ -6,6 +6,7 @@
 #   macos-dmg  the universal release build and installer, unsigned, uploaded as an artifact
 #   macos-dmg-launch  that installer copied to Applications and started on the other kind of Mac
 #   release-workflow  GitHub reads release-macos.yml, so a mistake in it shows here and not on release day
+#   ios        the iPhone app built for the simulator, started there and photographed step by step
 name: CI
 
 on:
@@ -229,4 +230,64 @@ jobs:
         with:
           name: macos-installed-app
           path: shots
+          if-no-files-found: warn
+
+  # The iPhone app. There is no Mac behind this repository, so this job is where the iOS build is
+  # compiled, started and looked at: a simulator is booted, the app runs its first-run walk-through
+  # (scripts/ios-smoke.js) and every step is photographed.
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: ios
+      - run: npm ci
+      - name: Xcode, simulators and project tools on this runner
+        shell: bash
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | grep -E 'iOS|iPhone' | head -40
+          xcodegen --version || echo "xcodegen is not installed yet (tauri ios init installs it)"
+      - name: Create the Xcode project when the branch does not carry one
+        working-directory: desktop
+        shell: bash
+        run: |
+          if [ -d src-tauri/gen/apple ]; then
+            echo "using the committed project in src-tauri/gen/apple"
+          else
+            npm run tauri -- ios init --skip-targets-install
+          fi
+      - name: Keep the generated project (to commit it)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcode-project
+          path: |
+            desktop/src-tauri/gen/apple
+            !desktop/src-tauri/gen/apple/build
+            !desktop/src-tauri/gen/apple/Externals
+          include-hidden-files: true
+          if-no-files-found: warn
+      - name: Build Monolith.app for the simulator (debug, with the QA hooks)
+        working-directory: desktop
+        run: npm run tauri -- ios build --debug --target aarch64-sim --features qa
+      - name: Start it in a simulator and take pictures
+        shell: bash
+        run: |
+          APP="$(ls -d desktop/src-tauri/gen/apple/build/arm64-sim/*.app | head -1)"
+          bash desktop/src-tauri/scripts/ios-smoke.sh "$APP" ios-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-smoke
+          path: ios-smoke
           if-no-files-found: warn

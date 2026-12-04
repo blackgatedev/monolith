@@ -114,6 +114,7 @@ pub fn prettify_hostname(raw: &str) -> String {
         .join(" ")
 }
 
+#[cfg(not(target_os = "ios"))]
 fn raw_hostname() -> String {
     for k in ["COMPUTERNAME", "HOSTNAME"] {
         if let Ok(v) = std::env::var(k) {
@@ -141,6 +142,14 @@ fn device_name() -> String {
     if let Some(name) = crate::mac::computer_name() {
         return name.chars().take(80).collect();
     }
+    // iOS no longer tells apps the name its owner gave the device, and there is no hostname to
+    // read: name the kind of device (the page refines this to "iPad" from what the webview reports).
+    #[cfg(target_os = "ios")]
+    {
+        let sim = std::env::var("SIMULATOR_MODEL_IDENTIFIER").unwrap_or_default();
+        return if sim.starts_with("iPad") { "iPad".into() } else { "iPhone".into() };
+    }
+    #[cfg(not(target_os = "ios"))]
     prettify_hostname(&raw_hostname())
 }
 

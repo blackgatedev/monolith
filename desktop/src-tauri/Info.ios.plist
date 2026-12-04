@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged into the Info.plist of the iOS app (after Info.plist, which both Apple platforms share). -->
+	<key>CFBundleDisplayName</key>
+	<string>Monolith</string>
+	<!-- Monolith is dark only: system sheets (file picker, share) and the status bar follow. -->
+	<key>UIUserInterfaceStyle</key>
+	<string>Dark</string>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleLightContent</string>
+	<!-- The phone layout is designed for portrait. An iPad keeps all four orientations
+	     (UISupportedInterfaceOrientations~ipad in the generated Info.plist). -->
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<!-- Only standard TLS (HTTPS, WSS): exempt from export documentation. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

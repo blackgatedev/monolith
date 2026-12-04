@@ -4,6 +4,7 @@ pub mod aitools;
 pub mod assets;
 pub mod backup;
 pub mod db;
+#[cfg(desktop)]
 pub mod discord;
 pub mod files;
 pub mod github;
@@ -12,6 +13,12 @@ pub mod ics;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod mcp;
+// iOS: stand-ins for the desktop-only modules (shell, notify, discord), same command names.
+#[cfg(mobile)]
+mod mobile;
+#[cfg(mobile)]
+pub use mobile::{discord, notify, shell};
+#[cfg(desktop)]
 pub mod notify;
 pub mod oauth;
 pub mod onedrive;
@@ -20,6 +27,7 @@ pub mod power;
 pub mod qa;
 pub mod search;
 pub mod secrets;
+#[cfg(desktop)]
 pub mod shell;
 pub mod stack;
 pub mod store;
@@ -31,6 +39,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, RunEvent};
+
+// The same list is registered on every platform: on iOS the names below resolve to `mobile.rs`.
 
 const AUTO_BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
 
@@ -51,16 +61,20 @@ fn init_tracing() {
 pub fn run() {
     init_tracing();
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Desktop only (iOS has one instance, no sign-in autostart, and updates through the App Store).
+    #[cfg(desktop)]
+    let builder = builder
         // Must be first: a second launch focuses the existing window instead.
         // Also leaves background mode when the app was started hidden at sign-in.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| shell::reveal(app)))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![shell::HIDDEN_ARG])))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+    let app = builder
         .plugin(trace::qa_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .register_asynchronous_uri_scheme_protocol("monolith", assets::protocol)
         .setup(|app| {
             stack::register_main_thread();
@@ -106,6 +120,7 @@ pub fn run() {
             app.manage(Arc::new(onedrive::OneDrive::default()));
             app.manage(Arc::new(discord::DiscordState::default()));
             // Tray, autostart refresh, `--hidden` background mode.
+            #[cfg(desktop)]
             if let Err(e) = shell::setup(app.handle()) {
                 tracing::error!("tray setup failed: {e}");
             }
@@ -125,14 +140,19 @@ pub fn run() {
                 }
             });
 
-            mcp::autostart(app.handle());
-            // Re-sync connected AI tools (skill, hooks, MCP entries) after updates; release builds only.
-            aitools::launch_repair(app.handle());
+            // The local MCP endpoint, the AI-tool setup and the popup windows serve tools and a desktop
+            // that a phone does not have: nothing listens and nothing is written outside the app there.
+            #[cfg(desktop)]
+            {
+                mcp::autostart(app.handle());
+                // Re-sync connected AI tools (skill, hooks, MCP entries) after updates; release builds only.
+                aitools::launch_repair(app.handle());
 
-            // Popup windows are created off the critical path, once the app is idle.
-            notify::precreate_pool(app.handle());
-            #[cfg(debug_assertions)]
-            notify::demo(app.handle());
+                // Popup windows are created off the critical path, once the app is idle.
+                notify::precreate_pool(app.handle());
+                #[cfg(debug_assertions)]
+                notify::demo(app.handle());
+            }
             if let Some(w) = app.get_webview_window("main") {
                 power::install(app.handle(), &w);
                 #[cfg(any(windows, target_os = "macos"))]
@@ -273,9 +293,12 @@ pub fn run() {
             shell::app_quit,
         ]);
             // QA builds only (CI smoke run): see qa.rs.
-            #[cfg(feature = "qa")]
+            #[cfg(all(feature = "qa", desktop))]
             let qa_handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
                 Box::new(tauri::generate_handler![qa::qa_print_pdf, qa::qa_discord_cdp, qa::qa_file_head]);
+            #[cfg(all(feature = "qa", mobile))]
+            let qa_handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+                Box::new(tauri::generate_handler![qa::qa_print_pdf, qa::qa_file_head]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 // Defense in depth: the remote Discord app never reaches app commands (Tauri's ACL
                 // already rejects remote origins; this also covers a future capability mistake).

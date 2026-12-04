@@ -3,9 +3,8 @@
 //! paths that normally sit behind a dialog or a signed-in Discord session.
 
 use crate::util::{AppResult, S};
-use serde_json::Value;
 use std::path::Path;
-use tauri::{AppHandle, Runtime};
+use tauri::Runtime;
 
 /// Export the calling webview to `path` with no save dialog. Returns the size of the PDF.
 #[tauri::command]
@@ -26,8 +25,9 @@ pub async fn qa_print_pdf<R: Runtime>(window: tauri::Webview<R>, path: String) -
 }
 
 /// One raw protocol call on the Discord webview (the same entry point the action layer uses).
+#[cfg(desktop)]
 #[tauri::command]
-pub async fn qa_discord_cdp<R: Runtime>(app: AppHandle<R>, method: String, params: Value) -> AppResult<Value> {
+pub async fn qa_discord_cdp<R: Runtime>(app: tauri::AppHandle<R>, method: String, params: serde_json::Value) -> AppResult<serde_json::Value> {
     crate::discord::cdp(&app, &method, params).await
 }
 
