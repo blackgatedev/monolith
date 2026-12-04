@@ -64,8 +64,8 @@ export function FallbackAuth({ onDone }: { onDone: () => void }) {
           <input className="mono-input" autoFocus placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} />
         ) : (
           <>
-            <input className="mono-input" placeholder="Server URL" value={server} onChange={(e) => setServer(e.target.value)} />
-            <input className="mono-input" autoFocus placeholder="Username or email" value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+            <input className="mono-input" placeholder="Server URL" value={server} onChange={(e) => setServer(e.target.value)} spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" />
+            <input className="mono-input" autoFocus placeholder="Username or email" value={loginId} onChange={(e) => setLoginId(e.target.value)} spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="username" />
             <input className="mono-input" type="password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} />
           </>
         )}

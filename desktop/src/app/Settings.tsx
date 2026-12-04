@@ -281,7 +281,7 @@ function SyncTab() {
       <div className="settings-sub">Server</div>
       <div className="server-row">
         <Server size={15} />
-        <input className="mono-input" value={url} onChange={(e) => { setUrl(e.target.value); setCheck('idle'); }} placeholder="https://monolith.example.com" />
+        <input className="mono-input" value={url} onChange={(e) => { setUrl(e.target.value); setCheck('idle'); }} placeholder="https://monolith.example.com" spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" />
         <Button size="sm" variant="secondary" loading={check === 'checking'} onClick={() => void test()}>{check === 'ok' ? 'Reachable' : check === 'fail' ? 'Unreachable' : 'Test'}</Button>
         {cloud && <Button size="sm" variant="primary" disabled={url === session?.serverUrl} onClick={async () => { await setServerUrl(url); toast.success('Server updated'); void forceSync(); }}>Save</Button>}
       </div>

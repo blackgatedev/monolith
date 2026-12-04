@@ -338,6 +338,8 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                           value={serverUrl}
                           onChange={(e) => setServerUrl(e.target.value)}
                           spellCheck={false}
+                          {...LITERAL}
+                          inputMode="url"
                           aria-label="Server URL"
                           placeholder={DEFAULT_SERVER_URL}
                         />
@@ -401,6 +403,12 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
 
 /* ── pieces ─────────────────────────────────────────────────────────────── */
 
+/**
+ * For text that must arrive exactly as typed (a username, an email, a server address): a phone
+ * keyboard would otherwise capitalise the first letter and "correct" the rest.
+ */
+const LITERAL = { autoCapitalize: 'none', autoCorrect: 'off' } as const;
+
 function Field(props: {
   label: string;
   value: string;
@@ -435,6 +443,7 @@ function Field(props: {
           autoComplete={props.autoComplete}
           placeholder={props.placeholder}
           spellCheck={false}
+          {...(props.autoComplete === 'username' || props.autoComplete === 'email' ? LITERAL : null)}
           aria-invalid={!!err}
           aria-describedby={err ? `${id}-err` : undefined}
           data-prefixed={props.prefix ? true : undefined}
