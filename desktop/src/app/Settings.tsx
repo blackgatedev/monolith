@@ -63,7 +63,10 @@ export function SettingsModal() {
             </button>
           ))}
         </nav>
-        <div className="settings-main">
+        {/* Phone: each section gets a scroller of its own (the key), so it starts at the top, and
+            nothing of the section before can stay on screen. iOS WebKit kept the old section's
+            pixels below a shorter new one when both faded inside one scroller. */}
+        <div className="settings-main" key={phone ? cur.id : 'main'}>
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={cur.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}>
               <h2 className="settings-h">{cur.label}</h2>

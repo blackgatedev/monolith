@@ -31,8 +31,28 @@
   const log = (m) => { try { void invoke('trace_log', { line: `[smoke] ${m}` }).catch(() => {}); } catch { /* ignore */ } };
   const fail = (m) => log(`SMOKE-FAIL ${m}`);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  /** Marks a picture, then holds still long enough for the shell script to take it. */
-  const step = async (name) => { log(`STEP ${name}`); await sleep(1700); };
+  /**
+   * Marks a picture, then holds still until the shell script has taken it: the script counts its
+   * pictures in a file (window.__MN_SMOKE_ACK__, set by ios-smoke.sh) and this waits for the count
+   * to reach this step. In the local mode the harness counts in window.__smokeShots instead. With
+   * neither, it waits a fixed moment.
+   */
+  const ackFile = !local && typeof window.__MN_SMOKE_ACK__ === 'string' ? window.__MN_SMOKE_ACK__ : null;
+  const taken = async () => (local ? Number(window.__smokeShots) : Number(await invoke('qa_file_head', { path: ackFile }).catch(() => '0'))) || 0;
+  let steps = 0;
+  let ackLost = false;
+  const step = async (name) => {
+    steps += 1;
+    log(`STEP ${name}`);
+    if (name === 'done') return;
+    if (ackLost || (local ? typeof window.__smokeShots !== 'number' : !ackFile)) { await sleep(1700); return; }
+    const end = Date.now() + 30000;
+    for (;;) {
+      await sleep(150);
+      if (await taken() >= steps) return;
+      if (Date.now() > end) { ackLost = true; log(`note: no picture of "${name}" was confirmed in 30 s; going on without waiting for pictures`); return; }
+    }
+  };
   const waitFor = async (fn, ms, what) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -326,8 +346,21 @@
         log(`settings sheet ${rect(q('.settings-modal'))} sections: ${tabs.join(', ')}`);
         for (const gone of ['AI & MCP', 'Shortcuts']) if (tabs.includes(gone)) fail(`settings offers "${gone}" on a phone`);
         await step('settings');
-        const about = qa('.settings-tab').find((b) => /about/i.test(b.textContent || ''));
-        if (about) { await tap(about, 'About'); await sleep(900); log(`about: ${(q('.about')?.textContent || '').replace(/\s+/g, ' ').slice(0, 160)}`); await step('settings-about'); }
+        // From a long section to the shortest one: the picture shows whether anything of the first is
+        // left on screen below the second (WebKit once kept the old section's pixels there).
+        const section = (re) => qa('.settings-tab').find((b) => re.test(b.textContent || ''));
+        const appearance = section(/appearance/i);
+        if (appearance) { await tap(appearance, 'Appearance'); await sleep(900); await step('settings-appearance'); }
+        const about = section(/about/i);
+        if (about) {
+          await tap(about, 'About');
+          await sleep(900);
+          const main = q('.settings-main');
+          log(`about: ${(q('.about')?.textContent || '').replace(/\s+/g, ' ').slice(0, 160)}`);
+          log(`about panel: ${qa('.settings-main .settings-h').length} heading(s), scrolled ${main ? main.scrollTop : '?'} of ${main ? main.scrollHeight - main.clientHeight : '?'}`);
+          if (qa('.settings-main .settings-h').length !== 1) fail('settings shows more than one section at once');
+          await step('settings-about');
+        }
         await tap('.settings-done', 'Done');
         await waitFor(() => !q('.settings-main'), 3000, 'settings to close');
       }
@@ -342,6 +375,14 @@
       await waitFor(() => q('.db-view, .db-table, [class^="db-"]'), 10000, 'the database');
       await sleep(1800);
       await step('database');
+      // The second view (a board): swapping one view for another of a different height.
+      const second = qa('.db-tabs .db-tab')[1];
+      if (second) {
+        await tap(second, `the "${(second.textContent || '').trim()}" view`);
+        await sleep(1500);
+        log(`second view: ${(q('.db-tab.active')?.textContent || '').trim()} board=${!!q('.db-board, [class*="board"]')}`);
+        await step('database-view-2');
+      }
     }
     await tap('.mtab-item:nth-child(4)', 'Inbox');
     await sleep(1500);

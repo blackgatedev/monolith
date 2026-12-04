@@ -327,11 +327,17 @@ The phone layout also runs in the browser dev build: `npm run dev`, then a narro
 `ci.yml` has two iOS jobs. `ios` builds the app for the simulator with `--features qa`, boots an
 iPhone simulator and runs `scripts/ios-smoke.sh`: `scripts/ios-smoke.js` walks a new profile through
 first run, Home, the drawer, a page and its keyboard bar, search, New, settings, a database and the
-inbox, and a picture of the simulator is taken at every step (artifact `ios-smoke`, with the trace
-log). The script asks for its taps (`TAP x y` in the log) and the runner clicks them in the Simulator
-window, so the app gets real touches and its real keyboard; where clicks cannot be posted it falls
-back to dispatched pointer events and says so. `ios-ipa` builds the unsigned device `.ipa`
-(artifact `Monolith-iOS-unsigned`).
+inbox. A picture of the simulator is taken at every step, and the walk-through waits for each one
+before it goes on; the whole run is also recorded (artifact `ios-smoke`: the stills, `run.mp4`,
+`shots.txt` with the time each still took, and the trace log). Look at the video for anything that
+moves or lasts a moment: a still only shows the settled state. The script asks for its taps
+(`TAP x y` in the log) and the runner clicks them in the Simulator window, so the app gets real
+touches and its real keyboard; where clicks cannot be posted (GitHub's runners) it falls back to
+dispatched pointer events and says so, and the on-screen keyboard is then not exercised. `ios-ipa`
+builds the unsigned device `.ipa` (artifact `Monolith-iOS-unsigned`).
+
+`ios-smoke.js` also runs against the browser dev build (set `window.__MN_SMOKE_LOCAL__` before it
+loads): a quick way to try a change to the walk-through itself. It says nothing about WebKit.
 
 From Windows the Rust side can at least be type-checked for iOS: `cargo check --target
 aarch64-apple-ios` needs no Apple SDK when the C compiler and archiver are stand-ins that only

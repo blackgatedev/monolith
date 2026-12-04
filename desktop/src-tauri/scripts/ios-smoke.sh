@@ -94,14 +94,15 @@ if ! xcrun simctl install "$UDID" "$APP" > "$OUT/install.txt" 2>&1; then
   exit 1
 fi
 
-# shot <name>: one picture of the device. On a busy CI Mac the capture can stall for as long as the
-# app keeps drawing and only return once the screen is still, so each one is timed (shots.txt says
-# when it was asked for and when it came back), and the whole run is also recorded as a video below:
-# frames are written as the device produces them, whatever the stills do.
+# shot <name>: one picture of the device. A capture takes from under a second to many seconds on a
+# CI Mac (the first ones of a boot are the slow ones), so each is timed in shots.txt, the QA script
+# waits for it (see ACK below), and the whole run is also recorded as a video: what a still misses
+# (motion, a state that lasted a moment) is in run.mp4.
 shot() {
+  local asked; asked="$(date -u +%H:%M:%S)"
   local t0=$SECONDS
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png" >/dev/null 2>>"$OUT/screenshot.err" || echo "no screenshot for $1" | tee -a "$OUT/problems.txt"
-  echo "$1 asked $(date -u +%H:%M:%S -r $(( $(date +%s) - (SECONDS - t0) )) 2>/dev/null) back $(date -u +%H:%M:%S) ($((SECONDS - t0)) s)" >> "$OUT/shots.txt"
+  echo "$1 asked $asked back $(date -u +%H:%M:%S) ($((SECONDS - t0)) s)" >> "$OUT/shots.txt"
 }
 # The first screenshot of a boot takes many seconds (the service starts): spend them before the app runs.
 shot warmup && rm -f "$OUT/warmup.png"
@@ -141,10 +142,16 @@ JXA
 # log through plain paths. "Save as" sheets are skipped in QA builds: exports land in the folder.
 mkdir -p "$OUT/exports"
 : > "$LOG"
+# ACK: how many step pictures have been taken. The QA script reads it after each "STEP" and only
+# goes on once its picture exists, so a slow capture cannot photograph the step after the one it
+# is named for. The path is handed over in a copy of the script (the app reads files of this Mac).
+ACK="$OUT/ack.txt"
+echo 0 > "$ACK"
+{ printf 'window.__MN_SMOKE_ACK__ = "%s";\n' "$ACK"; cat "$HERE/ios-smoke.js"; } > "$OUT/qa-script.js"
 SIMCTL_CHILD_MONOLITH_TRACE="$LOG" \
 SIMCTL_CHILD_RUST_LOG="monolith_lib=debug,warn" \
 SIMCTL_CHILD_RUST_BACKTRACE="1" \
-SIMCTL_CHILD_MONOLITH_QA_SCRIPT="$HERE/ios-smoke.js" \
+SIMCTL_CHILD_MONOLITH_QA_SCRIPT="$OUT/qa-script.js" \
 SIMCTL_CHILD_MONOLITH_QA_SAVE_DIR="$OUT/exports" \
   xcrun simctl launch --console-pty "$UDID" "$ID" > "$OUT/stdout.log" 2>&1 &
 CONSOLE=$!
@@ -181,6 +188,7 @@ while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
       N=$((N + 1))
       sleep 0.4
       shot "$(printf '%02d' "$N")-$2"
+      echo "$N" > "$ACK.new" && mv -f "$ACK.new" "$ACK"
     elif [ "$1" = "TAP" ]; then
       # Never wait for the click: where posting is not permitted the helper can sit on a system
       # prompt for minutes, and the pictures of the steps after it would all be taken too late.

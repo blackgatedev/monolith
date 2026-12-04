@@ -77,6 +77,21 @@ html[data-phone] {
   --page-gutter: 20px;
 }
 
+/* ── First run and sign-in: below the status bar, and scrolling when the card is taller than what
+   is left of the screen (a small phone, or the keyboard open). ───────────────────────────────── */
+html[data-ios] .mn-auth__top { top: var(--safe-top); }
+html[data-phone] .mn-auth {
+  display: flex; flex-direction: column; align-items: center;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  padding: calc(var(--safe-top) + 50px) calc(16px + var(--safe-right)) calc(var(--safe-bottom) + 20px) calc(16px + var(--safe-left));
+}
+html[data-keyboard] .mn-auth { bottom: auto; height: var(--vvh, 100%); padding-bottom: 20px; }
+/* The art stays where it is while the card scrolls over it. */
+html[data-phone] .mn-auth__bg, html[data-phone] .mn-auth__vignette, html[data-phone] .mn-auth__flash { position: fixed; }
+html[data-phone] .mn-auth__top { height: 46px; padding: 0 20px; }
+/* Centred while it fits, from the top once it does not (an auto margin never goes negative). */
+html[data-phone] .mn-auth__center { flex: none; width: 100%; max-width: 420px; margin: auto 0; }
+
 /* ── Shell ───────────────────────────────────────────────────────────────── */
 html[data-phone] .shell { display: block; }
 html[data-phone] .main { position: absolute; inset: 0; }
