@@ -106,6 +106,7 @@ For a quick update after the first install, upload `dist/` and run `sudo systemc
 | `LOG_LEVEL` | `info` | |
 | `AI_PRESENCE_TTL_MS` | `600000` | AI presence sessions expire this long after their last write or update |
 | `AI_HISTORY_DAYS` | `90` | retention of ended AI sessions (SQLite `ai_sessions`, pruned daily) |
+| `GOWILD_SERVER_FETCH` | `on` | `off` stops the server from checking Frontier itself (`POST /gowild/fetch` returns 404). The shared 1-hour fare cache keeps working either way |
 
 ## 5. What the server does on its own
 - **Hourly:** `PRAGMA optimize`, prune idempotency mids older than 7 days, prune expired refresh tokens, WAL checkpoint.

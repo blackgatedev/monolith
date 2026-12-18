@@ -78,6 +78,7 @@
 | **OneDrive & SharePoint** | Browse your OneDrive and synced SharePoint libraries. Markdown files stay **in sync both ways**, and Word files import. |
 | **Google Calendar** | Two-way sync for dated tasks. |
 | **Calendar URLs** | Subscribe to any ICS/webcal feed (school, work, team calendars). |
+| **GoWild** | A fare finder for Frontier's GoWild! pass. Split-flap airport boards, search one route or **anywhere, any time** (filtered by region), and results on a zoomable US map. Hover a route for departure and arrival times, click to pick a flight, then **Book on Frontier**. Results are shared for an hour across Monolith users, and scans split their work between your connection and the sync server. |
 
 ### 📦 Import, export & backups
 | | |
@@ -115,6 +116,7 @@ Cloud spaces, shared workspaces, real-time collaboration and AI presence run thr
 - **Runtime:** Node 24, Fastify and the built-in `node:sqlite`. No native modules, no external database.
 - **Footprint:** comfortably runs on a free **Oracle Cloud Ampere A1** (ARM64) VM.
 - **Includes:** Caddy for automatic HTTPS, systemd units, nightly backups and optional off-site Object Storage.
+- **GoWild:** the server keeps a shared 1-hour fare cache and checks Frontier itself on its own paced queue. Set `GOWILD_SERVER_FETCH=off` to turn the server-side checks off; the cache keeps working.
 
 ```bash
 # on the VM, after uploading the server build to /opt/monolith
