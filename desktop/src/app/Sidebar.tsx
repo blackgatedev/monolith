@@ -1,7 +1,7 @@
 // Sidebar: brand, primary nav, pinned, spaces with page trees, user menu. Resizable + collapsible.
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, PinOff, KeyRound, Compass, Cloud, Lock, MoreHorizontal, ArrowUp, ArrowDown, Table2 } from 'lucide-react';
+import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, PinOff, KeyRound, Compass, Cloud, Lock, MoreHorizontal, ArrowUp, ArrowDown, Table2, Plane } from 'lucide-react';
 import type { WorkspaceFeature } from '@monolith/shared';
 import { FEATURE_DISABLED_HINT, useFeature } from '@/lib/features';
 import { toast } from '@/ui/Toast';
@@ -112,12 +112,54 @@ const PrimaryNav = memo(function PrimaryNav() {
       <NavItem icon={HomeIcon} label="Home" active={route.name === 'home'} onClick={() => navigate({ name: 'home' })} />
       <NavItem icon={InboxIcon} label="Inbox" active={route.name === 'inbox'} onClick={() => navigate({ name: 'inbox' })} badge={unread + count || undefined} />
       <SearchTrigger />
-      <OneDriveNav />
-      <GatedNavItem feature="github" icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
-      <DiscordNav />
+      <MoreNav />
     </nav>
   );
 });
+
+function MoreNav() {
+  const route = useRoute();
+  const oneDriveOpen = useOneDrive((s) => s.browserOpen);
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const open = hovered || pinned;
+  const close = () => { setHovered(false); setPinned(false); };
+
+  return (
+    <div className="sb-more" data-open={open}
+      onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHovered(true); }}
+      onPointerLeave={(e) => {
+        if (e.currentTarget.querySelector('.sb-more-panel :focus-visible')) setPinned(true);
+        setHovered(false);
+      }}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open) return;
+        e.stopPropagation();
+        trigger.current?.focus();
+        close();
+      }}
+    >
+      <NavItem ref={trigger} icon={MoreHorizontal} label="More" active={!open && (oneDriveOpen || route.name === 'github' || route.name === 'gowild')}
+        aria-expanded={open} aria-controls={id} hint={<ChevronDown className="sb-more-chevron" size={14} />}
+        onClick={() => { if (pinned) close(); else setPinned(true); }} />
+      <div id={id} className="sb-more-panel" inert={!open} onClick={(e) => {
+        if (!(e.target instanceof Element) || !e.target.closest('button:not([aria-disabled="true"])')) return;
+        if (e.currentTarget.contains(document.activeElement)) trigger.current?.focus();
+        close();
+      }}>
+        <div className="sb-more-items">
+          <OneDriveNav />
+          <GatedNavItem feature="github" icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
+          <DiscordNav />
+          <NavItem icon={Plane} label="GoWild" active={route.name === 'gowild'} onClick={() => navigate({ name: 'gowild' })} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function DiscordNav() {
   const enabled = useDiscord((s) => s.prefs.enabled);

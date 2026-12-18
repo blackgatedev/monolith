@@ -7,7 +7,7 @@ import {
 import {
   Archive, Bot, Bug, CalendarDays, FilePlus, FolderPlus, Focus, Home as HomeIcon, Inbox as InboxIcon, Info, Keyboard, KeyRound,
   LayoutDashboard, ListTodo, Palette, PanelLeft, Plug, RefreshCw, Settings, SquareKanban, Table2, User, Building2, CircleCheckBig, House,
-  FileUp, FolderUp, Cloud, GitPullRequest, Bell, Eye,
+  FileUp, FolderUp, Cloud, GitPullRequest, Bell, Eye, Plane,
 } from 'lucide-react';
 import { GithubIcon } from '@/integrations/github/icon';
 import { DiscordIcon } from '@/integrations/discord/icon';
@@ -45,6 +45,7 @@ export function commands(): CommandDef[] {
     { id: 'onedrive', label: 'Open from OneDrive', icon: Cloud, keywords: 'onedrive microsoft sharepoint cloud files docx word markdown open browse', group: 'command', run: () => void import('@/integrations/onedrive/state').then((m) => m.openOneDriveBrowser()) },
     { id: 'github', label: 'Open GitHub', icon: GithubIcon, keywords: 'git pull requests issues repositories code review dashboard', group: 'command', run: () => navigate({ name: 'github', path: '' }) },
     { id: 'discord', label: 'Open Discord', icon: DiscordIcon, keywords: 'chat messages servers dm voice call', group: 'command', run: () => navigate({ name: 'discord' }) },
+    { id: 'gowild', label: 'Open GoWild', icon: Plane, keywords: 'frontier flights fares travel airports', group: 'command', run: () => navigate({ name: 'gowild' }) },
     { id: 'github-reviews', label: 'GitHub: Review requests', icon: Eye, keywords: 'git pull request pr approve review waiting', group: 'command', run: () => navigate({ name: 'github', path: `pulls?q=${encodeURIComponent('is:open review-requested:@me')}` }) },
     { id: 'github-prs', label: 'GitHub: My pull requests', icon: GitPullRequest, keywords: 'git pr authored open', group: 'command', run: () => navigate({ name: 'github', path: 'pulls' }) },
     { id: 'github-inbox', label: 'GitHub: Notifications', icon: Bell, keywords: 'git inbox mentions unread', group: 'command', run: () => navigate({ name: 'github', path: 'notifications' }) },

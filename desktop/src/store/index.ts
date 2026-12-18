@@ -20,7 +20,8 @@ export type Route =
   /** GitHub viewer; `path` is a github.com path ("owner/repo/pull/12/files"), '' = dashboard. */
   | { name: 'github'; path?: string }
   /** Discord panel (desktop): the native Discord webview; the sidebar switches into Discord mode. */
-  | { name: 'discord' };
+  | { name: 'discord' }
+  | { name: 'gowild' };
 
 export type WorkspaceTab = 'overview' | 'members' | 'requests' | 'invites' | 'spaces' | 'features' | 'settings';
 

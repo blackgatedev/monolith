@@ -7,6 +7,7 @@ pub mod db;
 pub mod discord;
 pub mod files;
 pub mod github;
+pub mod gowild;
 pub mod hook;
 pub mod ics;
 pub mod mcp;
@@ -225,6 +226,7 @@ pub fn run() {
             aitools::ai_hooks_get,
             aitools::ai_hooks_set,
             ics::ics_fetch,
+            gowild::gowild_booking_page,
             github::github_request,
             github::github_download,
             github::github_has_token,

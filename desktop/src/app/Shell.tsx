@@ -31,6 +31,7 @@ const WorkspaceView = lazy(() => import('./workspace/WorkspaceView').then((m) =>
 const GitHubView = lazy(() => import('@/integrations/github/GitHubView'));
 const DiscordView = lazy(() => import('@/integrations/discord/DiscordView'));
 const DiscordHost = lazy(() => import('@/integrations/discord/DiscordHost'));
+const GoWildView = lazy(() => import('@/integrations/gowild/GoWildView'));
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -97,6 +98,8 @@ export function Shell({ entering }: { entering?: boolean }) {
 
 function Routed() {
   const route = useRoute();
+  const session = useSession();
+  const sessionKey = JSON.stringify([session?.mode, session?.serverUrl, session?.user.id]);
   const key = route.name === 'page' ? `page:${route.id}` : route.name === 'space' ? `space:${route.id}` : route.name === 'workspace' ? `ws:${route.id}` : route.name;
   useEffect(() => { document.querySelector<HTMLElement>('.main')?.setAttribute('data-scrolled', 'false'); }, [key]);
   return (
@@ -117,6 +120,7 @@ function Routed() {
         {route.name === 'workspace' && <Suspense fallback={null}><WorkspaceView id={route.id} tab={route.tab} /></Suspense>}
         {route.name === 'github' && <FeatureGate feature="github" title="GitHub"><Suspense fallback={null}><GitHubView /></Suspense></FeatureGate>}
         {route.name === 'discord' && <Suspense fallback={null}><DiscordView /></Suspense>}
+        {route.name === 'gowild' && <Suspense fallback={null}><GoWildView key={sessionKey} /></Suspense>}
       </motion.div>
     </AnimatePresence>
   );

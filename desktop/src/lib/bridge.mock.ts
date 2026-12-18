@@ -376,6 +376,7 @@ export function createMockBridge(): MonolithBridge {
         return new Promise((resolve) => {
           const i = document.createElement('input');
           i.type = 'file'; i.accept = accept.join(','); i.multiple = !!multiple;
+          i.oncancel = () => resolve([]);
           i.onchange = async () => resolve(await Promise.all([...(i.files ?? [])].map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', bytes: new Uint8Array(await f.arrayBuffer()) }))));
           i.click();
         });

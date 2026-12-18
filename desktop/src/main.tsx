@@ -14,7 +14,7 @@ function showError(where: string, e: unknown) {
 
 // Preview harnesses exist only in dev builds; `?notify` (the desktop popup window) is permanent.
 const devHarness = import.meta.env.DEV
-  ? (q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : q.has('github') ? 'github' : q.has('discord') ? 'discord' : null)
+  ? (q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : q.has('github') ? 'github' : q.has('discord') ? 'discord' : q.has('gowild') ? 'gowild' : null)
   : null;
 const harness = q.has('notify') ? 'notify' : devHarness;
 
@@ -40,6 +40,9 @@ if (import.meta.env.DEV && harness === 'tour') import('./onboarding/Harness').th
 
 // ── github agent: TEMP harness (?github | &path=owner/repo/pull/42/files). Remove before ship. ──
 if (import.meta.env.DEV && harness === 'github') import('./integrations/github/Harness').then((m) => m.mountGitHubHarness()).catch((e) => showError('github harness', e));
+
+// ── TEMP harness (?gowild | &demo). Remove before ship. ──
+if (import.meta.env.DEV && harness === 'gowild') import('./integrations/gowild/Harness').then((m) => m.mountGoWildHarness()).catch((e) => showError('gowild harness', e));
 
 if (harness === 'notify') import('./notify').then((m) => m.mountNotify()).catch((e) => showError('notify', e));
 
