@@ -14,6 +14,7 @@ import { raw, values, emptyHealth, report } from './read.ts';
 import { state, put, persist, insights, type Row } from './store.ts';
 import { testWindow, valid, median, decompose, mean, sum } from './stats.ts';
 import { alerts } from './alerts.ts';
+import { earlySignals } from './early.ts';
 
 const pct = (n: number) => Math.round(n * 100) + '%';
 const delta = (n: number) => (n > 0 ? 'up ' + pct(n) : 'down ' + pct(-n));
@@ -1896,7 +1897,17 @@ export function evaluate(g: RbxGame) {
   return { results, health, large, outlook, experiments: prices.map((p) => p.item) };
 }
 export function analyze(g: RbxGame) {
-  const { results, health, large, outlook, experiments } = evaluate(g);
+  const evaluated = evaluate(g);
+  const { health, large, outlook, experiments } = evaluated;
+  // Small games: the statistical rules above need big samples, so add the early-signal rules (labelled as such).
+  const early = large ? [] : earlySignals(g, outlook);
+  const results = [...evaluated.results, ...early.filter((e) => !evaluated.results.some((r) => r.fingerprint === e.fingerprint))];
+  if (health.score === null && early.length) {
+    const problem = early.filter((i) => i.tone === 'problem').sort((a, b) => b.priority - a.priority)[0];
+    const win = early.filter((i) => i.tone === 'win').sort((a, b) => b.priority - a.priority)[0];
+    // Two short sentences read better than one stitched clause (titles can already contain 'but').
+    health.headline = win && problem ? `${win.title}. ${problem.title}.` : (problem ?? win ?? early[0]!).title + '.';
+  }
   const old = new Map(insights(g.id, false).map((i) => [i.fingerprint, i]));
   const fresh: RbxInsight[] = [];
   tx(() => {
@@ -1976,6 +1987,12 @@ export function analyze(g: RbxGame) {
           });
         if (i.status === 'dismissed' || incomplete) continue;
         put(g.id, 'clear:' + i.id, true);
+        persist({ ...i, status: 'resolved' });
+      }
+    // Early signals resolve as soon as their pattern is gone (records age out after a week).
+    if (!large && g.sync.status === 'idle')
+      for (const i of old.values()) {
+        if (!i.rule.startsWith('early.') || i.status === 'dismissed' || i.status === 'resolved') continue;
         persist({ ...i, status: 'resolved' });
       }
     alerts(g, fresh);
