@@ -216,11 +216,12 @@ export async function sendTestNotification() {
     target: null, createdAt: Date.now(), readAt: null,
   };
   const p = notificationPrefs();
-  // test both channels explicitly
+  // Same channel real notifications use: the desktop popup; the in-app toast only when it can't show.
   const { toast } = await import('@/ui/Toast');
   if (bridge.kind === 'tauri' && p.desktop) {
     const r = await bridge.notify.show({ id: n.id, title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
-    if (!r.shown) toast('The desktop popup was suppressed');
+    if (r.shown) return;
+    toast('The desktop popup was suppressed');
   }
   toast.notice({ title: n.title, body: n.body, actorName: n.actor!.name, actorId: n.actor!.userId, avatarAssetId: n.actor!.avatarAssetId, agentLabel: 'Claude Code', accent: 'ai' });
 }

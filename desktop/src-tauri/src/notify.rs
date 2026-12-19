@@ -226,8 +226,8 @@ mod win {
     /// inactive, and popups are never activated. Acrylic, then plain blur as the fallback.
     pub fn frosted(hwnd: HWND) -> &'static str {
         const WCA_ACCENT_POLICY: u32 = 19;
-        // Barely-there white tint (AABBGGRR, alpha ~20/255): the desktop stays clearly visible, blurred.
-        let tint: u32 = 0x14FFFFFF;
+        // Dark tint (AABBGGRR, alpha ~220/255): white text must read over light wallpapers and apps.
+        let tint: u32 = 0xDC1A1616;
         let Some(set) = set_wca() else { return "none" };
         for (state, name) in [(4u32, "acrylic"), (3u32, "blur")] {
             let mut policy = AccentPolicy { state, flags: 0, gradient: tint, animation: 0 };
