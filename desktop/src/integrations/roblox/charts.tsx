@@ -426,15 +426,65 @@ export function Quadrant({ points, xLabel, yLabel, xUnit, yUnit, xMid, yMid, lab
   </div>;
 }
 
-/** Ranked funnel with the biggest leak called out. */
+/** Funnel from player counts: bar = share of the first step, drop = loss from the previous step, biggest loss called out. */
 export function Funnel({ steps }: { steps: { name: string; users: number | null; completionRate: number | null; churnRate: number | null }[] }) {
-  const worst = steps.reduce((best, s, i) => (s.churnRate ?? 0) * (steps[i - 1]?.users ?? 0) > (steps[best]?.churnRate ?? 0) * (steps[best - 1]?.users ?? 0) ? i : best, 1);
+  const first = steps.find((s) => s.users != null)?.users ?? null;
+  const lost = steps.map((s, i) => (i && s.users != null && steps[i - 1]?.users != null ? steps[i - 1]!.users! - s.users : 0));
+  const worst = lost.reduce((b, v, i) => (v > (lost[b] ?? 0) ? i : b), 0);
   return <ol className="rc-funnel">
-    {steps.map((s, i) => <li key={s.name} data-worst={i === worst || undefined} style={{ ['--w' as string]: s.completionRate ?? 0, ['--i' as string]: i }}>
-      <span className="rc-funnel-name">{s.name}</span>
-      <span className="rc-funnel-bar"><i /></span>
-      <span className="rc-funnel-val">{s.completionRate != null ? Math.round(s.completionRate * 100) + '%' : '—'}</span>
-      {i > 0 && <span className="rc-funnel-drop">{s.churnRate != null ? '−' + Math.round(s.churnRate * 100) + '%' : ''}{i === worst ? ' · biggest leak' : ''}</span>}
-    </li>)}
+    {steps.map((s, i) => {
+      const share = first && s.users != null ? s.users / first : null;
+      const prev = steps[i - 1]?.users;
+      const drop = i && s.users != null && prev ? 1 - s.users / prev : null;
+      return <li key={s.name + i} data-worst={(i === worst && lost[i]! > 0) || undefined} style={{ ['--w' as string]: share ?? 0, ['--i' as string]: i }}>
+        <span className="rc-funnel-name" title={s.name}>{s.name}</span>
+        <span className="rc-funnel-bar"><i /></span>
+        <span className="rc-funnel-val">{s.users != null ? fmt(s.users, 'users') : '—'}</span>
+        <span className="rc-funnel-drop">{drop != null ? (drop > 0 ? '−' : '+') + Math.round(Math.abs(drop) * 100) + '%' : ''}{i === worst && lost[i]! > 0 ? ' · biggest leak' : ''}</span>
+      </li>;
+    })}
   </ol>;
+}
+
+/** Journey flow: steps as columns by depth, links sized by players, the step that loses the most players highlighted. */
+export function JourneyFlow({ nodes, transitions }: { nodes: { name: string; depth: number; users: number; dropOff: number; dropRate: number | null }[]; transitions: { from: string; to: string; users: number }[] }) {
+  const [ref, w] = useWidth<HTMLDivElement>();
+  const [hot, setHot] = useState<string | null>(null);
+  const shown = nodes.filter((n) => n.depth < 7);
+  const cols = new Map<number, typeof shown>();
+  for (const n of shown) cols.set(n.depth, [...(cols.get(n.depth) ?? []), n].slice(0, 6));
+  const depths = [...cols.keys()].sort((a, b) => a - b);
+  const h = Math.max(220, Math.max(...depths.map((d) => cols.get(d)!.length)) * 58 + 30);
+  const maxUsers = Math.max(1, ...shown.map((n) => n.users));
+  const colW = depths.length > 1 ? (w - 150) / (depths.length - 1) : 0;
+  const pos = new Map<string, { x: number; y: number; hgt: number }>();
+  for (const d of depths) {
+    const list = cols.get(d)!;
+    const slot = (h - 20) / list.length;
+    list.forEach((n, i) => {
+      const hgt = Math.max(6, (n.users / maxUsers) * Math.min(slot - 18, 90));
+      pos.set(n.name, { x: 10 + depths.indexOf(d) * colW, y: 10 + i * slot + (slot - hgt) / 2, hgt });
+    });
+  }
+  const worst = shown.reduce<typeof shown[number] | null>((b, n) => (n.dropOff > (b?.dropOff ?? 0) ? n : b), null);
+  const links = transitions.filter((t) => pos.has(t.from) && pos.has(t.to) && pos.get(t.to)!.x > pos.get(t.from)!.x);
+  return <div ref={ref} className="rc-journey" style={{ height: h }} onPointerLeave={() => setHot(null)}>
+    {w > 0 && <svg width={w} height={h}>
+      {links.map((t, i) => {
+        const a = pos.get(t.from)!, b = pos.get(t.to)!;
+        const x1 = a.x + 10, x2 = b.x, y1 = a.y + a.hgt / 2, y2 = b.y + b.hgt / 2, mx = (x1 + x2) / 2;
+        const sw = Math.max(1.5, (t.users / maxUsers) * 40);
+        return <path key={i} d={`M${x1} ${y1}C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`} className="rc-jlink" data-hot={hot === t.from || hot === t.to || undefined} style={{ strokeWidth: sw }}><title>{`${t.from} → ${t.to}: ${t.users}`}</title></path>;
+      })}
+      {shown.filter((n) => pos.has(n.name)).map((n) => {
+        const p = pos.get(n.name)!;
+        const bad = worst?.name === n.name;
+        return <g key={n.name} className="rc-jnode" data-worst={bad || undefined} onPointerEnter={() => setHot(n.name)}>
+          <rect x={p.x} y={p.y} width={10} height={p.hgt} rx={3} />
+          <text x={p.x + 16} y={p.y + p.hgt / 2 - 6} className="rc-jname">{n.name.length > 22 ? n.name.slice(0, 21) + '…' : n.name}</text>
+          <text x={p.x + 16} y={p.y + p.hgt / 2 + 9} className="rc-jval">{fmt(n.users, 'users')}{n.dropRate != null && n.dropOff > 0 ? ` · ${Math.round(n.dropRate * 100)}% stop` : ''}</text>
+        </g>;
+      })}
+    </svg>}
+  </div>;
 }

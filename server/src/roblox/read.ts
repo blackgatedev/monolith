@@ -10,6 +10,7 @@ import {
   type RbxGranularity,
   type ProductsResult,
   type BehaviorResult,
+  type JourneyStat,
   type CohortGrid,
   type HealthScore,
   type PlaceVersion,
@@ -272,7 +273,9 @@ export function behavior(g: RbxGame, r: RbxRange): BehaviorResult {
       funnels: state(g.id, 'FunnelName', fallback),
       customEvents: state(g.id, 'CustomEventName', fallback),
       economy: report(g, 'EconomyTransactionAmount', 'day', ['FlowType', 'ItemSku']).availability,
+      journeys: state(g.id, 'JourneyName', fallback),
     },
+    journeys: journeys(g, end),
     funnels: [...new Set(steps.map((l) => l.dims.FunnelName!))].map((name) => {
       const lines = steps
         .filter((l) => l.dims.FunnelName === name)
@@ -315,6 +318,38 @@ export function behavior(g: RbxGame, r: RbxRange): BehaviorResult {
       count: total(counts.find((a) => JSON.stringify(l.dims) === JSON.stringify(a.dims))?.points ?? []),
     })),
   };
+}
+/** Journeys from the latest 7-day snapshot of FromNode → ToNode transitions. */
+function journeys(g: RbxGame, end: number): JourneyStat[] {
+  const latest = (l: RbxSeries) => { const p = l.points.filter(valid).at(-1); return p ? p.v : null; };
+  const edges = raw(g.id, 'JourneyTransitionCount', 'none', end - 35 * D, end, ['JourneyName', 'FromNode', 'ToNode']);
+  const totals = raw(g.id, 'JourneyTotalUsers', 'none', end - 35 * D, end, ['JourneyName']);
+  return [...new Set(edges.map((l) => l.dims.JourneyName!))].map((name) => {
+    const transitions = edges
+      .filter((l) => l.dims.JourneyName === name)
+      .map((l) => ({ from: l.dims.FromNode!, to: l.dims.ToNode!, users: latest(l) ?? 0 }))
+      .filter((t) => t.users > 0);
+    const inflow = new Map<string, number>(), outflow = new Map<string, number>();
+    for (const t of transitions) {
+      inflow.set(t.to, (inflow.get(t.to) ?? 0) + t.users);
+      outflow.set(t.from, (outflow.get(t.from) ?? 0) + t.users);
+    }
+    // Depth by breadth-first walk from the synthetic entry node.
+    const depth = new Map<string, number>([['__entry__', 0]]);
+    for (let changed = true, guard = 0; changed && guard < 50; guard++) {
+      changed = false;
+      for (const t of transitions) {
+        const d = depth.get(t.from);
+        if (d !== undefined && !depth.has(t.to)) { depth.set(t.to, d + 1); changed = true; }
+      }
+    }
+    const nodes = [...inflow.keys()].filter((n) => n !== '__entry__' && !n.startsWith('__exit')).map((n) => {
+      const users = inflow.get(n) ?? 0, next = outflow.get(n) ?? 0, dropOff = Math.max(0, users - next);
+      return { name: n, depth: depth.get(n) ?? 99, users, next, dropOff, dropRate: users ? dropOff / users : null };
+    }).sort((a, b) => a.depth - b.depth || b.users - a.users);
+    const total = totals.find((l) => l.dims.JourneyName === name);
+    return { name, users: total ? latest(total) : outflow.get('__entry__') ?? null, nodes, transitions };
+  }).sort((a, b) => (b.users ?? 0) - (a.users ?? 0));
 }
 export function cohorts(g: RbxGame, granularity: 'day' | 'week'): CohortGrid {
   const daily = granularity === 'day',

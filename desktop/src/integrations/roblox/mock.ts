@@ -680,7 +680,15 @@ export const mockBackend: RobloxBackend = {
         { flow: 'source', sku: 'Quests', amount: 9_800_000, count: 140_000 }, { flow: 'sink', sku: 'Upgrades', amount: 39_500_000, count: 820_000 },
         { flow: 'sink', sku: 'Pet eggs', amount: 12_900_000, count: 96_000 }, { flow: 'sink', sku: 'Rebirths', amount: 4_300_000, count: 18_400 },
       ],
-      availability: { funnels: 'ok', customEvents: 'ok', economy: 'ok' },
+      journeys: [(() => {
+        const t = [['__entry__', 'Spawned', 1000], ['Spawned', 'Picked a pickaxe', 860], ['Picked a pickaxe', 'Mined first ore', 760], ['Mined first ore', 'Opened shop', 410], ['Mined first ore', 'Sold ore', 240], ['Opened shop', 'Bought upgrade', 180], ['Sold ore', 'Bought upgrade', 150], ['Bought upgrade', 'Joined a mine', 230]] as const;
+        const inflow = new Map<string, number>(), out = new Map<string, number>();
+        for (const [a, b, n] of t) { inflow.set(b, (inflow.get(b) ?? 0) + n); out.set(a, (out.get(a) ?? 0) + n); }
+        const depth: Record<string, number> = { Spawned: 1, 'Picked a pickaxe': 2, 'Mined first ore': 3, 'Opened shop': 4, 'Sold ore': 4, 'Bought upgrade': 5, 'Joined a mine': 6 };
+        return { name: 'FirstPlay', users: 1000, transitions: t.map(([from, to, users]) => ({ from, to, users })),
+          nodes: [...inflow].map(([name, users]) => ({ name, depth: depth[name] ?? 9, users, next: out.get(name) ?? 0, dropOff: Math.max(0, users - (out.get(name) ?? 0)), dropRate: users ? Math.max(0, users - (out.get(name) ?? 0)) / users : null })) };
+      })()],
+      availability: { funnels: 'ok', customEvents: 'ok', economy: 'ok', journeys: 'ok' },
     };
   },
   async cohorts(_id, granularity): Promise<CohortGrid> {

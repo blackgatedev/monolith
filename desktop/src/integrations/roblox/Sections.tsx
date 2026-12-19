@@ -7,7 +7,7 @@ import type {
 } from '@monolith/shared';
 import { RBX_RANGE_MS } from '@monolith/shared';
 import { copyText } from '@/app/actions';
-import { CohortHeatmap, Funnel, Quadrant, Sparkline, TimeChart, Waterfall, type Marker } from './charts';
+import { CohortHeatmap, Funnel, JourneyFlow, Quadrant, Sparkline, TimeChart, Waterfall, type Marker } from './charts';
 import { AVAILABILITY_TEXT, fmt, pct, pts } from './format';
 import { beforeAfter } from './links';
 import { ExperimentsCard, ForecastCard, PacingCard, ReleaseWatchCard } from './Reasoning';
@@ -359,43 +359,62 @@ AnalyticsService:LogCustomEvent(player, "RebirthCompleted", 1)
 AnalyticsService:LogEconomyEvent(player, Enum.AnalyticsEconomyFlowType.Source,
   "Coins", 50, balance, Enum.AnalyticsEconomyTransactionType.Gameplay.Name)`;
 
+const funnelLabel = (n: string) => n === 'FUNNEL_TYPE_ONBOARDING' ? 'Onboarding' : n.replace(/([a-z])([A-Z])/g, '$1 $2');
+
 export function BehaviorSection({ game, range }: { game: RbxGame; range: RbxRange }) {
   const [ref, data, err] = useLazy<BehaviorResult>(() => rbx.behavior(game.id, range), [game.id, range]);
-  const none = data && data.availability.funnels !== 'ok' && data.availability.customEvents !== 'ok' && data.availability.economy !== 'ok';
-  const funnel = data?.funnels[0];
+  const [fi, setFi] = useState(0);
+  const [ji, setJi] = useState(0);
+  const funnels = data?.funnels.filter((f) => f.availability === 'ok' && f.steps.length) ?? [];
+  const journeys = data?.journeys?.filter((j) => j.nodes.length) ?? [];
+  const none = data && !funnels.length && !journeys.length && data.availability.customEvents !== 'ok' && data.availability.economy !== 'ok';
+  const funnel = funnels[Math.min(fi, funnels.length - 1)];
+  const journey = journeys[Math.min(ji, journeys.length - 1)];
+  const jWorst = journey?.nodes.reduce<(typeof journey.nodes)[number] | null>((b, n) => (n.dropOff > (b?.dropOff ?? 0) ? n : b), null);
   const sources = data?.economy.filter((e) => e.flow === 'source') ?? [];
   const sinks = data?.economy.filter((e) => e.flow === 'sink') ?? [];
   const inflow = sources.reduce((a, e) => a + (e.amount ?? 0), 0), outflow = sinks.reduce((a, e) => a + (e.amount ?? 0), 0);
-  const maxFlow = Math.max(1, ...data?.economy.map((e) => e.amount ?? 0) ?? [1]);
-  return <Section id="behavior" kicker="Behavior" innerRef={ref} title={funnel ? 'What players actually do' : 'What players do in your game'}
-    note="From your game’s AnalyticsService events">
+  const maxFlow = Math.max(1, ...(data?.economy.map((e) => e.amount ?? 0) ?? [1]));
+  return <Section id="behavior" kicker="Behavior" innerRef={ref} title={journey && jWorst && jWorst.dropOff > 0 ? `In ${funnelLabel(journey.name)}, the most players stop at “${jWorst.name}”` : funnels.length ? 'What players actually do' : 'What players do in your game'}
+    note="From your game’s AnalyticsService events · latest 7 days">
     {err && <Unavailable a="error" detail={err} />}
     {!data && !err ? <Loading h={240} /> : none ? <div className="rx-card rx-instrument">
-      <div><Code2 size={20} strokeWidth={1.5} /><b>Add a few lines to see funnels, events and your economy</b>
+      <div><Code2 size={20} strokeWidth={1.5} /><b>Add a few lines to see funnels, journeys, events and your economy</b>
         <p>Roblox only knows what happens inside your game if you tell it. Monolith picks these up automatically within a day, with no extra setup here.</p></div>
       <pre><button type="button" className="rx-copy" onClick={() => void copyText(SNIPPET, 'Copied Luau')}><Copy size={13} /> Copy</button><code>{SNIPPET}</code></pre>
-    </div> : data && <div className="rx-grid">
-      {funnel && funnel.availability === 'ok' && <div className="rx-card rx-card-wide" data-tour="rx-funnel">
-        <div className="rx-card-h"><b>{funnel.name} funnel</b><small>{fmt(funnel.steps[0]?.users ?? null, 'users')} new players</small></div>
-        <Funnel steps={funnel.steps} />
-      </div>}
-      {sources.length > 0 && <div className="rx-card">
-        <div className="rx-card-h"><b>Economy</b><small>{outflow ? (inflow / outflow).toFixed(2) + ' coins earned per coin spent' : ''}</small></div>
-        {inflow > outflow * 1.15 && <p className="rx-warnline">Players earn {pct(inflow / outflow - 1)} more than they spend. Balances will inflate and prices will feel cheap.</p>}
-        <div className="rx-flow">
-          {[...sources.map((e) => ({ ...e, side: 'in' })), ...sinks.map((e) => ({ ...e, side: 'out' }))].map((e) => <div key={e.flow + e.sku} data-side={e.side}>
-            <span>{e.sku}</span><i><b style={{ width: Math.round(((e.amount ?? 0) / maxFlow) * 100) + '%' }} /></i><em>{fmt(e.amount, 'count')}</em>
-          </div>)}
+    </div> : data && <>
+      {journey && <div className="rx-card" data-tour="rx-journey">
+        <div className="rx-card-h"><b>Journeys</b><small>{journey.users != null ? `${fmt(journey.users, 'users')} players started “${funnelLabel(journey.name)}”` : ''}</small>
+          {journeys.length > 1 && <div className="rx-seg-ctl" role="group" aria-label="Journey">{journeys.map((j, i) => <button key={j.name} type="button" aria-pressed={j === journey} onClick={() => setJi(i)}>{funnelLabel(j.name)}</button>)}</div>}
         </div>
+        <JourneyFlow nodes={journey.nodes} transitions={journey.transitions} />
+        {jWorst && jWorst.dropOff > 0 && <p className="rx-foot"><b>{fmt(jWorst.dropOff, 'users')} players ({Math.round((jWorst.dropRate ?? 0) * 100)}%) stop at {jWorst.name}</b>, the most of any step in this journey.</p>}
       </div>}
-      {data.customEvents.length > 0 && <div className="rx-card rx-card-wide">
+      <div className="rx-grid">
+        {funnel && <div className="rx-card rx-card-wide" data-tour="rx-funnel">
+          <div className="rx-card-h"><b>{funnelLabel(funnel.name)} funnel</b><small>{fmt(funnel.steps[0]?.users ?? null, 'users')} players started</small>
+            {funnels.length > 1 && <div className="rx-seg-ctl rx-seg-wrap" role="group" aria-label="Funnel">{funnels.map((f, i) => <button key={f.name} type="button" aria-pressed={f === funnel} onClick={() => setFi(i)}>{funnelLabel(f.name)}</button>)}</div>}
+          </div>
+          <Funnel steps={funnel.steps} />
+        </div>}
+        {sources.length > 0 && <div className="rx-card">
+          <div className="rx-card-h"><b>Economy</b><small>{outflow ? (inflow / outflow).toFixed(2) + ' earned per 1 spent' : ''}</small></div>
+          {inflow > outflow * 1.15 && <p className="rx-warnline">Players earn {pct(inflow / outflow - 1)} more than they spend. Balances will inflate and prices will feel cheap.</p>}
+          <div className="rx-flow">
+            {[...sources.map((e) => ({ ...e, side: 'in' })), ...sinks.map((e) => ({ ...e, side: 'out' }))].map((e) => <div key={e.flow + e.sku} data-side={e.side}>
+              <span>{e.sku}</span><i><b style={{ width: Math.round(((e.amount ?? 0) / maxFlow) * 100) + '%' }} /></i><em>{fmt(e.amount, 'count')}</em>
+            </div>)}
+          </div>
+        </div>}
+      </div>
+      {data.customEvents.length > 0 && <div className="rx-card">
         <div className="rx-card-h"><b>Custom events</b></div>
         <div className="rx-events">{data.customEvents.map((e) => <div key={e.name}>
           <span className="mono">{e.name}</span><b>{fmt(e.count, 'count')}</b><small>{fmt(e.users, 'users')} players · {e.count && e.users ? (e.count / e.users).toFixed(1) : '—'} each</small>
           <Sparkline points={e.points} height={26} />
         </div>)}</div>
       </div>}
-    </div>}
+    </>}
   </Section>;
 }
 

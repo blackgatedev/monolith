@@ -30,6 +30,7 @@ function plan(daily: boolean, place: string | null) {
   }
   // Most valuable first: if Roblox rate-limits us mid-run, the next run resumes the rest.
   if (daily) add(core);
+  const afterCore = jobs.length;
   add('ItemMonetizationRevenue', 'hour', [], 43);
   add('ItemMonetizationRevenue', 'hour', ['ProductKey'], 14);
   if (daily) add('ItemMonetizationRevenue', 'day', ['ProductKey']);
@@ -62,7 +63,7 @@ function plan(daily: boolean, place: string | null) {
   add(perf, 'hour', [], 28);
   add('DataStoreRequestsByStatus', 'day', ['DataStoreStatus']);
   add('ItemMonetizationRevenue', 'hour', ['ProductType'], 14);
-  return { jobs, add };
+  return { jobs, add, afterCore };
 }
 
 async function metadata(c: Client, g: RbxGame, current: () => boolean, daily: boolean) {
@@ -169,11 +170,13 @@ async function sync(r: Row, force: boolean) {
   try {
     const c = new Client(g.universeId, unseal(id, r.secret));
     await metadata(c, g, current, daily);
-    const { jobs, add } = plan(daily, g.rootPlaceId);
+    const { jobs, add, afterCore } = plan(daily, g.rootPlaceId);
+    const before = jobs.length;
     if (daily) {
       for (const [m, d] of [
         ['CustomEventCount', 'CustomEventName'],
         ['FunnelUserTotalCount', 'FunnelName'],
+        ['JourneyTotalUsers', 'JourneyName'],
       ] as const) {
         try {
           const names = await c.names(m, d);
@@ -183,12 +186,17 @@ async function sync(r: Row, force: boolean) {
             if (m === 'CustomEventCount') {
               add('CustomEventCount CustomEventCountUser', 'day', [], 42, { [d]: name });
               if (name.startsWith('FirstPlaySpendRobux:')) add('CustomEventSumValue', 'day', [], 42, { [d]: name });
+            } else if (m === 'JourneyTotalUsers') {
+              add('JourneyTotalUsers', 'none', [], 7, { [d]: name });
+              add('JourneyTransitionCount', 'none', ['FromNode', 'ToNode'], 7, { [d]: name });
             } else add(m, 'none', ['FunnelStep'], 7, { [d]: name });
           }
         } catch (e) {
           if (current()) put(id, d, e instanceof Failure && [401, 403].includes(e.status) ? 'no_permission' : 'error');
         }
       }
+      // Funnels and custom events are few and valuable: run them right after the core metrics, not last.
+      jobs.splice(afterCore, 0, ...jobs.splice(before));
     }
     const insert = db.prepare('INSERT OR REPLACE INTO rb_points VALUES(?,?,?,?,?,?,?)');
     let failed = 0,

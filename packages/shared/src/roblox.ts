@@ -461,11 +461,21 @@ export interface ProductsResult { products: RbxProduct[]; totalRevenue: number |
 
 export interface FunnelStepStat { step: number; name: string; users: number | null; completionRate: number | null; churnRate: number | null }
 export interface FunnelStat { name: string; steps: FunnelStepStat[]; availability: Availability }
+/** A Roblox journey as a path graph: who reached each step, where they went next, where they stopped. */
+export interface JourneyStat {
+  name: string;
+  /** Players who entered the journey in the window. */
+  users: number | null;
+  /** Steps in path order (depth from the start), excluding the synthetic entry. */
+  nodes: { name: string; depth: number; users: number; next: number; dropOff: number; dropRate: number | null }[];
+  transitions: { from: string; to: string; users: number }[];
+}
 export interface BehaviorResult {
+  journeys?: JourneyStat[];
   funnels: FunnelStat[];
   customEvents: { name: string; count: number | null; users: number | null; points: RbxPoint[] }[];
   economy: { flow: 'source' | 'sink'; sku: string; amount: number | null; count: number | null }[];
-  availability: { funnels: Availability; customEvents: Availability; economy: Availability };
+  availability: { funnels: Availability; customEvents: Availability; economy: Availability; journeys?: Availability };
 }
 
 // ── Cohorts ──────────────────────────────────────────────────────────────────

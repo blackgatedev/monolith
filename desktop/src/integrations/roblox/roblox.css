@@ -934,3 +934,16 @@
 .rx-tabs button[aria-selected='true'] { color: #050505; background: #f2f2f2; box-shadow: 0 1px 8px #ffffff26; }
 .rx-tab-bg { display: none; }
 .rx-detail > div:has(> .rz), .rx-how, .rx-evtab, .rx-sum { width: 100%; }
+
+/* journeys + funnel switcher */
+.rc-journey { width: 100%; overflow: hidden; }
+.rc-journey svg { display: block; overflow: visible; }
+.rc-jlink { fill: none; stroke: #ffffff1c; stroke-linecap: butt; transition: stroke var(--dur-1); }
+.rc-jlink[data-hot] { stroke: #ffffff55; }
+.rc-jnode rect { fill: #e8e8e8; }
+.rc-jnode[data-worst] rect { fill: #ff6b6b; filter: drop-shadow(0 0 8px #ff5a5a90); }
+.rc-jname { fill: var(--text); font: 560 12px var(--font-sans); }
+.rc-jval { fill: var(--text-3); font: 500 10.5px var(--font-mono); }
+.rc-jnode[data-worst] .rc-jval { fill: #ff8a8a; }
+.rx-seg-wrap { flex-wrap: wrap; max-width: 100%; }
+.rc-funnel li { grid-template-columns: minmax(110px, 180px) 1fr 56px 130px; }

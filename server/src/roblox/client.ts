@@ -2,7 +2,9 @@
 import type { KeyCheckRes, RbxGranularity, RbxSeries } from '@monolith/shared';
 import { wire, D, H } from './catalog.ts';
 import { fake, day } from './fake.ts';
-const paced = new Map<string, number>();
+const paced = new Map<string, number>(),
+  /** Earliest next call per key after Roblox reported its window nearly spent. */
+  held = new Map<string, number>();
 export class Failure extends Error {
   constructor(
     public status: number,
@@ -33,10 +35,15 @@ export class Client {
     if (this.universe === 'demo') throw new Failure(404);
     const base = process.env.ROBLOX_API_BASE || 'https://apis.roblox.com';
     for (let n = 0; ; n++) {
-      // Pace every key: Roblox rate-limits bursts, and a backfill is hundreds of queries.
-      const wait = (paced.get(this.key) ?? 0) + (path.startsWith('/analytics-query-api/') ? 1000 : 300) - Date.now();
-      if (wait > 0) await sleep(wait);
-      paced.set(this.key, Date.now());
+      // Pace every key. Roblox allows 30 analytics requests a minute per owner (x-ratelimit-limit "30;w=60"),
+      // shared by every game on that key, so analytics calls go out at most one per ~2.1 s, and we also stop
+      // early when Roblox says the window is nearly spent.
+      const analytics = path.startsWith('/analytics-query-api/');
+      const slot = analytics ? 'a:' + this.key : 'o:' + this.key;
+      // Reserve the next slot before sleeping, so games syncing in parallel on one key never fire together.
+      const at = Math.max((paced.get(slot) ?? 0) + (analytics ? 2100 : 300), held.get(slot) ?? 0, Date.now());
+      paced.set(slot, at);
+      if (at > Date.now()) await sleep(at - Date.now());
       if (!/^https:\/\//.test(base) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(base))
         throw new Failure(503);
       const res = await fetch(base + path, {
@@ -49,6 +56,9 @@ export class Client {
         redirect: 'error',
         signal: AbortSignal.timeout(15000),
       });
+      const remaining = Number(res.headers.get('x-ratelimit-remaining'));
+      const reset = Number(res.headers.get('x-ratelimit-reset'));
+      if (Number.isFinite(remaining) && remaining <= 2 && Number.isFinite(reset)) held.set(slot, Date.now() + (reset + 1) * 1000);
       const data = (await res.json().catch(() => null)) as any;
       if (res.ok && data) return data;
       const code = Number(data?.errors?.[0]?.code ?? data?.code ?? data?.error?.code);
