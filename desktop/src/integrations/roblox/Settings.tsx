@@ -7,7 +7,7 @@ import { Modal, confirm } from '@/ui/Modal';
 import { Switch } from '@/ui/Switch';
 import { toast } from '@/ui/Toast';
 import { errorText, rbx } from './api';
-import { taskDatabases } from './links';
+import { taskDatabaseChoices } from './links';
 import { removeGame, upsertGame } from './store';
 
 export function GameSettings({ open, game, onClose }: { open: boolean; game: RbxGame; onClose: () => void }) {
@@ -19,7 +19,7 @@ export function GameSettings({ open, game, onClose }: { open: boolean; game: Rbx
   const [key, setKey] = useState('');
   const [s, setS] = useState<RbxGameSettings>(game.settings);
   useEffect(() => { if (open) { setName(game.name); setRepo(game.githubRepo ?? ''); setS(game.settings); setKey(''); } }, [open, game]);
-  const dbs = open ? taskDatabases() : [];
+  const dbs = open ? taskDatabaseChoices() : [];
 
   const save = async (patch: Parameters<typeof rbx.updateGame>[1], msg = 'Saved') => {
     try { upsertGame(await rbx.updateGame(game.id, patch)); toast(msg); } catch (e) { toast.error(errorText(e)); }
@@ -45,7 +45,9 @@ export function GameSettings({ open, game, onClose }: { open: boolean; game: Rbx
         <label className="rx-field"><span>Tasks go to</span>
           <select value={game.taskDatabaseId ?? ''} onChange={(e) => void save({ taskDatabaseId: e.target.value || null })}>
             <option value="">Ask each time</option>
-            {dbs.map((d) => <option key={d.id} value={d.id}>{d.title || 'Untitled database'}</option>)}
+            {[...new Set(dbs.map((c) => c.space))].map((space) => <optgroup key={space} label={space}>
+              {dbs.filter((c) => c.space === space).map((c) => <option key={c.db.id} value={c.db.id}>{(c.db.title || 'Untitled database') + (c.parent ? ` · in ${c.parent}` : '')}</option>)}
+            </optgroup>)}
           </select>
         </label>
       </section>

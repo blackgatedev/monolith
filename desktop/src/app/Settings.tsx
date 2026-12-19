@@ -164,8 +164,35 @@ function AppearanceTab() {
       <Row title="Launch animation" body="Play the full intro when Monolith opens. When off, a short version plays.">
         <Switch checked={theme.introEnabled} onChange={(introEnabled) => set({ introEnabled })} />
       </Row>
+      <LowMemoryRow />
       <BackgroundRows />
     </div>
+  );
+}
+
+/** Desktop only: software rendering, which frees the graphics memory WebView2 keeps in RAM. Applies on restart. */
+function LowMemoryRow() {
+  const [state, setState] = useState<{ enabled: boolean; active: boolean } | null>(null);
+  useEffect(() => {
+    if (bridge.kind !== 'tauri') return;
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<{ enabled: boolean; active: boolean }>('perf_low_memory')).then(setState).catch(() => {});
+  }, []);
+  if (!state) return null;
+  const pending = state.enabled !== state.active;
+  const toggle = async (enabled: boolean) => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('perf_set_low_memory', { enabled });
+      setState({ ...state, enabled });
+    } catch { toast.error('Couldn’t save that setting'); }
+  };
+  return (
+    <Row title="Low memory mode" body={pending
+      ? 'Restart Monolith to apply.'
+      : 'Draws without the graphics card, using about 350 MB less memory on laptops with built-in graphics. Animated banners become still gradients and scrolling is slightly less smooth.'}>
+      {pending && <Button size="sm" variant="secondary" onClick={() => void import('@tauri-apps/plugin-process').then((m) => m.relaunch())}>Restart now</Button>}
+      <Switch checked={state.enabled} onChange={(v) => void toggle(v)} />
+    </Row>
   );
 }
 

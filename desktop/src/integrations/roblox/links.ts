@@ -52,6 +52,21 @@ export async function createInsightTask(i: RbxInsight, game: RbxGame, db: PageRe
   return row.id;
 }
 
+/** Task databases with where they live, so same-named databases ("Tasks" in several spaces) can be told apart.
+ *  Grouped by space (alphabetical), most recently edited first within a space. */
+export function taskDatabaseChoices(): { db: PageRecord; space: string; parent: string | null }[] {
+  const recs = getState().records;
+  return taskDatabases().map((db) => {
+    const sp = recs.get(db.spaceId);
+    const parent = db.parentId ? recs.get(db.parentId) : undefined;
+    return {
+      db,
+      space: sp && sp.type === 'space' ? sp.name || 'Untitled space' : 'Personal',
+      parent: parent && parent.type === 'page' && !parent.deleted ? parent.title || 'Untitled' : null,
+    };
+  }).sort((a, b) => a.space.localeCompare(b.space) || b.db.updatedAt - a.db.updatedAt);
+}
+
 /** Status label of a linked task, if it still exists. */
 export function taskStatus(id: ID | null | undefined): { title: string; status: string | null; done: boolean } | null {
   if (!id) return null;

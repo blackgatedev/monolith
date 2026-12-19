@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod notify;
 pub mod oauth;
 pub mod onedrive;
+pub mod perf;
 pub mod power;
 pub mod search;
 pub mod secrets;
@@ -47,6 +48,8 @@ fn init_tracing() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_tracing();
+    // Before any webview exists: WebView2 reads its browser arguments once per process.
+    perf::apply_at_startup();
 
     let app = tauri::Builder::default()
         // Must be first: a second launch focuses the existing window instead.
@@ -166,6 +169,8 @@ pub fn run() {
         .invoke_handler({
             let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             db::db_query,
+            perf::perf_low_memory,
+            perf::perf_set_low_memory,
             db::db_get,
             db::db_mutate,
             db::db_apply_remote,

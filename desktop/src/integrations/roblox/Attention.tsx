@@ -10,7 +10,7 @@ import { toast } from '@/ui/Toast';
 import { TimeChart } from './charts';
 import { HowWeKnow, VERDICT } from './Reasoning';
 import { ago, fmt, pct, pts } from './format';
-import { createInsightTask, taskDatabases, taskStatus } from './links';
+import { createInsightTask, taskDatabaseChoices, taskDatabases, taskStatus } from './links';
 import { patchInsight, useRoblox } from './store';
 import { rbx } from './api';
 
@@ -199,7 +199,7 @@ function InsightActions({ insight: i, game }: { insight: RbxInsight; game: RbxGa
   const act = async (patch: Parameters<typeof patchInsight>[1], msg: string) => {
     try { await patchInsight(i, patch); toast(msg); } catch { toast.error('Couldn’t update this insight'); }
   };
-  const dbs = menu === 'task' ? taskDatabases() : [];
+  const dbs = menu === 'task' ? taskDatabaseChoices() : [];
   return <footer className="rx-detail-foot">
     {task ? <button type="button" className="rx-chip-btn" data-on onClick={() => navigate({ name: 'page', id: i.taskId! })}>
       <Check size={13} /> {task.title.slice(0, 40)}{task.status ? <small>{task.status}</small> : null}
@@ -215,7 +215,8 @@ function InsightActions({ insight: i, game }: { insight: RbxInsight; game: RbxGa
     {i.tone !== 'win' && <button type="button" className="rx-ghost" onClick={() => void act({ status: 'resolved' }, 'Marked as resolved. Monolith will reopen it if the problem comes back.')}><CheckCircle2 size={14} /> Resolved</button>}
     <button type="button" className="rx-ghost" onClick={() => void act({ status: 'dismissed' }, 'Dismissed. Monolith won’t raise this again unless it gets worse.')}><BellOff size={14} /> Dismiss</button>
     <Popover open={menu === 'task'} onClose={() => setMenu(null)} anchor={anchor.current} placement="top-start">
-      <Menu onClose={() => setMenu(null)} items={dbs.slice(0, 12).map((d) => ({ id: d.id, label: d.title || 'Untitled database', section: d === dbs[0] ? 'Add the task to' : undefined, onSelect: () => void make(d.id) }))} />
+      <Menu onClose={() => setMenu(null)} items={dbs.slice(0, 24).map((c, n, all) => ({ id: c.db.id, label: c.db.title || 'Untitled database', hint: c.parent ?? undefined,
+        section: n === 0 || all[n - 1]!.space !== c.space ? c.space : undefined, onSelect: () => void make(c.db.id) }))} />
     </Popover>
     <Popover open={menu === 'snooze'} onClose={() => setMenu(null)} anchor={snoozeRef.current} placement="top-start">
       <Menu onClose={() => setMenu(null)} items={[
