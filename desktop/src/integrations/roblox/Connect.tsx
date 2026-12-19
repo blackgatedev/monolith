@@ -32,7 +32,8 @@ export function Connect({ offline, error, onDemo, onCancel, onConnected }: { off
   const workspaces = useStore((s) => JSON.stringify([...s.records.values()].filter((r) => r.type === 'workspace' && !r.deleted).map((r) => [r.id, (r as WorkspaceRecord).name])));
   const activeWs = useStore(selectActiveWorkspaceId);
   const wsList = useMemo(() => JSON.parse(workspaces) as [string, string][], [workspaces]);
-  const connected = useRoblox((s) => new Set(s.games.map((g) => g.universeId)));
+  const connectedGames = useRoblox((s) => s.games);
+  const connected = useMemo(() => new Set(connectedGames.map((g) => g.universeId)), [connectedGames]);
   const [key, setKey] = useState('');
   const [show, setShow] = useState(false);
   const [check, setCheck] = useState<KeyCheckRes | null>(null);
