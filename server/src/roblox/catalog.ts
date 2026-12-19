@@ -182,7 +182,9 @@ const rows:[string,string,MetricDef['group'],string,number,string][]=[
 function unit(id: string): MetricUnit {
   if (/Usd/i.test(id)) return 'usd';
   if (/Revenue|Robux|Earnings/.test(id)) return 'robux';
-  if (/Rate(?!Avg|P\d)|Pct|Percentage|CVR|Retention|Stickiness|PTR|Utilization/.test(id)) return 'percent';
+  // Roblox returns rates, conversion and retention as fractions (0.05 = 5%); true 0–100 values are named Percentage/Pct.
+  if (/Pct|Percentage|Utilization/.test(id)) return 'percent';
+  if (/Rate(?!Avg|P\d)|CVR|Retention|Stickiness|PTR/.test(id)) return 'ratio';
   if (/Fps|FrameRate/.test(id)) return 'fps';
   if (/Seconds/.test(id)) return 'seconds';
   if (/Hours$/.test(id)) return 'hours';

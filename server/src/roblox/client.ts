@@ -2,6 +2,7 @@
 import type { KeyCheckRes, RbxGranularity, RbxSeries } from '@monolith/shared';
 import { wire, D, H } from './catalog.ts';
 import { fake, day } from './fake.ts';
+const paced = new Map<string, number>();
 export class Failure extends Error {
   constructor(
     public status: number,
@@ -32,7 +33,10 @@ export class Client {
     if (this.universe === 'demo') throw new Failure(404);
     const base = process.env.ROBLOX_API_BASE || 'https://apis.roblox.com';
     for (let n = 0; ; n++) {
-      await sleep(125);
+      // Pace every key: Roblox rate-limits bursts, and a backfill is hundreds of queries.
+      const wait = (paced.get(this.key) ?? 0) + (path.startsWith('/analytics-query-api/') ? 1000 : 300) - Date.now();
+      if (wait > 0) await sleep(wait);
+      paced.set(this.key, Date.now());
       if (!/^https:\/\//.test(base) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(base))
         throw new Failure(503);
       const res = await fetch(base + path, {
@@ -48,8 +52,11 @@ export class Client {
       const data = (await res.json().catch(() => null)) as any;
       if (res.ok && data) return data;
       const code = Number(data?.errors?.[0]?.code ?? data?.code ?? data?.error?.code);
-      if (n >= 2 || code === 3000 || (res.status !== 429 && res.status < 500)) throw new Failure(res.status, code);
-      await sleep(Math.min(30000, Math.max(1000 * 2 ** n, Number(res.headers.get('retry-after')) * 1000 || 0)));
+      const limited = res.status === 429;
+      if (code === 3000 || (!limited && res.status < 500) || n >= (limited ? 4 : 2)) throw new Failure(res.status, code);
+      // Honour Retry-After; otherwise back off 2s, 4s, 8s, 16s on rate limits (1s, 2s on server errors).
+      const after = Number(res.headers.get('retry-after')) * 1000 || 0;
+      await sleep(Math.min(60000, Math.max(after, (limited ? 2000 : 1000) * 2 ** n)));
     }
   }
   async operation(method: string, b: object) {
@@ -95,7 +102,7 @@ export class Client {
         granularity: wire[g],
         ...dates(start, end),
         breakdown,
-        filter: Object.entries(filters).map(([dimension, value]) => ({ dimension, values: [value], operation: 'In' })),
+        filter: Object.entries(filters).map(([dimension, value]) => ({ dimension, values: [toWire(dimension, value)], operation: 'In' })),
       });
       return rows.map(
         (a: any): RbxSeries => ({
@@ -103,8 +110,8 @@ export class Client {
           granularity: g,
           availability: 'ok',
           dims: {
-            ...filters,
-            ...Object.fromEntries((a.breakdowns ?? []).map((p: any) => [p.dimension, String(p.value)])),
+            ...Object.fromEntries(Object.entries(filters).filter(([k]) => k !== 'Place')),
+            ...Object.fromEntries((a.breakdowns ?? []).map((p: any) => [p.dimension, fromWire(p.dimension, String(p.value))])),
           },
           points: (a.dataPoints ?? [])
             .map((p: any) => ({
@@ -134,6 +141,11 @@ export class Client {
     }
   }
 }
+/** Analytics reports ProductKey as `gamepass_<id>` / `devproduct_<id>`; configs are keyed by the bare id. */
+/** Roblox's IsNewUser values are New/Returning; Monolith stores true/false. ProductKey carries a type prefix. */
+const toWire = (d: string, v: string) => (d === 'IsNewUser' ? (v === 'true' ? 'New' : v === 'false' ? 'Returning' : v) : v);
+const fromWire = (d: string, v: string) => (d === 'ProductKey' ? productId(v) : d === 'IsNewUser' ? (v === 'New' ? 'true' : v === 'Returning' ? 'false' : v) : v);
+export const productId = (v: string) => v.replace(/^(?:gamepass|devproduct|game_pass|developer_product)_/i, '');
 const dates = (a: number, b: number) => ({ startTime: new Date(a).toISOString(), endTime: new Date(b).toISOString() });
 // Public thumbnail requests deliberately have no access to the Open Cloud credential.
 export async function icons(kind: 'games/icons' | 'game-passes' | 'assets', ids: string[]) {
@@ -158,6 +170,69 @@ export async function icons(kind: 'games/icons' | 'game-passes' | 'assets', ids:
   }
   return urls;
 }
+/** Public experience info (no credential): name, root place, owner. */
+export async function publicGames(ids: string[]) {
+  const out = new Map<string, { name: string; rootPlaceId: string; creator: { id: number; name: string; type: string }; visits: number; playing: number }>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const batch = ids.slice(i, i + 50).filter((n) => /^\d+$/.test(n));
+    if (!batch.length) continue;
+    try {
+      const r = await fetch('https://games.roblox.com/v1/games?universeIds=' + batch.join(','), { signal: AbortSignal.timeout(5000), redirect: 'error' });
+      if (!r.ok) continue;
+      const j = (await r.json()) as { data?: any[] };
+      for (const g of j.data ?? [])
+        out.set(String(g.id), { name: String(g.name ?? ''), rootPlaceId: String(g.rootPlaceId ?? ''), creator: g.creator ?? { id: 0, name: '', type: '' }, visits: Number(g.visits ?? 0), playing: Number(g.playing ?? 0) });
+    } catch { /* public info is optional */ }
+  }
+  return out;
+}
+async function publicJson(url: string) {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+    return r.ok ? ((await r.json()) as any) : null;
+  } catch { return null; }
+}
+/** Every experience the key's owner can see: their own games and games of groups they belong to. */
+async function ownedUniverses(userId: string) {
+  const ids = new Set<string>();
+  const mine = await publicJson(`https://games.roblox.com/v2/users/${userId}/games?accessFilter=2&limit=50&sortOrder=Desc`);
+  for (const g of mine?.data ?? []) ids.add(String(g.id));
+  const groups = await publicJson(`https://groups.roblox.com/v1/users/${userId}/groups/roles`);
+  for (const m of (groups?.data ?? []).slice(0, 25)) {
+    const list = await publicJson(`https://games.roblox.com/v2/groups/${m.group.id}/games?accessFilter=2&limit=50&sortOrder=Desc`);
+    for (const g of list?.data ?? []) ids.add(String(g.id));
+  }
+  return [...ids].slice(0, 60);
+}
+
+/** Key check without a universe: list the games this key can read analytics for, with names and icons. */
+export async function discover(key: string): Promise<KeyCheckRes> {
+  const result: KeyCheckRes = { ok: false, scopes: [], missing: [], games: [] };
+  const grants = await new Client('0', key).call('/api-keys/v1/introspect', { apiKey: key }).catch(() => null);
+  if (!grants || grants.expired === true || grants.enabled === false) return { ...result, error: 'invalid_key' };
+  const scopes = Array.isArray(grants.scopes) ? grants.scopes : [];
+  const analytics = scopes.find((s: any) => s.name === 'universe.analytics' && s.operations?.includes('read'));
+  if (!analytics) return { ...result, error: 'no_analytics_scope', missing: [{ scope: 'universe.analytics:read', unlocks: 'Analytics' }] };
+  for (const s of scopes) if (s.operations?.includes('read') && ['universe.place', 'game-pass', 'developer-product', 'universe'].includes(s.name)) result.scopes.push(s.name + ':read');
+  result.scopes.push('universe.analytics:read');
+  const listed: string[] = (analytics.universeIds ?? []).map(String);
+  const candidates = listed.includes('*') || !listed.length ? await ownedUniverses(String(grants.authorizedUserId ?? '')) : listed.filter((n) => /^\d+$/.test(n));
+  const [info, images] = await Promise.all([publicGames(candidates), icons('games/icons', candidates)]);
+  // Confirm the key really reads each game (group roles can hide analytics), four at a time.
+  const ok = new Set<string>();
+  for (let i = 0; i < candidates.length; i += 4)
+    await Promise.all(candidates.slice(i, i + 4).map(async (u) => {
+      try { await new Client(u, key).read('DailyActiveUsers', 'day', day() - 3 * D, day() - 2 * D); ok.add(u); } catch { /* not readable */ }
+    }));
+  result.games = candidates.filter((u) => ok.has(u)).map((u) => {
+    const g = info.get(u);
+    return { universeId: u, name: g?.name || 'Experience ' + u, iconUrl: images.get(u) ?? null, rootPlaceId: g?.rootPlaceId || null, owner: g?.creator.type === 'Group' ? 'group' as const : 'user' as const, ownerName: g?.creator.name ?? '', visits: g?.visits ?? null, playing: g?.playing ?? null };
+  }).sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0));
+  result.ok = result.games.length > 0;
+  if (!result.ok) result.error = 'no_games';
+  return result;
+}
+
 export async function check(id: string, key: string): Promise<KeyCheckRes> {
   const c = new Client(id, key),
     result: KeyCheckRes = { ok: false, scopes: [], missing: [] };
@@ -216,13 +291,14 @@ export async function check(id: string, key: string): Promise<KeyCheckRes> {
     icons('games/icons', [id]),
   ]);
   result.iconUrl = images.get(id) ?? null;
-  result.name = info?.displayName ?? info?.name;
-  const place = String(info?.rootPlaceId ?? info?.rootPlace ?? '')
+  const pub = c.demo ? undefined : (await publicGames([id])).get(id);
+  result.name = info?.displayName ?? info?.name ?? pub?.name;
+  const place = String(info?.rootPlaceId ?? info?.rootPlace ?? pub?.rootPlaceId ?? '')
     .split('/')
     .pop();
   if (place && /^\d+$/.test(place)) {
     result.rootPlaceId = place;
-    await probe('universe.place:read', 'Place details', c.cloud + '/places/' + place);
+    await probe('universe.place:read', 'Release history', c.demo ? c.cloud + '/places/' + place : '/place-version-history-api/v1/' + place + '/history');
   }
   result.scopes = [...new Set([...result.scopes, ...scopes])];
   return result;

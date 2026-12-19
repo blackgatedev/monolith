@@ -160,7 +160,20 @@ export interface UpdateGameReq {
   settings?: Partial<RbxGameSettings>;
 }
 /** POST /roblox/key-check: validate a key before saving. */
-export interface KeyCheckReq { universeId: string; apiKey: string }
+/** Without `universeId`, the server lists every game the key can read (`games`). */
+export interface KeyCheckReq { universeId?: string; apiKey: string }
+
+/** A game the key can read analytics for (from key discovery). */
+export interface KeyGame {
+  universeId: string;
+  name: string;
+  iconUrl: string | null;
+  rootPlaceId: string | null;
+  owner: 'user' | 'group';
+  ownerName: string;
+  visits: number | null;
+  playing: number | null;
+}
 export interface KeyCheckRes {
   ok: boolean;
   name?: string;
@@ -170,7 +183,9 @@ export interface KeyCheckRes {
   scopes: string[];
   /** Scopes we'd like but the key lacks, with what each unlocks. */
   missing: { scope: string; unlocks: string }[];
-  error?: 'invalid_key' | 'wrong_universe' | 'no_analytics_scope' | 'roblox_unavailable' | string;
+  error?: 'invalid_key' | 'wrong_universe' | 'no_analytics_scope' | 'roblox_unavailable' | 'no_games' | string;
+  /** Discovery mode (no universeId): the games this key can read, most visited first. */
+  games?: KeyGame[];
 }
 
 // ── Overview: the "how is my game doing" screen in one request ──────────────

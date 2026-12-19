@@ -118,7 +118,7 @@ function value(metric: string, t: number, g: RbxGranularity, dims: Record<string
     case 'AveragePlayTimeMinutesPerDAU': return (34 + (d >= V142 ? 2.5 : 0)) * (country === 'Brazil' ? 1.35 : 1) * noise('pt' + d + (plat ?? ''), 0.03);
     case 'AverageSessionLengthMinutes': return (plat === 'Mobile' && d >= V142 ? 13.2 : 16.8) * noise('sl' + d + (plat ?? ''), 0.03);
     case 'TotalPlayTimeHours': return dau(d) * 34 / 60;
-    case 'ClientCrashRate15m': return (plat === 'Mobile' ? (d >= V142 ? 1.9 : 0.6) : plat ? 0.35 : d >= V142 ? 1.35 : 0.5) * noise('crash' + t + (plat ?? ''), 0.08);
+    case 'ClientCrashRate15m': return (plat === 'Mobile' ? (d >= V142 ? 0.019 : 0.006) : plat ? 0.0035 : d >= V142 ? 0.0135 : 0.005) * noise('crash' + t + (plat ?? ''), 0.08);
     case 'ClientFpsP10': return (plat === 'Mobile' ? (d >= V142 ? 23.8 : 33.5) : plat === 'Desktop' ? 52 : plat ? 41 : d >= V142 ? 29 : 37) * noise('fps' + t + (plat ?? ''), 0.03);
     case 'ServerFrameRateP10': return 54 * noise('sfps' + t, 0.02);
     case 'UniqueUsersWithImpressions': return 2_400_000 * WEEKDAY[new Date(TODAY + d * D).getUTCDay()]! * (d >= ADS_START ? 1.18 : 1) * noise('imp' + d, 0.04);
@@ -159,7 +159,7 @@ const METRICS: MetricDef[] = [
   m('UniqueUsersWithPlaySessions', 'New players', 'New players who started a session.', 'acquisition', 'users', 'up', ['day'], ['AcquisitionSource']),
   m('SponsoredAdsSpendUsd', 'Ad spend', 'Sponsored ads spend.', 'ads', 'usd', 'neutral', ['day'], []),
   m('RFYPlayThroughRate', 'Home play-through', 'Home recommendations that turned into play.', 'recommendation', 'ratio', 'up', ['day'], []),
-  m('ClientCrashRate15m', 'Crash rate', 'Client crashes in the first 15 minutes, per session.', 'performance', 'percent', 'down', ['hour', 'day'], ['Platform', 'PlaceVersion']),
+  m('ClientCrashRate15m', 'Crash rate', 'Client crashes in the first 15 minutes, per session.', 'performance', 'ratio', 'down', ['hour', 'day'], ['Platform', 'PlaceVersion']),
   m('ClientFpsP10', 'FPS (worst 10%)', 'Frame rate the slowest 10% of players get.', 'performance', 'fps', 'up', ['hour', 'day'], ['Platform', 'PlaceVersion']),
   m('ServerFrameRateP10', 'Server FPS (P10)', 'Server heartbeat in its worst moments.', 'performance', 'fps', 'up', ['hour', 'day'], ['PlaceVersion']),
 ];
@@ -567,7 +567,7 @@ function releaseWatch(): ReleaseWatch {
   return {
     versionNumber: 143, shippedAt: NOW - 9 * H, hoursIn: 9, verdict: 'regressing', resemblesBad: { versionNumber: 142, similarity: 0.81 },
     checks: [
-      { metric: 'ClientCrashRate15m', label: 'Phone crashes', unit: 'percent', polarity: 'down', now: 2.4, before: 1.9, change: 0.26, status: 'bad' },
+      { metric: 'ClientCrashRate15m', label: 'Phone crashes', unit: 'ratio', polarity: 'down', now: 0.024, before: 0.019, change: 0.26, status: 'bad' },
       { metric: 'ClientFpsP10', label: 'Phone FPS (worst 10%)', unit: 'fps', polarity: 'up', now: 22.1, before: 23.8, change: -0.07, status: 'watch' },
       { metric: 'PeakConcurrentPlayers', label: 'Players online', unit: 'users', polarity: 'up', now: 1_140, before: 1_120, change: 0.018, status: 'ok' },
       { metric: 'ItemMonetizationRevenue', label: 'Robux per hour', unit: 'robux', polarity: 'up', now: 2_380, before: 2_410, change: -0.012, status: 'ok' },
@@ -605,6 +605,14 @@ export const mockBackend: RobloxBackend = {
   async keyCheck(req) {
     await wait(1100);
     if (req.apiKey.trim().length < 8) return { ok: false, scopes: [], missing: [], error: 'invalid_key' };
+    if (!req.universeId) return {
+      ok: true, scopes: ['universe.analytics:read', 'universe.place:read', 'game-pass:read', 'developer-product:read'], missing: [],
+      games: [
+        { universeId: '3120884471', name: 'Pickaxe Tycoon', iconUrl: null, rootPlaceId: '8817200314', owner: 'group', ownerName: 'Sample Studio', visits: 4_210_000, playing: 1_140 },
+        { universeId: '3120884472', name: 'Sky Golf', iconUrl: null, rootPlaceId: '8817200315', owner: 'group', ownerName: 'Sample Studio', visits: 88_000, playing: 32 },
+        { universeId: '3120884473', name: 'Obby Lab', iconUrl: null, rootPlaceId: '8817200316', owner: 'user', ownerName: '', visits: 1_200, playing: 0 },
+      ],
+    };
     return {
       ok: true, name: 'Pickaxe Tycoon', iconUrl: null, rootPlaceId: '8817200314',
       scopes: ['universe.analytics:read', 'universe.place:read', 'game-pass:read'],

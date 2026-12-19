@@ -2,7 +2,7 @@
 import type { Availability, PlaceVersion, RbxGame, RbxGranularity, RbxProduct } from '@monolith/shared';
 import { db, run, get, tx } from '../db.ts';
 import { D, H, defs } from './catalog.ts';
-import { Client, Failure, icons } from './client.ts';
+import { Client, Failure, icons, publicGames } from './client.ts';
 import { day, demoPriceAge } from './fake.ts';
 import { decode, push, save, row, unseal, state, put, tag, type Report, type Row } from './store.ts';
 import { analyze } from './engine.ts';
@@ -13,7 +13,7 @@ const core =
   'ItemMonetizationRevenue DailyActiveUsers MonthlyActiveUsers DailyRevenue PayingUsers PayingUsersCVR AverageRevenuePerUser AverageRevenuePerPayingUser Visits AveragePlayTimeMinutesPerDAU AverageSessionLengthMinutes TotalPlayTimeHours ForwardD1Retention ForwardD7Retention ForwardD30Retention DauMauStickiness UniqueUsersWithImpressions UniqueUsersWithClicks UniqueUsersWithPlaySessions ClickCVR ImpressionCVR EndToEndCVR QualifiedEndToEndCVR SponsoredAdsSpendUsd TotalAbuseReports RFYPlayThroughRate RFYD2To7PlayDays RFYD1Playtime EconomyAverageWalletBalance';
 const perf =
   'PeakConcurrentPlayers ClientFpsP10 ClientFpsP50 ClientCrashRate15m ClientMemoryUsageP90 ServerFrameRateP10 ServerCrashCount MemoryUsageP90';
-function plan(daily: boolean) {
+function plan(daily: boolean, place: string | null) {
   const jobs: Job[] = [];
   function add(
     names: string,
@@ -28,8 +28,16 @@ function plan(daily: boolean) {
         jobs.push({ m, g, dims, filters, days: Math.min(def.retentionDays, days) });
     }
   }
+  // Most valuable first: if Roblox rate-limits us mid-run, the next run resumes the rest.
+  if (daily) add(core);
+  add('ItemMonetizationRevenue', 'hour', [], 43);
+  add('ItemMonetizationRevenue', 'hour', ['ProductKey'], 14);
+  if (daily) add('ItemMonetizationRevenue', 'day', ['ProductKey']);
+  add(perf);
+  add('ClientFpsP10 ClientCrashRate15m ClientMemoryUsageP90', 'day', ['Platform']);
+  // Roblox requires a Place filter with PlaceVersion; the root place is implied and not stored as a dimension.
+  if (place) add('ClientFpsP10 ClientCrashRate15m', 'day', ['PlaceVersion'], 28, { Place: place });
   if (daily) {
-    add(core);
     add('DailyActiveUsers ForwardD1Retention AverageSessionLengthMinutes', 'day', ['AcquisitionSource'], 42);
     add('DailyActiveUsers', 'day', ['Platform'], 42, { IsNewUser: 'true' });
     add('DailyActiveUsers', 'day', ['IsNewUser'], 42);
@@ -45,31 +53,50 @@ function plan(daily: boolean) {
     });
     add('ForwardD1Retention ForwardD7Retention ForwardD30Retention', 'day', ['FirstPlayAcquisitionSource'], 90);
     add('TotalSessionsEndedInBucket', 'day', ['SessionTimeBucket'], 42);
-    add('DailyCohortRetention', 'day', ['CohortDay'], 60);
-    add('WeeklyCohortRetention', 'week', ['CohortWeek'], 180);
+    // Roblox caps cohort queries: 10 days for daily cohorts; 8 weeks verified for weekly.
+    add('DailyCohortRetention', 'day', ['CohortDay'], 10);
+    add('WeeklyCohortRetention', 'week', ['CohortWeek'], 56);
     add('EconomyTransactionCount EconomyTransactionAmount', 'day', ['FlowType', 'ItemSku'], 42);
     add('ThumbnailQualifiedPTR ThumbnailAverageSessionLengthMinutes ThumbnailImpressions', 'day', ['ThumbnailAsset']);
-    add('ItemMonetizationRevenue', 'day', ['ProductKey']);
   }
-  add(perf);
   add(perf, 'hour', [], 28);
-  add('ClientFpsP10 ClientCrashRate15m ClientMemoryUsageP90', 'day', ['Platform']);
-  add('ClientFpsP10 ClientCrashRate15m', 'day', ['PlaceVersion']);
   add('DataStoreRequestsByStatus', 'day', ['DataStoreStatus']);
   add('ItemMonetizationRevenue', 'hour', ['ProductType'], 14);
-  add('ItemMonetizationRevenue', 'hour', [], 43);
-  add('ItemMonetizationRevenue', 'hour', ['ProductKey'], 14);
   return { jobs, add };
 }
 
 async function metadata(c: Client, g: RbxGame, current: () => boolean, daily: boolean) {
+  // Open Cloud's universe resource has no root place; the public games API does.
+  if (!g.rootPlaceId && !c.demo) {
+    const pub = (await publicGames([g.universeId])).get(g.universeId);
+    if (pub?.rootPlaceId && current()) {
+      g.rootPlaceId = pub.rootPlaceId;
+      if (!g.name || /^Experience \d+$/.test(g.name)) g.name = pub.name;
+      save(g);
+    }
+  }
   if (g.rootPlaceId && g.keyScopes.includes('universe.place:read')) {
-    const v = await c.call(c.cloud + '/places/' + g.rootPlaceId + '/versions').catch(() => null);
-    if (v && current()) {
-      const versions: PlaceVersion[] = (v.placeVersions ?? v.versions ?? []).map((a: any) => ({
-        placeId: g.rootPlaceId,
-        versionNumber: Number(a.versionNumber ?? a.path?.split('/').pop()),
-        createdAt: Date.parse(a.createTime),
+    // Published versions only (saves aren't releases). Newest first, cursor-paged.
+    const raw: any[] = [];
+    if (c.demo) {
+      const v = await c.call(c.cloud + '/places/' + g.rootPlaceId + '/versions').catch(() => null);
+      raw.push(...(v?.placeVersions ?? v?.versions ?? []).map((a: any) => ({ version: a.versionNumber ?? a.path?.split('/').pop(), createdTime: a.createTime, isPublished: true })));
+    } else {
+      let cursor = '';
+      for (let page = 0; page < 8 && current(); page++) {
+        const v = await c.call('/place-version-history-api/v1/' + g.rootPlaceId + '/history' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')).catch(() => null);
+        if (!v) break;
+        raw.push(...(v.placeVersions ?? []));
+        if (!v.hasMore || typeof v.nextCursor !== 'string' || !v.nextCursor) break;
+        cursor = v.nextCursor;
+      }
+    }
+    if (raw.length && current()) {
+      const versions: PlaceVersion[] = raw.filter((a) => a.isPublished !== false).map((a: any) => ({
+        placeId: g.rootPlaceId!,
+        versionNumber: Number(a.version ?? a.versionNumber),
+        createdAt: Date.parse(a.createdTime ?? a.createTime),
+        note: a.title || a.description || null,
       }));
       const old = state<PlaceVersion[]>(g.id, 'versions', []);
       put(g.id, 'versions', [
@@ -107,7 +134,7 @@ async function metadata(c: Client, g: RbxGame, current: () => boolean, daily: bo
           key: k,
           name: p.name,
           kind,
-          priceRobux: p.price ?? p.priceInRobux ?? null,
+          priceRobux: p.priceInformation?.defaultPriceInRobux ?? p.price ?? p.priceInRobux ?? null,
           forSale: p.isForSale ?? null,
           iconUrl: images.get(target(p)) ?? null,
         };
@@ -141,8 +168,8 @@ async function sync(r: Row, force: boolean) {
     daily = force || (g.universeId === 'demo' && !state(id, 'demoCopyV3', false)) || Date.now() - r.daily >= 6 * H;
   try {
     const c = new Client(g.universeId, unseal(id, r.secret));
-    const { jobs, add } = plan(daily);
     await metadata(c, g, current, daily);
+    const { jobs, add } = plan(daily, g.rootPlaceId);
     if (daily) {
       for (const [m, d] of [
         ['CustomEventCount', 'CustomEventName'],
@@ -165,13 +192,16 @@ async function sync(r: Row, force: boolean) {
     }
     const insert = db.prepare('INSERT OR REPLACE INTO rb_points VALUES(?,?,?,?,?,?,?)');
     let failed = 0,
-      denied = 0;
+      denied = 0,
+      limited = false;
     for (const [index, { m, g: gran, dims, days, filters }] of jobs.entries()) {
       if (!current()) return;
       const unit = gran === 'hour' ? H : gran === 'week' ? 7 * D : D;
       const end = gran === 'hour' ? Math.floor(Date.now() / H) * H : day();
-      const key = tag(m, gran, [...dims, ...Object.keys(filters)]),
-        old = state<Report | null>(id, key, null);
+      const key = tag(m, gran, [...dims, ...Object.keys(filters).filter((k) => k !== 'Place')]),
+        old = state<(Report & { at?: number }) | null>(id, key, null);
+      // Resuming after a rate limit: don't re-ask Roblox for slices settled in the last 25 minutes.
+      if (!c.demo && old?.at && Date.now() - old.at < 25 * 60_000 && old.availability !== 'error') continue;
       const start = Math.max(
         end - (c.demo && m === 'PeakConcurrentPlayers' && gran === 'hour' ? 43 : days) * D,
         old?.checked &&
@@ -241,6 +271,11 @@ async function sync(r: Row, force: boolean) {
           throw e;
         }
         if (status === 403) denied++;
+        if (status === 429) {
+          // Out of Roblox budget: keep what we have, leave this slice untouched, resume in a few minutes.
+          limited = true;
+          break;
+        }
         if (availability === 'error' && ++failed >= 5) throw e;
       }
       const lag = through === null ? 0 : Math.max(0, Date.now() - through - unit);
@@ -250,7 +285,7 @@ async function sync(r: Row, force: boolean) {
           : old
             ? Math.round(0.75 * old.delay + 0.25 * lag)
             : Math.min(lag, 35 * D);
-      put(id, key, { availability, delay, through, checked: availability === 'ok' ? end : (old?.checked ?? 0) });
+      put(id, key, { availability, delay, through, checked: availability === 'ok' ? end : (old?.checked ?? 0), at: Date.now() });
       if (index % 10 === 0 && !g.sync.lastSyncAt) {
         const live = decode(row(id)!);
         live.sync.progress = index / jobs.length;
@@ -262,6 +297,15 @@ async function sync(r: Row, force: boolean) {
     if (!current()) return;
     if (denied === jobs.length) throw new Failure(403);
     const live = decode(row(id)!);
+    if (limited) {
+      // Paused by Roblox rate limits: show what's imported, and continue shortly where we stopped.
+      live.sync = { status: g.sync.lastSyncAt ? 'idle' : 'backfilling', lastSyncAt: g.sync.lastSyncAt ?? (failed ? null : Date.now()), nextSyncAt: Date.now() + 4 * 60_000, progress: g.sync.lastSyncAt ? undefined : live.sync.progress, error: 'rate_limited' };
+      save(live);
+      analyze(live);
+      push(live);
+      push(live, true);
+      return;
+    }
     live.sync = { status: failed ? 'error' : 'idle', lastSyncAt: Date.now(), nextSyncAt: Date.now() + H / 2 };
     if (failed) live.sync.error = 'partial_sync';
     if (daily && !failed) run('UPDATE rb_games SET daily=? WHERE id=?', Date.now(), id);

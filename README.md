@@ -81,7 +81,9 @@
 | **GoWild** | A fare finder for Frontier's GoWild! pass. Split-flap airport boards, search one route or **anywhere, any time** (filtered by region), and results on a zoomable US map. Hover a route for departure and arrival times, click to pick a flight, then **Book on Frontier**. Results are shared for an hour across Monolith users, and scans split their work between your connection and the sync server. |
 
 ### 🎮 Roblox analytics
-Connect a Roblox experience with a read-only Open Cloud API key. Monolith reads its official analytics, learns what normal looks like for your game, and tells you what changed, why, and what to do about it.
+Paste one read-only Open Cloud **User API Key** and Monolith finds every game it can read, yours and your groups', with icons. Tick the ones you want, optionally share them with a workspace, and Monolith reads their official analytics, learns what normal looks like for each game, and tells you what changed, why, and what to do about it.
+
+**The key needs** (Creator Dashboard → Open Cloud → API Keys → *Create User API Key*): `universe-analytics` → read (required), `universe` → `universe.place` → read (release markers), `game-passes` → read and `developer-products` → read (product names and prices). Nothing with write or publish. Group API keys can't read analytics, but a user key covers your groups' games. Restrict it to your server's IP.
 | | |
 |---|---|
 | **One-glance health** | A 0–100 health score built from growth, retention, monetization, stability and acquisition, each against your game's own history, with a one-sentence reason. Vital signs, a main chart with your normal range shaded, and Roblox and GitHub releases on every timeline. |
@@ -91,7 +93,8 @@ Connect a Roblox experience with a read-only Open Cloud API key. Monolith reads 
 | **What's working** | Wins get the same rigour: breakout products, releases that helped, your best traffic source, records, and problems that are getting better, each with the reason. |
 | **Live and ahead** | Today's pacing vs. a normal day of the same weekday, a month-end revenue forecast, a release watch that flags a new version tracking like a past bad one within hours, and leading indicators of next week's player count. |
 | **Price experiments** | Every pass or product price change is read like an A/B test: units and revenue before vs. after, price sensitivity, keep or revert, and a cautious next price to try. |
-| **Into your work** | One click turns an insight into a task with its evidence and a checklist. A daily digest, alerts only for what's urgent, sales pings, a Home widget, workspace sharing, and MCP tools so your AI agents can query your games. |
+| **Into your work** | One click turns an insight into a task with its evidence and a checklist. A daily digest, alerts only for what's urgent, sales pings, a Home widget, and MCP tools so your AI agents can query your games. |
+| **Workspace-wide** | Tick *Share with workspace* when connecting and everyone in it sees the games, insights and alerts. The key stays encrypted on the server; nobody else needs it. |
 | **Honest data** | Unreported, projected and small-sample numbers are shown as such. A missing value is never drawn as zero. |
 | **Showcase** | A short cinematic walkthrough plays after you connect a game, while your history imports. |
 

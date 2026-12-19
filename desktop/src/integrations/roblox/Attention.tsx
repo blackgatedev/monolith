@@ -129,7 +129,7 @@ function InsightDetail({ insight: i, game, hideSummary }: { insight: RbxInsight;
   ];
   return <div className="rx-detail">
     <div className="rx-tabs" role="tablist">{tabs.filter((t) => t.show).map((t) => <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
-      {tab === t.id && <motion.span layoutId={'rx-tab-' + i.id} className="rx-tab-bg" transition={{ duration: 0.24, ease: EASE }} />}<span>{t.label}</span>
+      {t.label}
     </button>)}</div>
     <AnimatePresence mode="wait" initial={false}>
       <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease: EASE }}>

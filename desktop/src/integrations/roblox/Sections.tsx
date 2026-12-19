@@ -305,10 +305,10 @@ export function StabilitySection({ game, versions, markers, watch }: { game: Rbx
   }, [game.id, metric]);
   const recent = [...versions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 6);
   const cols: { m: string; label: string; unit: MetricUnit; good: 'up' | 'down' }[] = [
-    { m: 'ClientCrashRate15m', label: 'Crash rate', unit: 'percent', good: 'down' }, { m: 'ClientFpsP10', label: 'FPS (worst 10%)', unit: 'fps', good: 'up' },
+    { m: 'ClientCrashRate15m', label: 'Crash rate', unit: 'ratio', good: 'down' }, { m: 'ClientFpsP10', label: 'FPS (worst 10%)', unit: 'fps', good: 'up' },
     { m: 'AverageSessionLengthMinutes', label: 'Session', unit: 'minutes', good: 'up' }, { m: 'ForwardD1Retention', label: 'D1', unit: 'ratio', good: 'up' },
   ];
-  const unit: MetricUnit = metric === 'ClientFpsP10' ? 'fps' : 'percent';
+  const unit: MetricUnit = metric === 'ClientFpsP10' ? 'fps' : 'ratio';
   return <Section id="stability" kicker="Stability" title="How each release ran" innerRef={ref} note="Before/after compares 3 days on each side of a release, skipping release day">
     {watch && <div className="rx-liverow"><ReleaseWatchCard w={watch} /></div>}
     <div className="rx-card">

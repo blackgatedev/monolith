@@ -7,7 +7,7 @@ import { newId } from '../ids.ts';
 import { run, get } from '../db.ts';
 import { metrics } from './catalog.ts';
 import { game, games, visible, seal, save, state, insights, persist, push } from './store.ts';
-import { check } from './client.ts';
+import { check, discover } from './client.ts';
 import { schedule, worker } from './sync.ts';
 import { report, overview, series, products, behavior, cohorts, range, query } from './read.ts';
 const apiKey = z
@@ -63,8 +63,9 @@ export async function robloxRoutes(app: FastifyInstance) {
     };
   });
   app.post('/roblox/key-check', limit(12), async (r) => {
-    const b = parse(credentials, r.body);
-    return check(b.universeId, b.apiKey);
+    const b = parse(credentials.partial({ universeId: true }), r.body);
+    // No universe: list every game the key can read. Demo mode keeps the single-universe path.
+    return b.universeId ? check(b.universeId, b.apiKey) : discover(b.apiKey);
   });
   app.get(path, limit(), async (r) => ({ games: games(uid(r)) }));
   app.post(path, limit(8), async (r) => {
