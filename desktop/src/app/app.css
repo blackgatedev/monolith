@@ -582,3 +582,5 @@ button.tree-chev:hover { background: var(--surface-active); color: var(--text); 
 .sb-inner { position: relative; }
 .sb-mode { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .sb-discord-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text); margin-right: 8px; flex-shrink: 0; }
+
+.test-notify { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }

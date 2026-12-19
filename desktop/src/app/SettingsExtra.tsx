@@ -44,6 +44,13 @@ export function NotificationsTab() {
   const [open, setOpen] = useState<string | null>('AI');
   return (
     <div className="settings-rows">
+      <Row title="Test notifications" body="Send a sample to check how notifications look and that they reach you.">
+        <div className="test-notify">
+          {(['ai', 'task', 'roblox'] as const).map((k) => (
+            <Button key={k} size="sm" variant="secondary" icon={k === 'ai' ? BellRing : undefined} onClick={() => void sendTestNotification(k)}>{{ ai: 'AI agent', task: 'Task', roblox: 'Roblox' }[k]}</Button>
+          ))}
+        </div>
+      </Row>
       <Row title="Desktop popups" body="Monolith-styled popups in the corner of your screen, even while you’re in the app.">
         <Switch checked={p.desktop} onChange={(desktop) => set({ desktop })} />
       </Row>
@@ -99,7 +106,6 @@ export function NotificationsTab() {
           </div>
         );
       })}
-      <div className="row-end"><Button size="sm" variant="secondary" icon={BellRing} onClick={() => void sendTestNotification()}>Send test notification</Button></div>
     </div>
   );
 }

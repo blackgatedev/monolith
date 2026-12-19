@@ -207,21 +207,26 @@ export function listenNotifyClicks() {
   });
 }
 
-export async function sendTestNotification() {
+export type TestSample = 'ai' | 'task' | 'roblox';
+
+/** Send a sample through the same channel real notifications use: the desktop popup, or the in-app notice
+ *  when the popup can't show. `roblox` uses the given game's name and icon when there is one. */
+export async function sendTestNotification(sample: TestSample = 'ai', game?: { name: string; iconUrl?: string | null }) {
   const s = getState().session;
-  const n: AppNotification = {
-    id: `local-test-${Date.now()}`, userId: s?.user.id ?? 'local', kind: 'ai.finished',
-    title: `${(s?.user.name ?? 'Your').split(' ')[0]}’s Claude Code finished`, body: 'Fix login loop → Implemented · untested · 14m',
-    icon: null, actor: { userId: s?.user.id ?? null, name: s?.user.name ?? 'You', avatarAssetId: s?.user.avatarAssetId ?? null, agent: 'claude-code' },
-    target: null, createdAt: Date.now(), readAt: null,
-  };
+  const first = (s?.user.name ?? 'Your').split(' ')[0];
+  const spec = {
+    ai: { title: `${first}’s Claude Code finished`, body: 'Fix login loop → Implemented · untested · 14m', agentLabel: 'Claude Code', accent: 'ai' as const, iconUrl: null },
+    task: { title: 'Fix login loop was assigned to you', body: 'Bugs · due tomorrow · high priority', agentLabel: null, accent: 'default' as const, iconUrl: null },
+    roblox: { title: `${game?.name ?? 'Your game'}: players are up 115% this week`, body: 'But they’re not staying as long. Open Monolith to see why and what to do.', agentLabel: null, accent: 'warning' as const, iconUrl: game?.iconUrl ?? null },
+  }[sample];
+  const id = `local-test-${Date.now()}`;
   const p = notificationPrefs();
-  // Same channel real notifications use: the desktop popup; the in-app toast only when it can't show.
   const { toast } = await import('@/ui/Toast');
   if (bridge.kind === 'tauri' && p.desktop) {
-    const r = await bridge.notify.show({ id: n.id, title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
+    const r = await bridge.notify.show({ id, title: spec.title, body: spec.body, agentLabel: spec.agentLabel, iconUrl: spec.iconUrl, accent: spec.accent, sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
     if (r.shown) return;
     toast('The desktop popup was suppressed');
   }
-  toast.notice({ title: n.title, body: n.body, actorName: n.actor!.name, actorId: n.actor!.userId, avatarAssetId: n.actor!.avatarAssetId, agentLabel: 'Claude Code', accent: 'ai' });
+  toast.notice({ title: spec.title, body: spec.body, actorName: sample === 'ai' ? s?.user.name ?? 'You' : null, actorId: sample === 'ai' ? s?.user.id ?? null : null,
+    avatarAssetId: sample === 'ai' ? s?.user.avatarAssetId ?? null : null, agentLabel: spec.agentLabel, accent: spec.accent });
 }

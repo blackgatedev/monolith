@@ -1,6 +1,6 @@
 // Per-game settings: sharing, links (GitHub, task database), notifications, key rotation, disconnect.
 import { useEffect, useMemo, useState } from 'react';
-import { KeyRound, Trash2 } from 'lucide-react';
+import { BellRing, KeyRound, Trash2 } from 'lucide-react';
 import type { RbxGame, RbxGameSettings, RbxScope, WorkspaceRecord } from '@monolith/shared';
 import { useSession, useStore } from '@/store';
 import { Modal, confirm } from '@/ui/Modal';
@@ -60,6 +60,7 @@ export function GameSettings({ open, game, onClose }: { open: boolean; game: Rbx
         <label className="rx-row"><span><b>Sales pings</b><small>When an hour’s Robux spending passes a threshold.</small></span><Switch checked={s.salesPingMinRobux != null} onChange={(v) => setting({ salesPingMinRobux: v ? 1000 : null })} label="Sales pings" /></label>
         {s.salesPingMinRobux != null && <label className="rx-row"><span><b>Threshold</b></span><span className="rx-robux-in">R$ <input type="number" min={1} step={50} value={s.salesPingMinRobux} onChange={(e) => setS({ ...s, salesPingMinRobux: Number(e.target.value) || 1 })} onBlur={() => void save({ settings: { salesPingMinRobux: s.salesPingMinRobux } })} /> per hour</span></label>}
         <label className="rx-row"><span><b>Milestones</b><small>Records and best days.</small></span><Switch checked={s.milestones} onChange={(v) => setting({ milestones: v })} label="Milestones" /></label>
+        <div className="rx-row"><span><b>Test it</b><small>Send a sample {game.name} alert to check it reaches you.</small></span><button type="button" className="rx-ghost" onClick={() => void import('@/store/notifications').then((m) => m.sendTestNotification('roblox', { name: game.name, iconUrl: game.iconUrl }))}><BellRing size={14} /> Send test alert</button></div>
       </section>
       {game.canManage && <section>
         <h3>API key</h3>
