@@ -109,7 +109,15 @@ export function campaignEffects(g: RbxGame, c: RichCampaign, players: Map<number
   // observation with zero. The endpoints are alternative baselines, not a CI.
   if (!c.startAt || Math.abs(c.startAt - start) > D || days.length < 3 || stop - start !== days.length * D) return;
   const ended = ['ended', 'paused'].includes(c.status);
-  const n = Math.min(7, days.length, ended ? Math.floor((day() - stop) / D) : 7);
+  // Young games may have only a few days of history before their first campaign: shrink every window
+  // to the consecutive days actually reported before the start (still at least 3).
+  const reportedBefore = (() => {
+    const have = new Set((raw(g.id, dau, 'day', start - 7 * D, start, [])[0]?.points ?? []).filter(valid).map((p) => p.t));
+    let k = 0;
+    while (k < 7 && have.has(start - (k + 1) * D)) k++;
+    return k;
+  })();
+  const n = Math.min(7, days.length, reportedBefore, ended ? Math.floor((day() - stop) / D) : 7);
   if (n < 3) return;
   const windows = [start - n * D, start, ...(ended ? [stop] : [])];
   const cost = sum(days.slice(0, n).map((p) => p.v));
@@ -120,10 +128,13 @@ export function campaignEffects(g: RbxGame, c: RichCampaign, players: Map<number
   if (!partition.some((l) => sponsored(l.dims.AcquisitionSource!))) return;
   const others = partition.filter((l) => !sponsored(l.dims.AcquisitionSource!));
   const control: RbxPoint[] = [];
+  // Roblox omits breakdown rows whose value is zero (a tiny game before its campaign may only have
+  // "Others"). On a day the total is reported, a missing source row means zero, not unknown.
   for (const t of windows)
     for (let j = 0; j < n; j++) {
       const at = t + j * D,
-        values = others.map((l) => windowMean(l.points, at, 1));
+        reported = windowMean(traffic, at, 1) !== null,
+        values = others.map((l) => windowMean(l.points, at, 1) ?? (reported ? 0 : null));
       if (values.length && values.every((x) => x !== null))
         control.push({ t: at, v: sum(values as number[]), s: 'valid' });
     }
@@ -203,10 +214,47 @@ export function campaignEffects(g: RbxGame, c: RichCampaign, players: Map<number
     }));
   }
   if (week !== null) i.summary += ' Estimated sponsored D7 was ' + pct(week) + '.';
+  let robuxPerDollar: number[] | null = null;
   if (revenue.every((x) => x !== null) && base.every((x) => x! > 0)) {
     const gains = refs.flatMap((j) => [revenue[1]! - revenue[j]!, revenue[1]! - (revenue[j]! * base[1]!) / base[j]!]);
+    robuxPerDollar = gains.map((x) => (x * n) / cost);
     i.summary +=
-      ' Estimated incremental Robux per dollar range from ' + interval(gains.map((x) => (x * n) / cost)) + '.';
+      ' Estimated incremental Robux per dollar range from ' + interval(robuxPerDollar) + '.';
+  }
+  // Plain-language version first; the full before/during/after numbers stay available as a detail line.
+  {
+    const prefix = i.summary.startsWith('Early signal. ') ? 'Early signal. ' : '';
+    const detail = i.summary.slice(prefix.length);
+    const whole = (x: number) => Math.round(x).toLocaleString('en-US');
+    const round = (x: number) => (Math.abs(x) >= 20 ? Math.round(x / 10) * 10 : Math.round(x));
+    const lo = Math.min(...lift), hi = Math.max(...lift);
+    const extra = lo === hi || round(lo) === round(hi) ? '~' + round(lo) : round(lo) + '–' + round(hi);
+    const parts = [
+      (ended ? 'While it ran, daily players averaged ' : 'So far, daily players average ') +
+        whole(counts[1]!) + ' vs ' + whole(counts[0]!) + ' before; about ' + extra + ' a day of that came from the ads.',
+    ];
+    const organic = base[1]! - base[0]!;
+    if (organic > Math.max(3, base[0]! * 0.3))
+      parts.push('Other sources rose too (' + whole(base[0]!) + ' → ' + whole(base[1]!) + ' a day), so some growth wasn’t the ads.');
+    if (ended) {
+      const kept = counts[2]! - counts[0]!;
+      parts.push(
+        kept > Math.max(3, counts[0]! * 0.5)
+          ? 'After it ended the game held ' + whole(counts[2]!) + ' a day' + (base[2]! > base[0]! * 1.5 ? ', mostly from non-ad sources, so the campaign seems to have kick-started discovery.' : '.')
+          : 'After it ended, daily players fell back to about ' + whole(counts[2]!) + '.',
+      );
+    }
+    if (week !== null) parts.push(week < 0.03 ? 'Few ad players stuck: about ' + pct(week) + ' were still playing a week later.' : 'About ' + pct(week) + ' of ad players were still playing a week later.');
+    if (robuxPerDollar) parts.push('Each $1 brought roughly ' + interval(robuxPerDollar) + ' Robux in purchases during the window.');
+    i.summary = prefix + parts.join(' ');
+    const heldOn = ended && counts[2]! - counts[0]! > Math.max(3, counts[0]! * 0.5);
+    i.title = (
+      hi <= 0 ? c.name + ' hasn’t moved daily players'
+      : heldOn ? c.name + ' left the game bigger than it found it'
+      : ended ? c.name + ' lifted daily players while it ran'
+      : c.name + ' is lifting daily players'
+    ).slice(0, 80);
+    i.caveats.unshift('Numbers: ' + detail);
   }
   i.control = {
     treatedLabel: 'Daily players',
@@ -223,8 +271,8 @@ export function campaignEffects(g: RbxGame, c: RichCampaign, players: Map<number
   };
   i.chain = [
     { kind: 'trigger', label: c.name + ' started' },
-    { kind: 'mechanism', label: 'Sponsored arrivals changed' },
-    { kind: 'effect', label: 'Daily players ' + amount(counts[1]!) },
+    { kind: 'mechanism', label: 'Ad players +' + Math.round(Math.max(0, lift[0]!)) + '/day' },
+    { kind: 'effect', label: 'Daily players ' + Math.round(counts[0]!) + ' → ' + Math.round(counts[1]!) },
   ];
   i.caveats.push(
     'Descriptive scenarios using changes in non-sponsored DAU, with raw change as a second baseline for active campaigns. Revenue uses flat and traffic-scaled baselines. Overlapping changes can explain the lift.',

@@ -326,7 +326,8 @@ try {
     (i) => i.rule === 'ads.campaign_effect' && i.title.includes('Golf Summer'),
   );
   assert.equal(launch?.control?.effect, 485);
-  assert.match(launch!.summary, /413 to 485/);
+  assert.match(launch!.caveats.join(' '), /413 to 485/);
+  assert.match(launch!.summary, /came from the ads/);
   db.exec('ROLLBACK TO golfLaunch; RELEASE golfLaunch');
   const overview = await api('GET', base + '/overview', A);
   const start = performance.now();
