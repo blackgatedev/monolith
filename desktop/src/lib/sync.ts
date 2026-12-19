@@ -604,6 +604,7 @@ async function onWsMessage(msg: ServerWsMsg) {
       break;
     }
     case 'profile': applyProfile(msg.user); break;
+    case 'roblox': void import('@/integrations/roblox/store').then((m) => m.onRobloxPush(msg)); break;
     case 'welcome':
       onCollabWelcome(Array.isArray(msg.features) ? msg.features : []);
       void refreshProfiles();

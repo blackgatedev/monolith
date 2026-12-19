@@ -32,6 +32,7 @@ const GitHubView = lazy(() => import('@/integrations/github/GitHubView'));
 const DiscordView = lazy(() => import('@/integrations/discord/DiscordView'));
 const DiscordHost = lazy(() => import('@/integrations/discord/DiscordHost'));
 const GoWildView = lazy(() => import('@/integrations/gowild/GoWildView'));
+const RobloxView = lazy(() => import('@/integrations/roblox/RobloxView'));
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -121,6 +122,7 @@ function Routed() {
         {route.name === 'github' && <FeatureGate feature="github" title="GitHub"><Suspense fallback={null}><GitHubView /></Suspense></FeatureGate>}
         {route.name === 'discord' && <Suspense fallback={null}><DiscordView /></Suspense>}
         {route.name === 'gowild' && <Suspense fallback={null}><GoWildView key={sessionKey} /></Suspense>}
+        {route.name === 'roblox' && <FeatureGate feature="roblox" title="Roblox analytics"><Suspense fallback={null}><RobloxView key={sessionKey} insight={route.insight} /></Suspense></FeatureGate>}
       </motion.div>
     </AnimatePresence>
   );

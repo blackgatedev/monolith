@@ -124,6 +124,7 @@ export const WORKSPACE_FEATURES = [
   { id: 'onedrive', default: true, admins: false },       // OneDrive / SharePoint browser (desktop)
   { id: 'discord', default: true, admins: false },        // Discord panel (desktop)
   { id: 'calendarFeeds', default: true, admins: false },  // Google Calendar / ICS feeds syncing into workspace databases (desktop)
+  { id: 'roblox', default: true, admins: false },         // Roblox analytics for games shared with this workspace (server: roblox, desktop)
 ] as const;
 export type WorkspaceFeature = (typeof WORKSPACE_FEATURES)[number]['id'];
 export type WorkspaceFeatures = Partial<Record<WorkspaceFeature, boolean>>;
@@ -317,7 +318,7 @@ export interface CalendarFeed {
 export type AnyRecord =WorkspaceRecord | SpaceRecord | PageRecord | AssetRecord | SettingsRecord;
 
 // ── Home customization ──────────────────────────────────────────────────────
-export type WidgetType = 'pinned' | 'recent' | 'today' | 'quickCapture' | 'upcoming' | 'spaces' | 'clock' | 'stats' | 'aiActivity';
+export type WidgetType = 'pinned' | 'recent' | 'today' | 'quickCapture' | 'upcoming' | 'spaces' | 'clock' | 'stats' | 'aiActivity' | 'roblox';
 
 export interface HomeWidget {
   id: ID;
@@ -513,7 +514,11 @@ export type NotificationKind =
   | 'space.approved'
   | 'workspace.joinRequest'
   | 'workspace.invite'
-  | 'workspace.approved';
+  | 'workspace.approved'
+  | 'roblox.insight'   // a new high-priority Roblox analytics insight
+  | 'roblox.digest'    // daily Roblox game digest
+  | 'roblox.sales'     // hourly realtime revenue above the game's threshold
+  | 'roblox.milestone'; // a Roblox game hit a record or milestone
 
 export interface AppNotification {
   id: ID;
@@ -523,7 +528,7 @@ export interface AppNotification {
   body: string; // "Fix login loop -> Implemented - untested · 14m"
   icon: Icon;
   actor: { userId: ID | null; name: string; avatarAssetId: ID | null; agent?: AiAgentKind } | null;
-  target: { pageId?: ID; spaceId?: string; workspaceId?: ID } | null;
+  target: { pageId?: ID; spaceId?: string; workspaceId?: ID; robloxGameId?: ID; robloxInsightId?: ID } | null;
   createdAt: Millis;
   readAt: Millis | null;
 }

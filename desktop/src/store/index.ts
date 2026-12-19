@@ -21,7 +21,9 @@ export type Route =
   | { name: 'github'; path?: string }
   /** Discord panel (desktop): the native Discord webview; the sidebar switches into Discord mode. */
   | { name: 'discord' }
-  | { name: 'gowild' };
+  | { name: 'gowild' }
+  /** Roblox analytics; `insight` opens and scrolls to one insight. */
+  | { name: 'roblox'; insight?: string };
 
 export type WorkspaceTab = 'overview' | 'members' | 'requests' | 'invites' | 'spaces' | 'features' | 'settings';
 

@@ -1,7 +1,7 @@
 // Sidebar: brand, primary nav, pinned, spaces with page trees, user menu. Resizable + collapsible.
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, PinOff, KeyRound, Compass, Cloud, Lock, MoreHorizontal, ArrowUp, ArrowDown, Table2, Plane } from 'lucide-react';
+import { Home as HomeIcon, Inbox as InboxIcon, Search, Plus, ChevronDown, Settings, Archive, LogOut, UserPlus, PanelLeftClose, Pin, PinOff, KeyRound, Compass, Cloud, Lock, MoreHorizontal, ArrowUp, ArrowDown, Table2, Plane, Gamepad2 } from 'lucide-react';
 import type { WorkspaceFeature } from '@monolith/shared';
 import { FEATURE_DISABLED_HINT, useFeature } from '@/lib/features';
 import { toast } from '@/ui/Toast';
@@ -142,7 +142,7 @@ function MoreNav() {
         close();
       }}
     >
-      <NavItem ref={trigger} icon={MoreHorizontal} label="More" active={!open && (oneDriveOpen || route.name === 'github' || route.name === 'gowild')}
+      <NavItem ref={trigger} icon={MoreHorizontal} label="More" active={!open && (oneDriveOpen || route.name === 'github' || route.name === 'gowild' || route.name === 'roblox')}
         aria-expanded={open} aria-controls={id} hint={<ChevronDown className="sb-more-chevron" size={14} />}
         onClick={() => { if (pinned) close(); else setPinned(true); }} />
       <div id={id} className="sb-more-panel" inert={!open} onClick={(e) => {
@@ -155,6 +155,7 @@ function MoreNav() {
           <GatedNavItem feature="github" icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
           <DiscordNav />
           <NavItem icon={Plane} label="GoWild" active={route.name === 'gowild'} onClick={() => navigate({ name: 'gowild' })} />
+          <GatedNavItem feature="roblox" icon={Gamepad2} label="Roblox" active={route.name === 'roblox'} onClick={() => navigate({ name: 'roblox' })} />
         </div>
       </div>
     </div>

@@ -337,7 +337,9 @@ async function main() {
   const call = await mcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_spaces', arguments: {} } });
   ok(String(call.body?.result?.content?.[0]?.text ?? '').includes(space.id), 'MCP list_spaces');
   ok((await api('POST', '/mcp', {}, A.slice(0, -2) + 'xx')).status === 401, 'MCP rejects bad token');
-  ok(tools.body?.result?.tools?.length === MCP_TOOL_DEFS.length, `MCP exposes all ${MCP_TOOL_DEFS.length} defined tools`);
+  const expectedTools = [...MCP_TOOL_DEFS.map(t => t.name), 'roblox_games', 'roblox_overview', 'roblox_insights', 'roblox_series'];
+  const exposed = new Set(tools.body?.result?.tools?.map((t: { name: string }) => t.name));
+  ok(exposed.size === expectedTools.length && expectedTools.every(name => exposed.has(name)), `MCP exposes all ${expectedTools.length} defined tools`);
   if (MCP_TOOL_DEFS.length !== MCP_TOOLS.length) console.log(`  (note: shared MCP_TOOLS lists ${MCP_TOOLS.length} names but MCP_TOOL_DEFS defines ${MCP_TOOL_DEFS.length})`);
 
   // MCP can do what a user can: create a cloud space, a todo database, a row, approve a join, set an icon.

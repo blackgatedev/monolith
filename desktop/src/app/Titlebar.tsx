@@ -63,7 +63,7 @@ const Breadcrumb = memo(function Breadcrumb() {
   if (route.name === 'space') return <SpaceCrumb id={route.id} />;
   if (route.name === 'workspace') return <WsCrumb id={route.id} />;
   if (route.name === 'discord') return <DiscordCrumb />;
-  const label = route.name === 'home' ? 'Home' : route.name === 'inbox' ? 'Inbox' : route.name === 'github' ? 'GitHub' : route.name === 'gowild' ? 'GoWild' : 'Settings';
+  const label = route.name === 'home' ? 'Home' : route.name === 'inbox' ? 'Inbox' : route.name === 'github' ? 'GitHub' : route.name === 'gowild' ? 'GoWild' : route.name === 'roblox' ? 'Roblox' : 'Settings';
   return <nav className="crumbs"><span className="crumb current">{label}</span></nav>;
 });
 

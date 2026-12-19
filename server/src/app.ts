@@ -24,7 +24,7 @@ export async function buildApp() {
       serializers: {
         req: (req) => ({
           method: req.method,
-          url: String(req.url).replace(/([?&]token=)[^&]+/, '$1***'),
+          url: String(req.url).replace(/([?&](?:token|apiKey|x-api-key)=)[^&]+/gi, '$1***'),
           remoteAddress: req.ip,
         }),
       },
@@ -64,6 +64,7 @@ export async function buildApp() {
   await app.register(moveRoutes);
   await app.register(assetRoutes);
   await app.register(goWildRoutes);
+  await app.register((await import('./roblox/routes.ts')).robloxRoutes);
   await app.register(mcpRoutes);
   return app;
 }

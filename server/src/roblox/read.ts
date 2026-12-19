@@ -1,0 +1,339 @@
+import { productName, stepName } from './names.ts';
+import { z } from 'zod';
+import {
+  RBX_RANGE_MS,
+  type RbxGame,
+  type RbxPoint,
+  type RbxRange,
+  type RbxSeries,
+  type RbxOverview,
+  type RbxGranularity,
+  type ProductsResult,
+  type BehaviorResult,
+  type CohortGrid,
+  type HealthScore,
+  type PlaceVersion,
+  type Availability,
+  type RbxProduct,
+} from '@monolith/shared';
+import { all, get } from '../db.ts';
+import { bad } from '../http.ts';
+import { state, insights, type Row } from './store.ts';
+import { D, H, defs } from './catalog.ts';
+import { day } from './fake.ts';
+import { tag, type Report } from './store.ts';
+import { valid, sum, mean, change, testWindow } from './stats.ts';
+export const range = z.object({ range: z.enum(['24h', '7d', '28d', '90d', '365d']).default('28d') });
+export const query = z
+  .object({
+    metrics: z.array(z.string().max(100)).min(1).max(32),
+    granularity: z.enum(['minute', 'halfHour', 'hour', 'day', 'week', 'month', 'none']),
+    from: z.int().nonnegative(),
+    to: z.int().positive().max(8640000000000000),
+    breakdown: z.string().max(80).optional(),
+    filter: z.record(z.string().regex(/^[A-Za-z]\w{0,70}$/), z.string().max(256)).optional(),
+  })
+  .refine((q) => q.to > q.from);
+export function raw(id: string, m: string, g: RbxGranularity, from: number, to: number, dims: string[] = []) {
+  const groups = new Map<string, RbxSeries>();
+  const where = dims.length ? "k<>'{}'" : "k='{}'";
+  const rows = all<RbxPoint & { k: string }>(
+    'SELECT k,t,v,s FROM rb_points WHERE game=? AND m=? AND g=? AND t>=? AND t<? AND ' +
+      where +
+      ' ORDER BY t LIMIT 100001',
+    id,
+    m,
+    g,
+    from,
+    to,
+  );
+  if (rows.length > 100000) throw bad('range_too_large');
+  for (const { k, t, v, s } of rows) {
+    let line = groups.get(k);
+    if (!line) {
+      const d = JSON.parse(k);
+      if (Object.keys(d).length !== dims.length || !dims.every((key) => Object.hasOwn(d, key))) continue;
+      line = { metric: m, granularity: g, dims: d, points: [], availability: 'ok' };
+      groups.set(k, line);
+    }
+    line.points.push({ t, v, s });
+  }
+  return [...groups.values()];
+}
+export const values = (a: RbxPoint[]) => a.filter(valid).map((p) => p.v);
+export const total = (a: RbxPoint[]) => (a.some(valid) ? sum(values(a)) : null);
+const additive = (m: string) =>
+  /^(DailyRevenue|ItemMonetizationRevenue|TotalPlayTimeHours|Visits|SponsoredAdsSpendUsd|ServerCrashCount|TotalAbuseReports|DataStoreRequestsByStatus|EconomyTransactionAmount|CustomEventCount)$/.test(
+    m,
+  );
+export const report = (g: RbxGame, m: string, gran: string, dims: string[] = []) =>
+  state<Report>(g.id, tag(m, gran, dims), {
+    availability: g.sync.lastSyncAt ? 'unsupported' : 'syncing',
+    through: null,
+    delay: 0,
+    checked: 0,
+  });
+const freshness = (g: RbxGame) => ({
+  lastSyncAt: g.sync.lastSyncAt,
+  dailyThrough: report(g, 'DailyActiveUsers', 'day').through,
+  hourlyThrough: report(g, 'ItemMonetizationRevenue', 'hour').through,
+});
+export function series(g: RbxGame, q: z.infer<typeof query>) {
+  const { from, to, granularity: gran, filter = {}, breakdown } = q;
+  const unit = { day: D, hour: H, week: 7 * D, minute: 60000, halfHour: H / 2, none: 0, month: 0 }[gran];
+  if (unit && ((to - from) / unit) * q.metrics.length > 40000) throw bad('range_too_large');
+  const dims = [...new Set([...Object.keys(filter), ...(breakdown ? [breakdown] : [])])];
+  return {
+    freshness: freshness(g),
+    series: q.metrics.flatMap((m): RbxSeries[] => {
+      const info = report(g, m, gran, [...dims]);
+      if (g.sync.status === 'key_invalid' || g.sync.error === 'no_permission') info.availability = 'no_permission';
+      if (!defs.has(m) || !defs.get(m)?.granularities.includes(gran)) info.availability = 'unsupported';
+      const lines = raw(g.id, m, gran, from, to, dims).filter((l) =>
+        Object.entries(filter).every(([k, v]) => l.dims[k] === v),
+      );
+      if (!lines.length)
+        lines.push({ metric: m, granularity: gran, dims: filter, points: [], availability: info.availability });
+      lines.sort((a, b) => (total(b.points) ?? 0) - (total(a.points) ?? 0));
+      if (lines.length > 12 && breakdown) {
+        const rest = lines.splice(12),
+          buckets = new Map<number, RbxPoint[]>();
+        for (const l of rest)
+          for (const p of l.points) {
+            const a = buckets.get(p.t) ?? [];
+            a.push(p);
+            buckets.set(p.t, a);
+          }
+        lines.push({
+          metric: m,
+          granularity: gran,
+          dims: { ...filter, [breakdown]: 'Other' },
+          availability: additive(m) ? 'ok' : 'unsupported',
+          points: [...buckets].map(([t, a]) =>
+            a.length === rest.length && a.every(valid) && additive(m)
+              ? { t, v: total(a), s: 'valid' }
+              : { t, v: null, s: 'missing' },
+          ),
+        });
+      }
+      for (const line of lines) {
+        if (info.availability !== 'ok') line.availability = info.availability;
+        if (info.availability === 'ok' && gran === 'day' && info.checked && Date.now() - info.checked > 2 * D)
+          line.detail = 'Reporting is delayed.';
+        if (line.availability !== 'ok' || !unit || gran === 'week') continue;
+        const byTime = new Map(line.points.map((p) => [p.t, p]));
+        line.points = [];
+        for (let t = Math.ceil(from / unit) * unit; t < to; t += unit)
+          line.points.push(
+            byTime.get(t) ?? { t, v: null, s: t + unit + info.delay > Date.now() ? 'pending' : 'missing' },
+          );
+      }
+      return lines;
+    }),
+  };
+}
+export const emptyHealth: HealthScore = {
+  score: null,
+  components: [],
+  headline: 'Waiting for enough comparable days.',
+  trend: 'unknown',
+};
+export function overview(g: RbxGame, r: RbxRange): RbxOverview {
+  const span = RBX_RANGE_MS[r],
+    end = r === '24h' ? Math.floor(Date.now() / H) * H : day(),
+    gran = r === '24h' ? 'hour' : 'day';
+  const list = insights(g.id),
+    metrics =
+      gran === 'hour'
+        ? ['ItemMonetizationRevenue', 'PeakConcurrentPlayers', 'ClientFpsP10', 'ClientCrashRate15m']
+        : [
+            'DailyActiveUsers',
+            'DailyRevenue',
+            'ForwardD1Retention',
+            'AveragePlayTimeMinutesPerDAU',
+            'PeakConcurrentPlayers',
+            'PayingUsersCVR',
+            'AverageRevenuePerUser',
+            'Visits',
+          ];
+  const lines = series(g, {
+    metrics,
+    granularity: gran,
+    from: end - Math.max(2 * span + 5 * D, gran === 'day' ? 31 * D : 0),
+    to: end,
+  }).series;
+  return {
+    game: g,
+    range: r,
+    ...state(g.id, 'outlook', {}),
+    health: state(g.id, 'health', emptyHealth),
+    freshness: freshness(g),
+    attention: list.filter((i) => i.tone !== 'win').slice(0, 8),
+    wins: list.filter((i) => i.tone === 'win').slice(0, 6),
+    versions: state<PlaceVersion[]>(g.id, 'versions', []).filter((v) => v.createdAt >= end - span),
+    kpis: lines.map((l) => {
+      const m = defs.get(l.metric)!,
+        spark = l.points.filter((p) => p.t >= end - span);
+      const cutoff = Math.min(end, (report(g, m.id, gran).through ?? end) + (gran === 'day' ? D : H));
+      const agg = (a: RbxPoint[]) =>
+        !a.length || !a.every(valid)
+          ? null
+          : additive(m.id)
+            ? total(a)
+            : m.id === 'PeakConcurrentPlayers'
+              ? Math.max(...values(a))
+              : mean(values(a));
+      const period = (until: number) => {
+        const a = l.points.filter((p) => p.t >= until - span && p.t < until);
+        return a.length === span / (gran === 'day' ? D : H) ? agg(a) : null;
+      };
+      const value = period(cutoff),
+        previous = period(cutoff - span);
+      const test = gran === 'day' ? testWindow(l.points, cutoff - D) : null;
+      return {
+        metric: m.id,
+        label: m.label,
+        unit: m.unit,
+        polarity: m.polarity,
+        value,
+        previous,
+        change: change(value, previous),
+        significant:
+          !!test?.significant &&
+          value !== null &&
+          previous !== null &&
+          !!lines[0]?.points.slice(-2).every((p) => valid(p) && p.v >= 500),
+        detail: cutoff < end ? 'Finalized through ' + new Date(cutoff - 1).toISOString().slice(0, 10) : undefined,
+        band: test?.band ?? null,
+        spark,
+        availability: l.availability,
+      };
+    }),
+  };
+}
+export function products(g: RbxGame, r: RbxRange): ProductsResult {
+  const end = Math.floor(Date.now() / H) * H,
+    span = RBX_RANGE_MS[r],
+    from = end - span;
+  const availability = report(g, 'ItemMonetizationRevenue', 'hour', ['ProductKey']).availability;
+  const long = span > 14 * D;
+  const lines = raw(
+    g.id,
+    'ItemMonetizationRevenue',
+    long ? 'day' : 'hour',
+    long ? day() - 2 * span : from - span,
+    long ? day() : end,
+    ['ProductKey'],
+  );
+  const cutoff = long ? day() - span : from;
+  const totalRevenue = total(
+    raw(g.id, 'ItemMonetizationRevenue', long ? 'day' : 'hour', cutoff, long ? day() : end)[0]?.points ?? [],
+  );
+  const rawHours = new Map(
+    (long ? raw(g.id, 'ItemMonetizationRevenue', 'hour', from, end, ['ProductKey']) : []).map((l) => [
+      l.dims.ProductKey,
+      l.points,
+    ]),
+  );
+  const products = lines
+    .map((l): RbxProduct => {
+      const key = l.dims.ProductKey!,
+        row = get<Row>('SELECT data FROM rb_prices WHERE game=? AND k=? ORDER BY t DESC LIMIT 1', g.id, key);
+      const revenue = total(l.points.filter((p) => p.t >= cutoff)),
+        points = long ? (rawHours.get(key) ?? []) : l.points.filter((p) => p.t >= from);
+      return {
+        key,
+
+        kind: 'other',
+        priceRobux: null,
+        iconUrl: null,
+        forSale: null,
+        ...(row ? JSON.parse(row.data) : {}),
+        name: productName(key, row && JSON.parse(row.data).name),
+        points,
+        revenue,
+        previousRevenue: total(l.points.filter((p) => p.t < cutoff)),
+        share: totalRevenue && revenue !== null ? revenue / totalRevenue : null,
+      };
+    })
+    .sort((a, b) => (b.revenue ?? 0) - (a.revenue ?? 0));
+  return { availability, products, totalRevenue, detail: 'Totals cover reported hours only.' };
+}
+export function behavior(g: RbxGame, r: RbxRange): BehaviorResult {
+  const end = day(),
+    from = end - RBX_RANGE_MS[r];
+  const read = (m: string, d: string[], gran: RbxGranularity = 'day') => raw(g.id, m, gran, from, end, d);
+  const steps = raw(g.id, 'FunnelUserTotalCount', 'none', end - 7 * D, end, ['FunnelName', 'FunnelStep']);
+  const events = read('CustomEventCountUser', ['CustomEventName']),
+    counts = read('EconomyTransactionCount', ['FlowType', 'ItemSku']);
+  const fallback: Availability = g.sync.lastSyncAt ? 'unsupported' : 'syncing';
+  return {
+    availability: {
+      funnels: state(g.id, 'FunnelName', fallback),
+      customEvents: state(g.id, 'CustomEventName', fallback),
+      economy: report(g, 'EconomyTransactionAmount', 'day', ['FlowType', 'ItemSku']).availability,
+    },
+    funnels: [...new Set(steps.map((l) => l.dims.FunnelName!))].map((name) => {
+      const lines = steps
+        .filter((l) => l.dims.FunnelName === name)
+        .sort((a, b) => a.dims.FunnelStep!.localeCompare(b.dims.FunnelStep!, undefined, { numeric: true }));
+      const users = lines.map((l) => {
+        const p = l.points.at(-1);
+        return p && valid(p) ? p.v : null;
+      });
+      return {
+        name,
+        availability: 'ok',
+        steps: lines.map((l, i) => {
+          const n = users[i]!,
+            prev = users[i - 1],
+            next = users[i + 1];
+          return {
+            step: i + 1,
+            name: stepName(l.dims.FunnelStep!),
+            users: n,
+            completionRate: n !== null && prev ? n / prev : null,
+            churnRate: n && next != null ? 1 - next / n : null,
+          };
+        }),
+      };
+    }),
+    customEvents: read('CustomEventCount', ['CustomEventName']).map((l) => ({
+      name: l.dims.CustomEventName!,
+      points: l.points,
+      count: total(l.points),
+      users:
+        events
+          .find((a) => a.dims.CustomEventName === l.dims.CustomEventName)
+          ?.points.filter(valid)
+          .at(-1)?.v ?? null,
+    })),
+    economy: read('EconomyTransactionAmount', ['FlowType', 'ItemSku']).map((l) => ({
+      flow: l.dims.FlowType?.toLowerCase() === 'sink' ? 'sink' : 'source',
+      sku: l.dims.ItemSku!,
+      amount: total(l.points),
+      count: total(counts.find((a) => JSON.stringify(l.dims) === JSON.stringify(a.dims))?.points ?? []),
+    })),
+  };
+}
+export function cohorts(g: RbxGame, granularity: 'day' | 'week'): CohortGrid {
+  const daily = granularity === 'day',
+    m = daily ? 'DailyCohortRetention' : 'WeeklyCohortRetention',
+    d = daily ? 'CohortDay' : 'CohortWeek';
+  const rows = new Map<number, (number | null)[]>();
+  for (const l of raw(g.id, m, granularity, day() - 180 * D, day(), [d])) {
+    const n = Number(l.dims[d]);
+    if (!Number.isInteger(n) || n < 0 || n > 365) continue;
+    for (const p of l.points) {
+      const a = rows.get(p.t) ?? [];
+      while (a.length <= n) a.push(null);
+      a[n] = valid(p) ? p.v : null;
+      rows.set(p.t, a);
+    }
+  }
+  return {
+    granularity,
+    availability: report(g, m, granularity, [d]).availability,
+    rows: [...rows].map(([cohort, values]) => ({ cohort, size: null, values })).sort((a, b) => a.cohort - b.cohort),
+  };
+}

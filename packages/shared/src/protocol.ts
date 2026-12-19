@@ -3,6 +3,7 @@
 // All JSON. Auth: `Authorization: Bearer <accessToken>` (JWT, 15 min) — refresh
 // with refresh token (opaque, 60 days, rotating).
 // ─────────────────────────────────────────────────────────────────────────────
+import type { RbxPush } from './roblox';
 import type { AnyRecord, ID, JoinRequest, Member, Role, User, Millis, WorkspaceMember, WorkspaceInvite, WorkspaceRole, WorkspaceRecord, AiSession, AiLastActive, AppNotification, DeviceActivity, DeviceInfo } from './types';
 
 // ── Auth ────────────────────────────────────────────────────────────────────
@@ -221,6 +222,7 @@ export type ServerWsMsg =
   // A user's public profile changed (name / picture): sent to the user's own devices and everyone sharing a space or workspace.
   | { t: 'profile'; user: Pick<User, 'id' | 'username' | 'name' | 'avatarAssetId'> }
   | YServerMsg
+  | RbxPush // Roblox analytics: sync progress / insights changed for a game you can read
   | { t: 'pong' };
 
 // ── Assets ──────────────────────────────────────────────────────────────────

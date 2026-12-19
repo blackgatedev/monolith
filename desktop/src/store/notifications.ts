@@ -78,7 +78,8 @@ export async function loadNotifications() {
 }
 
 // ── Delivery ────────────────────────────────────────────────────────────────
-export const KIND_GROUP: Record<NotificationKind, 'ai' | 'tasks' | 'mentions' | 'requests'> = {
+export const KIND_GROUP: Record<NotificationKind, 'ai' | 'tasks' | 'mentions' | 'requests' | 'games'> = {
+  'roblox.insight': 'games', 'roblox.digest': 'games', 'roblox.sales': 'games', 'roblox.milestone': 'games',
   'ai.started': 'ai', 'ai.finished': 'ai', 'ai.needsInput': 'ai',
   'task.assigned': 'tasks', 'task.statusChanged': 'tasks', 'task.dueSoon': 'tasks',
   mention: 'mentions',
@@ -95,7 +96,8 @@ export function inQuietHours(q: NotificationPrefs['quietHours'], d = new Date())
 
 function accentFor(kind: NotificationKind): 'default' | 'ai' | 'success' | 'warning' | 'danger' {
   if (kind.startsWith('ai.')) return 'ai';
-  if (kind.endsWith('approved')) return 'success';
+  if (kind.endsWith('approved') || kind === 'roblox.milestone' || kind === 'roblox.sales') return 'success';
+  if (kind === 'roblox.insight') return 'warning';
   return 'default';
 }
 
@@ -129,7 +131,7 @@ async function deliver(n: AppNotification) {
   const avatarUrl = await popupAvatar(n.actor);
   await bridge.notify.show({
     id: n.id, title: n.title, body: n.body, avatarUrl, agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null,
-    accent: accentFor(n.kind), actionLabel: n.target?.pageId ? 'Open' : null, target: n.target, sound: p.sound, durationMs: 30_000,
+    accent: accentFor(n.kind), actionLabel: n.target?.pageId || n.target?.robloxGameId ? 'Open' : null, target: n.target, sound: p.sound, durationMs: 30_000,
   }, { respectFocus: p.respectFocusAssist }).catch(() => null);
 }
 
@@ -179,6 +181,12 @@ export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'ta
   void markRead([n.id]);
   const t = n.target;
   if (!t) { navigate({ name: 'inbox' }); return; }
+  if (t.robloxGameId) {
+    const { useRoblox } = await import('@/integrations/roblox/store');
+    useRoblox.setState({ gameId: t.robloxGameId, focusInsight: t.robloxInsightId ?? null, overview: null });
+    navigate({ name: 'roblox', insight: t.robloxInsightId });
+    return;
+  }
   if (t.workspaceId && n.kind.startsWith('workspace.')) { navigate({ name: 'workspace', id: t.workspaceId, tab: n.kind === 'workspace.joinRequest' ? 'requests' : 'overview' }); return; }
   if (t.pageId) {
     const rec = getState().records.get(t.pageId);

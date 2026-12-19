@@ -27,6 +27,10 @@ const KIND_GROUPS: { title: string; items: { kind: NotificationKind; label: stri
     { kind: 'task.assigned', label: 'Assigned to you' }, { kind: 'task.statusChanged', label: 'Status changes on tasks you created, reported or are assigned' }, { kind: 'task.dueSoon', label: 'Due soon' },
   ] },
   { title: 'Mentions', items: [{ kind: 'mention', label: 'Someone mentions you' }] },
+  { title: 'Games', items: [
+    { kind: 'roblox.insight', label: 'Something important changed in a Roblox game' }, { kind: 'roblox.digest', label: 'Daily Roblox game digest' },
+    { kind: 'roblox.sales', label: 'Hourly Roblox sales above your threshold' }, { kind: 'roblox.milestone', label: 'Roblox records and milestones' },
+  ] },
   { title: 'Requests', items: [
     { kind: 'space.joinRequest', label: 'Requests to join your spaces' }, { kind: 'workspace.joinRequest', label: 'Requests to join your workspaces' },
     { kind: 'workspace.invite', label: 'Workspace invitations' }, { kind: 'space.approved', label: 'You were approved' },
