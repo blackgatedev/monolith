@@ -1,8 +1,9 @@
-﻿import type { FastifyInstance } from 'fastify';
+﻿import { readable, snapshot, refreshAds } from './adApi.ts';
+import type { FastifyInstance } from 'fastify';
 import type { Availability, PlaceVersion, RbxGame, RbxGranularity, RbxProduct } from '@monolith/shared';
 import { db, run, get, tx } from '../db.ts';
 import { D, H, defs } from './catalog.ts';
-import { Client, Failure, icons, publicGames } from './client.ts';
+import { Client, Failure, check, icons, publicGames } from './client.ts';
 import { day, demoPriceAge } from './fake.ts';
 import { decode, push, save, row, unseal, state, put, tag, type Report, type Row } from './store.ts';
 import { analyze } from './engine.ts';
@@ -41,7 +42,7 @@ function plan(daily: boolean, place: string | null) {
   if (daily) {
     add('DailyActiveUsers ForwardD1Retention AverageSessionLengthMinutes', 'day', ['AcquisitionSource'], 42);
     add('DailyActiveUsers', 'day', ['Platform'], 42, { IsNewUser: 'true' });
-    add('DailyActiveUsers', 'day', ['IsNewUser'], 42);
+    add('DailyActiveUsers', 'day', ['IsNewUser'], 90);
     for (const d of ['Platform', 'Country', 'AgeGroupV2'])
       add(
         'DailyRevenue DailyActiveUsers PayingUsers PayingUsersCVR AveragePlayTimeMinutesPerDAU ForwardD1Retention AverageSessionLengthMinutes',
@@ -81,11 +82,24 @@ async function metadata(c: Client, g: RbxGame, current: () => boolean, daily: bo
     const raw: any[] = [];
     if (c.demo) {
       const v = await c.call(c.cloud + '/places/' + g.rootPlaceId + '/versions').catch(() => null);
-      raw.push(...(v?.placeVersions ?? v?.versions ?? []).map((a: any) => ({ version: a.versionNumber ?? a.path?.split('/').pop(), createdTime: a.createTime, isPublished: true })));
+      raw.push(
+        ...(v?.placeVersions ?? v?.versions ?? []).map((a: any) => ({
+          version: a.versionNumber ?? a.path?.split('/').pop(),
+          createdTime: a.createTime,
+          isPublished: true,
+        })),
+      );
     } else {
       let cursor = '';
       for (let page = 0; page < 8 && current(); page++) {
-        const v = await c.call('/place-version-history-api/v1/' + g.rootPlaceId + '/history' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')).catch(() => null);
+        const v = await c
+          .call(
+            '/place-version-history-api/v1/' +
+              g.rootPlaceId +
+              '/history' +
+              (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+          )
+          .catch(() => null);
         if (!v) break;
         raw.push(...(v.placeVersions ?? []));
         if (!v.hasMore || typeof v.nextCursor !== 'string' || !v.nextCursor) break;
@@ -93,12 +107,14 @@ async function metadata(c: Client, g: RbxGame, current: () => boolean, daily: bo
       }
     }
     if (raw.length && current()) {
-      const versions: PlaceVersion[] = raw.filter((a) => a.isPublished !== false).map((a: any) => ({
-        placeId: g.rootPlaceId!,
-        versionNumber: Number(a.version ?? a.versionNumber),
-        createdAt: Date.parse(a.createdTime ?? a.createTime),
-        note: a.title || a.description || null,
-      }));
+      const versions: PlaceVersion[] = raw
+        .filter((a) => a.isPublished !== false)
+        .map((a: any) => ({
+          placeId: g.rootPlaceId!,
+          versionNumber: Number(a.version ?? a.versionNumber),
+          createdAt: Date.parse(a.createdTime ?? a.createTime),
+          note: a.title || a.description || null,
+        }));
       const old = state<PlaceVersion[]>(g.id, 'versions', []);
       put(g.id, 'versions', [
         ...new Map(
@@ -168,7 +184,17 @@ async function sync(r: Row, force: boolean) {
   const g = decode(r),
     daily = force || (g.universeId === 'demo' && !state(id, 'demoCopyV3', false)) || Date.now() - r.daily >= 6 * H;
   try {
-    const c = new Client(g.universeId, unseal(id, r.secret));
+    const key = unseal(id, r.secret);
+    const c = new Client(g.universeId, key);
+    // Keys gain permissions after they're connected (e.g. ads added later). Re-read grants on the daily run;
+    // keep the old list on any failure so a transient error never strips access.
+    if (daily && g.universeId !== 'demo') {
+      const k = await check(g.universeId, key).catch(() => null);
+      if (k?.ok && current() && k.scopes.join() !== g.keyScopes.join()) {
+        g.keyScopes = k.scopes;
+        save(g);
+      }
+    }
     await metadata(c, g, current, daily);
     const { jobs, add, afterCore } = plan(daily, g.rootPlaceId);
     const before = jobs.length;
@@ -202,22 +228,62 @@ async function sync(r: Row, force: boolean) {
     let failed = 0,
       denied = 0,
       limited = false;
-    for (const [index, { m, g: gran, dims, days, filters }] of jobs.entries()) {
+    // All analytics use Client.read and its per-key reservation. Insert before optional breakdowns.
+    const adsDue = readable(g) && (daily || Date.now() - snapshot(g).at >= 3 * H);
+    const serving = new Set<string>();
+    for (let index = 0; index < jobs.length; index++) {
+      if (index === afterCore && adsDue && current() && (await refreshAds(c, g, current))) {
+        const before = jobs.length;
+        const campaigns = snapshot(g).campaigns;
+        for (const x of campaigns) if (x.deliveryStatus === 'SERVING') serving.add(x.id);
+        const recent =
+          campaigns.some(
+            (x) => x.status === 'active' || (x.status === 'ended' && x.endAt && x.endAt > Date.now() - 3 * D),
+          ) || snapshot(g).events.some((e) => e.kind === 'paused' && e.at > Date.now() - 3 * D);
+        if (recent || !state(id, 'adHistory', false)) {
+          for (const d of ['CampaignId', 'AdId'])
+            add('SponsoredAdsSpendUsd SponsoredAdsClicks SponsoredAdsImpressions', 'day', [d], 400);
+          if (serving.size) add('SponsoredAdsSpendUsd SponsoredAdsClicks SponsoredAdsImpressions', 'hour', ['CampaignId'], 2);
+          for (const d of ['Platform', 'OperatingSystem', 'AgeGroup', 'Gender'])
+            add('SponsoredAdsClicks SponsoredAdsImpressions', 'day', [d], 400);
+          add('ForwardD1Retention', 'day', ['FirstPlayAcquisitionSource', 'Platform'], 42);
+          add('DailyActiveUsers AveragePlayTimeMinutesPerDAU', 'day', ['FirstPlayAcquisitionSource', 'Platform'], 42, {
+            IsNewUser: 'true',
+          });
+        }
+        jobs.splice(index, 0, ...jobs.splice(before));
+      }
+      const { m, g: gran, dims, days, filters } = jobs[index]!;
       if (!current()) return;
       const unit = gran === 'hour' ? H : gran === 'week' ? 7 * D : D;
       const end = gran === 'hour' ? Math.floor(Date.now() / H) * H : day();
       const key = tag(m, gran, [...dims, ...Object.keys(filters).filter((k) => k !== 'Place')]),
         old = state<(Report & { at?: number }) | null>(id, key, null);
       // Resuming after a rate limit: don't re-ask Roblox for slices settled in the last 25 minutes.
-      if (!c.demo && old?.at && Date.now() - old.at < 25 * 60_000 && old.availability !== 'error') continue;
+      const backfill =
+        (m === 'FunnelUserTotalCount' || (m === 'DailyActiveUsers' && dims.length === 1 && dims[0] === 'IsNewUser')) &&
+        !state(id, 'labelBackfill', false);
+      if (!backfill && !c.demo && old?.at && Date.now() - old.at < 25 * 60_000 && old.availability !== 'error')
+        continue;
       const start = Math.max(
         end - (c.demo && m === 'PeakConcurrentPlayers' && gran === 'hour' ? 43 : days) * D,
-        old?.checked &&
+        !backfill &&
+          old?.checked &&
+          !m.includes('CohortRetention') &&
           gran !== 'none' &&
           !(c.demo && !state(id, 'demoCopyV3', false)) &&
           !(gran === 'hour' && !state(id, 'hourV2', false))
           ? Math.floor(old.checked / unit) * unit -
-              (m.includes('D30') ? 34 : m.includes('D7') ? 11 : gran === 'hour' ? 12 : 5) * unit
+              (m.includes('D30')
+                ? 34
+                : m.includes('D7')
+                  ? 11
+                  : gran === 'hour'
+                    ? 12
+                    : m.startsWith('SponsoredAds')
+                      ? 3
+                      : 5) *
+                unit
           : 0,
       );
       let availability: Availability = 'ok',
@@ -237,27 +303,41 @@ async function sync(r: Row, force: boolean) {
             throw e;
           parts = await c.read(m, gran, start + D, end, dims, filters);
         }
-        if (gran === 'none' && !old?.checked) {
+        if (gran === 'none' && (!old?.checked || backfill)) {
           for (const offset of [7, 14, 21, 28])
             parts.push(...(await c.read(m, gran, start - offset * D, end - offset * D, dims, filters)));
         }
         if (!current()) return;
         let count = 0;
         tx(() => {
-          for (const part of parts) {
+          const labels = state<Record<string, Record<string, string>>>(id, 'labels:' + m, {});
+          let changed = false;
+          for (const part of parts.reverse()) {
+            if (gran === 'hour' && dims.includes('CampaignId') && !serving.has(part.dims.CampaignId!)) continue;
             const k = JSON.stringify(part.dims, Object.keys(part.dims).sort());
+            if (Object.keys(part.labels).length) {
+              labels[k] = part.labels;
+              changed = true;
+            }
             for (const p of part.points) {
               insert.run(id, m, gran, k, p.t, p.v, p.s);
               count++;
               if (p.s === 'valid') through = Math.max(through ?? 0, p.t);
             }
           }
+          if (changed) put(id, 'labels:' + m, labels);
           run(
             'DELETE FROM rb_points WHERE game=? AND m=? AND g=? AND t<?',
             id,
             m,
             gran,
-            end - (gran === 'hour' && m === 'PeakConcurrentPlayers' ? 43 : defs.get(m)!.retentionDays) * D,
+            end -
+              (gran === 'hour' && dims.includes('CampaignId')
+                ? 2
+                : gran === 'hour' && m === 'PeakConcurrentPlayers'
+                  ? 43
+                  : defs.get(m)!.retentionDays) *
+                D,
           );
         });
         if (!count && !through && defs.get(m)?.needsInstrumentation) availability = 'not_instrumented';
@@ -293,7 +373,13 @@ async function sync(r: Row, force: boolean) {
           : old
             ? Math.round(0.75 * old.delay + 0.25 * lag)
             : Math.min(lag, 35 * D);
-      put(id, key, { availability, delay, through, checked: availability === 'ok' ? end : (old?.checked ?? 0), at: Date.now() });
+      put(id, key, {
+        availability,
+        delay,
+        through,
+        checked: availability === 'ok' ? end : (old?.checked ?? 0),
+        at: Date.now(),
+      });
       if (index % 10 === 0 && !g.sync.lastSyncAt) {
         const live = decode(row(id)!);
         live.sync.progress = index / jobs.length;
@@ -307,7 +393,13 @@ async function sync(r: Row, force: boolean) {
     const live = decode(row(id)!);
     if (limited) {
       // Paused by Roblox rate limits: show what's imported, and continue shortly where we stopped.
-      live.sync = { status: g.sync.lastSyncAt ? 'idle' : 'backfilling', lastSyncAt: g.sync.lastSyncAt ?? (failed ? null : Date.now()), nextSyncAt: Date.now() + 4 * 60_000, progress: g.sync.lastSyncAt ? undefined : live.sync.progress, error: 'rate_limited' };
+      live.sync = {
+        status: g.sync.lastSyncAt ? 'idle' : 'backfilling',
+        lastSyncAt: g.sync.lastSyncAt ?? (failed ? null : Date.now()),
+        nextSyncAt: Date.now() + 4 * 60_000,
+        progress: g.sync.lastSyncAt ? undefined : live.sync.progress,
+        error: 'rate_limited',
+      };
       save(live);
       analyze(live);
       push(live);
@@ -319,6 +411,18 @@ async function sync(r: Row, force: boolean) {
     if (daily && !failed) run('UPDATE rb_games SET daily=? WHERE id=?', Date.now(), id);
     save(live);
     if (!failed) {
+      if (
+        adsDue &&
+        snapshot(g).campaigns.length &&
+        !snapshot(g).error &&
+        ['CampaignId', 'AdId'].every((d) =>
+          ['SpendUsd', 'Clicks', 'Impressions'].every(
+            (m) => state<Report | null>(id, tag('SponsoredAds' + m, 'day', [d]), null)?.availability === 'ok',
+          ),
+        )
+      )
+        put(id, 'adHistory', true);
+      if (daily) put(id, 'labelBackfill', true);
       put(id, 'hourV2', true);
       if (c.demo && daily) put(id, 'demoCopyV3', true);
     }

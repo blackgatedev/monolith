@@ -1,7 +1,7 @@
 // Roblox analytics client. Talks to the Monolith server (server/src/roblox), or to the in-browser
 // demo backend (./mock) in the dev harness and in local-only sessions that ask for the demo.
 import type {
-  BehaviorResult, CohortGrid, PriceExperiment, CreateGameReq, InsightPatch, KeyCheckReq, KeyCheckRes, MetricDef, PlaceVersion, ProductsResult,
+  AdCampaign, AdsResult, BehaviorResult, CohortGrid, PriceExperiment, CreateGameReq, InsightPatch, KeyCheckReq, KeyCheckRes, MetricDef, PlaceVersion, ProductsResult,
   RbxDigest, RbxGame, RbxInsight, RbxOverview, RbxRange, SeriesQuery, SeriesResult, SyncState, UpdateGameReq,
 } from '@monolith/shared';
 import { ApiError, apiJson } from '@/lib/api';
@@ -24,6 +24,9 @@ export interface RobloxBackend {
   cohorts(id: string, granularity: 'day' | 'week'): Promise<CohortGrid>;
   digest(id: string): Promise<RbxDigest | null>;
   experiments(id: string): Promise<{ experiments: PriceExperiment[] }>;
+  ads(id: string, range: RbxRange): Promise<AdsResult>;
+  /** Pause or resume only. The caller must have shown the user a confirmation first. */
+  setAdState(id: string, campaignId: string, state: 'paused' | 'active'): Promise<AdCampaign>;
 }
 
 const enc = encodeURIComponent;
@@ -48,6 +51,8 @@ export const serverBackend: RobloxBackend = {
   cohorts: (id, g) => apiJson(`/roblox/games/${enc(id)}/cohorts?granularity=${g}`),
   digest: (id) => apiJson(`/roblox/games/${enc(id)}/digest`),
   experiments: (id) => apiJson(`/roblox/games/${enc(id)}/experiments`),
+  ads: (id, range) => apiJson(`/roblox/games/${enc(id)}/ads?range=${range}`),
+  setAdState: (id, campaignId, state) => apiJson(`/roblox/games/${enc(id)}/ads/${enc(campaignId)}/state`, post({ state, confirm: true })),
 };
 
 let backend: RobloxBackend = serverBackend;

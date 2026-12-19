@@ -177,7 +177,7 @@ const rows:[string,string,MetricDef['group'],string,number,string][]=[
 ["AdsPublisherReportingVideo2DRevenueRobux","Rewarded video earnings","ads","OneDay OneHour None",1468,"AdFormat AdInstanceName AdPlacementId AdRewardId AdsPublisherReportingDataVersion Country Gender OperatingSystem PlacementType Platform"],
 ["SponsoredAdsClicks","Sponsored Ads clicks","ads","OneDay OneHour None",1468,"AdId AgeGroup CampaignId Gender OperatingSystem Platform"],
 ["SponsoredAdsImpressions","Sponsored Ads impressions","ads","OneDay OneHour None",1468,"AdId AgeGroup CampaignId Gender OperatingSystem Platform"],
-["SponsoredAdsSpendUsd","Sponsored Ads spend (USD)","ads","OneDay OneHour None",1468,""]
+["SponsoredAdsSpendUsd","Sponsored Ads spend (USD)","ads","OneDay OneHour None",1468,"AdId CampaignId"]
 ]
 function unit(id: string): MetricUnit {
   if (/Usd/i.test(id)) return 'usd';

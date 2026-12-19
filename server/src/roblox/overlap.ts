@@ -10,6 +10,7 @@ export function eventsFor(
   products: RbxSeries[],
   partitions: RbxSeries[][],
   names = new Map<string, string>(),
+  campaigns: { at: number; label: string }[] = [],
 ) {
   const events: Event[] = versions.map((v) => ({
     at: v.createdAt,
@@ -22,7 +23,9 @@ export function eventsFor(
       at: p.changedAt,
       label: p.name + ' price changed from R$ ' + p.priceBefore + ' to ' + p.priceAfter,
     });
+  for (const e of campaigns) events.push({ ...e, at: Math.floor(e.at / D) * D, key: 'ads' });
   for (const [at, v] of spend) {
+    if (campaigns.some((e) => Math.abs(e.at - at) < 2 * D)) continue;
     const old = spend.get(at - D),
       next = spend.get(at + D);
     if (old === undefined || next === undefined) continue;

@@ -2,12 +2,14 @@
 // need large samples, so at small scale it stays silent. These rules only claim what small data can support:
 // records, sustained multi-day trends, growth that isn't retaining, release changes and bursty revenue. Every finding
 // is labelled an early signal with modest confidence, and resolves itself when the pattern stops.
+import {adReport} from './ads.ts';
+import { adSignals } from './adRules.ts';
 import type { Evidence, PlaceVersion, RbxGame, RbxInsight, RbxPoint, ReleaseWatch } from '@monolith/shared';
 import { newId } from '../ids.ts';
 import { get } from '../db.ts';
 import { D, defs } from './catalog.ts';
 import { day } from './fake.ts';
-import { raw } from './read.ts';
+import { raw,funnelLabel } from './read.ts';
 import { state } from './store.ts';
 import { valid } from './stats.ts';
 
@@ -70,6 +72,11 @@ export function earlySignals(g: RbxGame, outlook: { releaseWatch?: ReleaseWatch 
       .filter((s) => s.name && Number.isFinite(s.gain) && s.gain > 0).sort((a, b) => b.gain - a.gain);
     const totalGain = sources.reduce((a, s) => a + s.gain, 0);
     const lead = sources[0];
+    if(lead && /^sponsored/i.test(lead.name) && lead.gain>totalGain*.5){
+      const {result,stats}=adReport(g,'7d',last.t+D);
+      const driver=result.campaigns.filter(c=>(c.spend??0)>=10 && (stats.get(c.id)?.players??0)>=30 && c.spendPoints.some(p=>valid(p)&&p.t===last.t&&p.v>0)).sort((a,b)=>(b.spend??0)-(a.spend??0))[0];
+      if(driver)lead.name='Sponsored ads, likely '+driver.name;
+    }
     const date = new Date(last.t).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
     out.push(make({
       fingerprint: `early.record:${m}:${last.t}`, rule: 'early.record', category: 'milestone', tone: 'win', severity: 'low',
@@ -98,6 +105,12 @@ export function earlySignals(g: RbxGame, outlook: { releaseWatch?: ReleaseWatch 
   const playChange = weekChange(playPts), d1Change = weekChange(d1Pts);
   const sticking = growth > 0.3 && (playChange < -0.12 || d1Change < -0.12);
   if (sticking) {
+    const steps=raw(id,'FunnelUserTotalCount','none',end-7*D,end,['FunnelName','FunnelStep'])
+      .filter(l=>/onboarding/i.test(l.dims.FunnelName!)).sort((a,b)=>parseInt(a.dims.FunnelStep!)-parseInt(b.dims.FunnelStep!));
+    const transition=steps.slice(1).flatMap((next,j)=>{
+      const prev=steps[j]!,p=prev.points.filter(valid).at(-1),q=next.points.filter(valid).at(-1);
+      return p&&q&&p.t===q.t&&p.v>q.v&&next.labels?.FunnelStep?[{loss:p.v-q.v,label:"Check the drop from '"+funnelLabel(prev)+"' to '"+funnelLabel(next)+"'."}]:[];
+    }).sort((a,b)=>b.loss-a.loss)[0];
     const worse = [playChange < -0.12 ? `playtime per player ${pctS(playChange)}` : '', d1Change < -0.12 ? `day-1 retention ${pctS(d1Change)}` : ''].filter(Boolean);
     out.push(make({
       fingerprint: 'early.growth_not_sticking', rule: 'early.growth_not_sticking', category: 'retention', tone: 'problem', severity: 'medium',
@@ -114,7 +127,7 @@ export function earlySignals(g: RbxGame, outlook: { releaseWatch?: ReleaseWatch 
         ...(playChange < -0.12 ? [{ kind: 'effect' as const, label: `Playtime ${pctS(playChange)}`, strength: 0.7 }] : []),
         ...(d1Change < -0.12 ? [{ kind: 'effect' as const, label: `Day-1 retention ${pctS(d1Change)}`, strength: 0.6 }] : []),
       ],
-      actions: ['Play the first five minutes as a brand-new player. Is it obvious what to do?', 'Check the onboarding funnel and FirstPlay journey in Behavior for the step where new players stop.'],
+      actions: ['Play the first five minutes as a brand-new player. Is it obvious what to do?', transition?.label??'Check the onboarding funnel and FirstPlay journey in Behavior for the step where new players stop.'],
       caveats: [SMALL, 'New players usually retain worse than regulars, so a growth wave dilutes averages even when nothing is broken.'],
     }));
   }
@@ -196,5 +209,6 @@ export function earlySignals(g: RbxGame, outlook: { releaseWatch?: ReleaseWatch 
     }
   }
 
+  out.push(...adSignals(g,true,out));
   return out;
 }

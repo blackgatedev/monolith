@@ -1,4 +1,6 @@
-import { country, stepName, productName, compact, short } from './names.ts';
+import { snapshot } from './adApi.ts';
+import { adSignals } from './adRules.ts';
+import { country, productName, compact, short } from './names.ts';
 import { headline, polish } from './copy.ts';
 import { eventsFor, audit } from './overlap.ts';
 import { did, scale, contributions, indexPoints, pairedInterval, type Range } from './stats.ts';
@@ -10,7 +12,7 @@ import { newId } from '../ids.ts';
 import { all, get, tx } from '../db.ts';
 import { defs, D, H } from './catalog.ts';
 import { day } from './fake.ts';
-import { raw, values, emptyHealth, report } from './read.ts';
+import { raw, funnelLabel, values, emptyHealth, report } from './read.ts';
 import { state, put, persist, insights, type Row } from './store.ts';
 import { testWindow, valid, median, decompose, mean, sum } from './stats.ts';
 import { alerts } from './alerts.ts';
@@ -617,7 +619,9 @@ export function evaluate(g: RbxGame) {
           continue;
         leaks.push({
           metric: l.metric,
-          label: 'Drop-offs before ' + stepName(next.dims.FunnelStep!),
+          label: next.labels?.FunnelStep
+            ? "Drop-offs between '" + funnelLabel(l) + "' and '" + funnelLabel(next) + "'"
+            : 'Drop-offs before ' + funnelLabel(next),
           unit: 'users',
           dims: l.dims,
           observed: current.v,
@@ -638,11 +642,11 @@ export function evaluate(g: RbxGame) {
           'behavior',
           'More ' +
             (name.toLowerCase() === 'onboarding' ? 'new ' : '') +
-            'players quit before ' +
+            'players quit ' +
             worst.label
-              .slice('Drop-offs before '.length)
-              .replace(/^finish tutorial$/i, 'finishing the tutorial')
-              .replace(/^first sale$/i, 'the first sale'),
+              .slice('Drop-offs '.length)
+              .replace(/before finish tutorial$/i, 'before finishing the tutorial')
+              .replace(/before first sale$/i, 'before the first sale'),
           worst.observed +
             ' players stopped before the next step this week, compared with a typical ' +
             worst.baseline +
@@ -722,6 +726,8 @@ export function evaluate(g: RbxGame) {
   const ad = indexPoints(line('SponsoredAdsSpendUsd')?.points ?? []);
   const products = lines(item, ['ProductKey']);
   const prices = experiments(id, products, day());
+  const ads = snapshot(g);
+  const campaignEvents = ads.error || !ads.campaigns.length ? [] : ads.events;
   const overlaps = eventsFor(
     versions,
     ad,
@@ -729,8 +735,17 @@ export function evaluate(g: RbxGame) {
     products,
     ['Platform', 'Country', 'AgeGroupV2', 'IsNewUser'].map((d) => lines(dau, [d])),
     productNames,
+    campaignEvents,
   );
-  const starts = overlaps.filter((e) => e.key === 'ads' && ad.get(e.at)! > ad.get(e.at - D)!).map((e) => e.at);
+  const starts = overlaps
+    .filter(
+      (e) =>
+        e.key === 'ads' &&
+        (campaignEvents.some((x) => x.kind === 'started' && Math.floor(x.at / D) * D === e.at) ||
+          (!campaignEvents.some((x) => Math.floor(x.at / D) * D === e.at) && ad.get(e.at)! > ad.get(e.at - D)!)),
+    )
+    .map((e) => Math.floor(e.at / D) * D)
+    .sort((a, b) => a - b);
   const campaign = starts.at(-1);
   function campaignTest(metric: string, v: string, t: number) {
     if (!campaign || campaign > t || !/sponsored/i.test(v)) return;
@@ -1759,7 +1774,8 @@ export function evaluate(g: RbxGame) {
         kind: 'trigger',
         label:
           v && campaign && /sponsored/i.test(v)
-            ? 'Sponsored spend began ' + new Date(campaign).toISOString().slice(0, 10)
+            ? (campaignEvents.find((e) => Math.floor(e.at / D) * D === campaign)?.label ??
+              'Sponsored spend began ' + new Date(campaign).toISOString().slice(0, 10))
             : i.rule === 'leading.dau'
               ? main.label + ' ' + delta(main.change!)
               : i.title,
@@ -1860,6 +1876,8 @@ export function evaluate(g: RbxGame) {
     );
     polish(i, productNames);
   }
+  const findings = large ? adSignals(g, false, results) : [];
+  results.push(...findings);
   const health: HealthScore = { ...emptyHealth, components: [] };
   for (const [key, a, invert] of [
     ['growth', traffic, false],
@@ -1879,6 +1897,13 @@ export function evaluate(g: RbxGame) {
           ? 'Not enough comparable data'
           : a!.label + ' ' + delta(a!.change!) + ' against matching weekdays',
     });
+  }
+  const efficiency = findings.filter((i) => i.rule === 'ads.roas' && i.tone !== 'info');
+  if (efficiency.length) {
+    const acquisition = health.components.find((c) => c.key === 'acquisition')!;
+    const score = mean(efficiency.map((i) => (i.tone === 'win' ? 1 : -1)));
+    acquisition.value = acquisition.value === null ? score : (acquisition.value + score) / 2;
+    acquisition.note += '. Includes estimated first-day ad returns';
   }
   const parts = health.components.flatMap((c) => (c.value === null ? [] : [c.value]));
   if (parts.length >= 3) {
@@ -1901,7 +1926,10 @@ export function analyze(g: RbxGame) {
   const { health, large, outlook, experiments } = evaluated;
   // Small games: the statistical rules above need big samples, so add the early-signal rules (labelled as such).
   const early = large ? [] : earlySignals(g, outlook);
-  const results = [...evaluated.results, ...early.filter((e) => !evaluated.results.some((r) => r.fingerprint === e.fingerprint))];
+  const results = [
+    ...evaluated.results,
+    ...early.filter((e) => !evaluated.results.some((r) => r.fingerprint === e.fingerprint)),
+  ];
   if (health.score === null && early.length) {
     const problem = early.filter((i) => i.tone === 'problem').sort((a, b) => b.priority - a.priority)[0];
     const win = early.filter((i) => i.tone === 'win').sort((a, b) => b.priority - a.priority)[0];
@@ -1989,6 +2017,10 @@ export function analyze(g: RbxGame) {
         put(g.id, 'clear:' + i.id, true);
         persist({ ...i, status: 'resolved' });
       }
+    // Ad findings use derived dimensions that have no independent report status.
+    if (g.sync.status === 'idle' && !snapshot(g).error)
+      for (const i of old.values())
+        if (i.rule.startsWith('ads.') && i.status === 'open') persist({ ...i, status: 'resolved' });
     // Early signals resolve as soon as their pattern is gone (records age out after a week).
     if (!large && g.sync.status === 'idle')
       for (const i of old.values()) {

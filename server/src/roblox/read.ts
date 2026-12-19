@@ -1,3 +1,4 @@
+export { adReport } from './ads.ts';
 import { productName, stepName } from './names.ts';
 import { z } from 'zod';
 import {
@@ -35,8 +36,14 @@ export const query = z
     filter: z.record(z.string().regex(/^[A-Za-z]\w{0,70}$/), z.string().max(256)).optional(),
   })
   .refine((q) => q.to > q.from);
+type Labeled = RbxSeries & { labels?: Record<string, string> };
+export function funnelLabel(l: Labeled) {
+  const v = l.dims.FunnelStep!;
+  return l.labels?.FunnelStep ?? (/^\d+\s+\D/.test(v) ? stepName(v) : v);
+}
 export function raw(id: string, m: string, g: RbxGranularity, from: number, to: number, dims: string[] = []) {
-  const groups = new Map<string, RbxSeries>();
+  const groups = new Map<string, Labeled>();
+  const labels = state<Record<string, Record<string, string>>>(id, 'labels:' + m, {});
   const where = dims.length ? "k<>'{}'" : "k='{}'";
   const rows = all<RbxPoint & { k: string }>(
     'SELECT k,t,v,s FROM rb_points WHERE game=? AND m=? AND g=? AND t>=? AND t<? AND ' +
@@ -54,7 +61,14 @@ export function raw(id: string, m: string, g: RbxGranularity, from: number, to: 
     if (!line) {
       const d = JSON.parse(k);
       if (Object.keys(d).length !== dims.length || !dims.every((key) => Object.hasOwn(d, key))) continue;
-      line = { metric: m, granularity: g, dims: d, points: [], availability: 'ok' };
+      line = {
+        ...(labels[k] ? { labels: labels[k] } : {}),
+        metric: m,
+        granularity: g,
+        dims: d,
+        points: [],
+        availability: 'ok',
+      };
       groups.set(k, line);
     }
     line.points.push({ t, v, s });
@@ -79,7 +93,7 @@ const freshness = (g: RbxGame) => ({
   dailyThrough: report(g, 'DailyActiveUsers', 'day').through,
   hourlyThrough: report(g, 'ItemMonetizationRevenue', 'hour').through,
 });
-export function series(g: RbxGame, q: z.infer<typeof query>) {
+export function series(g: RbxGame, q: z.infer<typeof query>, full = false) {
   const { from, to, granularity: gran, filter = {}, breakdown } = q;
   const unit = { day: D, hour: H, week: 7 * D, minute: 60000, halfHour: H / 2, none: 0, month: 0 }[gran];
   if (unit && ((to - from) / unit) * q.metrics.length > 40000) throw bad('range_too_large');
@@ -89,14 +103,15 @@ export function series(g: RbxGame, q: z.infer<typeof query>) {
     series: q.metrics.flatMap((m): RbxSeries[] => {
       const info = report(g, m, gran, [...dims]);
       if (g.sync.status === 'key_invalid' || g.sync.error === 'no_permission') info.availability = 'no_permission';
-      if (!defs.has(m) || !defs.get(m)?.granularities.includes(gran)) info.availability = 'unsupported';
+      if ((!full || !info.checked) && (!defs.has(m) || !defs.get(m)?.granularities.includes(gran)))
+        info.availability = 'unsupported';
       const lines = raw(g.id, m, gran, from, to, dims).filter((l) =>
         Object.entries(filter).every(([k, v]) => l.dims[k] === v),
       );
       if (!lines.length)
         lines.push({ metric: m, granularity: gran, dims: filter, points: [], availability: info.availability });
       lines.sort((a, b) => (total(b.points) ?? 0) - (total(a.points) ?? 0));
-      if (lines.length > 12 && breakdown) {
+      if (!full && lines.length > 12 && breakdown) {
         const rest = lines.splice(12),
           buckets = new Map<number, RbxPoint[]>();
         for (const l of rest)
@@ -292,8 +307,8 @@ export function behavior(g: RbxGame, r: RbxRange): BehaviorResult {
             prev = users[i - 1],
             next = users[i + 1];
           return {
-            step: i + 1,
-            name: stepName(l.dims.FunnelStep!),
+            step: Number.parseInt(l.dims.FunnelStep!, 10) || i + 1,
+            name: funnelLabel(l),
             users: n,
             completionRate: n !== null && prev ? n / prev : null,
             churnRate: n && next != null ? 1 - next / n : null,
@@ -321,54 +336,87 @@ export function behavior(g: RbxGame, r: RbxRange): BehaviorResult {
 }
 /** Journeys from the latest 7-day snapshot of FromNode → ToNode transitions. */
 function journeys(g: RbxGame, end: number): JourneyStat[] {
-  const latest = (l: RbxSeries) => { const p = l.points.filter(valid).at(-1); return p ? p.v : null; };
+  const latest = (l: RbxSeries) => {
+    const p = l.points.filter(valid).at(-1);
+    return p ? p.v : null;
+  };
   const edges = raw(g.id, 'JourneyTransitionCount', 'none', end - 35 * D, end, ['JourneyName', 'FromNode', 'ToNode']);
   const totals = raw(g.id, 'JourneyTotalUsers', 'none', end - 35 * D, end, ['JourneyName']);
-  return [...new Set(edges.map((l) => l.dims.JourneyName!))].map((name) => {
-    const transitions = edges
-      .filter((l) => l.dims.JourneyName === name)
-      .map((l) => ({ from: l.dims.FromNode!, to: l.dims.ToNode!, users: latest(l) ?? 0 }))
-      .filter((t) => t.users > 0);
-    const inflow = new Map<string, number>(), outflow = new Map<string, number>();
-    for (const t of transitions) {
-      inflow.set(t.to, (inflow.get(t.to) ?? 0) + t.users);
-      outflow.set(t.from, (outflow.get(t.from) ?? 0) + t.users);
-    }
-    // Depth by breadth-first walk from the synthetic entry node.
-    const depth = new Map<string, number>([['__entry__', 0]]);
-    for (let changed = true, guard = 0; changed && guard < 50; guard++) {
-      changed = false;
+  return [...new Set(edges.map((l) => l.dims.JourneyName!))]
+    .map((name) => {
+      const transitions = edges
+        .filter((l) => l.dims.JourneyName === name)
+        .map((l) => ({ from: l.dims.FromNode!, to: l.dims.ToNode!, users: latest(l) ?? 0 }))
+        .filter((t) => t.users > 0);
+      const inflow = new Map<string, number>(),
+        outflow = new Map<string, number>();
       for (const t of transitions) {
-        const d = depth.get(t.from);
-        if (d !== undefined && !depth.has(t.to)) { depth.set(t.to, d + 1); changed = true; }
+        inflow.set(t.to, (inflow.get(t.to) ?? 0) + t.users);
+        outflow.set(t.from, (outflow.get(t.from) ?? 0) + t.users);
       }
-    }
-    const nodes = [...inflow.keys()].filter((n) => n !== '__entry__' && !n.startsWith('__exit')).map((n) => {
-      const users = inflow.get(n) ?? 0, next = outflow.get(n) ?? 0, dropOff = Math.max(0, users - next);
-      return { name: n, depth: depth.get(n) ?? 99, users, next, dropOff, dropRate: users ? dropOff / users : null };
-    }).sort((a, b) => a.depth - b.depth || b.users - a.users);
-    const total = totals.find((l) => l.dims.JourneyName === name);
-    return { name, users: total ? latest(total) : outflow.get('__entry__') ?? null, nodes, transitions };
-  }).sort((a, b) => (b.users ?? 0) - (a.users ?? 0));
+      // Depth by breadth-first walk from the synthetic entry node.
+      const depth = new Map<string, number>([['__entry__', 0]]);
+      for (let changed = true, guard = 0; changed && guard < 50; guard++) {
+        changed = false;
+        for (const t of transitions) {
+          const d = depth.get(t.from);
+          if (d !== undefined && !depth.has(t.to)) {
+            depth.set(t.to, d + 1);
+            changed = true;
+          }
+        }
+      }
+      const nodes = [...inflow.keys()]
+        .filter((n) => n !== '__entry__' && !n.startsWith('__exit'))
+        .map((n) => {
+          const users = inflow.get(n) ?? 0,
+            next = outflow.get(n) ?? 0,
+            dropOff = Math.max(0, users - next);
+          return { name: n, depth: depth.get(n) ?? 99, users, next, dropOff, dropRate: users ? dropOff / users : null };
+        })
+        .sort((a, b) => a.depth - b.depth || b.users - a.users);
+      const total = totals.find((l) => l.dims.JourneyName === name);
+      return { name, users: total ? latest(total) : (outflow.get('__entry__') ?? null), nodes, transitions };
+    })
+    .sort((a, b) => (b.users ?? 0) - (a.users ?? 0));
 }
 export function cohorts(g: RbxGame, granularity: 'day' | 'week'): CohortGrid {
   const daily = granularity === 'day',
     m = daily ? 'DailyCohortRetention' : 'WeeklyCohortRetention',
     d = daily ? 'CohortDay' : 'CohortWeek';
+  // No cohort-size companion. First arrivals are unique across days, so sum New DAU over each UTC week.
+  const unit = daily ? D : 7 * D,
+    start = day() - (daily ? 10 : 56) * D;
+  const arrivals = new Map(
+    raw(g.id, 'DailyActiveUsers', 'day', start, day(), ['IsNewUser'])
+      .find((l) => l.dims.IsNewUser === 'true')
+      ?.points.filter(valid)
+      .map((p) => [p.t, p.v]),
+  );
+  function size(t: number) {
+    let count = 0;
+    for (let u = t; u < t + unit; u += D) {
+      if (!arrivals.has(u)) return null;
+      count += arrivals.get(u)!;
+    }
+    return count;
+  }
   const rows = new Map<number, (number | null)[]>();
-  for (const l of raw(g.id, m, granularity, day() - 180 * D, day(), [d])) {
+  for (const l of raw(g.id, m, granularity, start, day(), [d])) {
     const n = Number(l.dims[d]);
     if (!Number.isInteger(n) || n < 0 || n > 365) continue;
     for (const p of l.points) {
-      const a = rows.get(p.t) ?? [];
+      const a = rows.get(p.t) ?? [1];
       while (a.length <= n) a.push(null);
-      a[n] = valid(p) ? p.v : null;
+      if (n > 0) a[n] = valid(p) && p.t + (n + 1) * unit <= day() ? p.v : null;
       rows.set(p.t, a);
     }
   }
   return {
     granularity,
     availability: report(g, m, granularity, [d]).availability,
-    rows: [...rows].map(([cohort, values]) => ({ cohort, size: null, values })).sort((a, b) => a.cohort - b.cohort),
+    rows: [...rows]
+      .map(([cohort, values]) => ({ cohort, size: size(cohort), values }))
+      .sort((a, b) => a.cohort - b.cohort),
   };
 }

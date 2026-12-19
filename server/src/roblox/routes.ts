@@ -7,7 +7,11 @@ import { newId } from '../ids.ts';
 import { run, get } from '../db.ts';
 import { metrics } from './catalog.ts';
 import { game, games, visible, seal, save, state, insights, persist, push } from './store.ts';
-import { check, discover } from './client.ts';
+import { confirmed, snapshot } from './adApi.ts';
+import { HttpError } from '../http.ts';
+import { unseal, row } from './store.ts';
+import { adReport } from './read.ts';
+import { Client, Failure, check, discover } from './client.ts';
 import { schedule, worker } from './sync.ts';
 import { report, overview, series, products, behavior, cohorts, range, query } from './read.ts';
 const apiKey = z
@@ -135,6 +139,7 @@ export async function robloxRoutes(app: FastifyInstance) {
     Object.assign(g, fields);
     Object.assign(g.settings, settings);
     if (apiKey) {
+      run("DELETE FROM rb_state WHERE game=? AND k='advertising'", g.id);
       run('UPDATE rb_games SET secret=?, daily=0 WHERE id=?', seal(g.id, apiKey), g.id);
       g.sync.nextSyncAt = Date.now();
       g.sync.status = process.env.ROBLOX_SYNC === 'off' ? 'idle' : 'syncing';
@@ -183,6 +188,32 @@ export async function robloxRoutes(app: FastifyInstance) {
   app.get(base + '/experiments', limit(), async (r) => ({
     experiments: state(game(uid(r), id(r)).id, 'experiments', []),
   }));
+  app.get(base + '/ads', limit(), async (r) => adReport(game(uid(r), id(r)), parse(range, r.query).range).result);
+  app.post(base + '/ads/:campaignId/state', limit(12), async (r) => {
+    const g = game(uid(r), id(r), true);
+    const { state } = parse(
+      z.object({ state: z.enum(['paused', 'active']), confirm: z.literal(true) }).strict(),
+      r.body,
+    );
+    const { campaignId } = parse(z.object({ campaignId: z.string().regex(/^[\w-]+$/) }), r.params);
+    if (!g.keyScopes.includes('ad.campaign:write') || !g.keyScopes.includes('ad.campaign:read')) throw forbidden();
+    const s = snapshot(g),
+      campaign = s.campaigns.find((x) => x.id === campaignId);
+    if (!campaign || s.error) throw notFound();
+    if (campaign.status !== (state === 'active' ? 'paused' : 'active')) throw bad('invalid_transition');
+    const secret = row(g.id)!.secret;
+    const client = new Client(g.universeId, unseal(g.id, secret));
+    r.log.info({ actor: uid(r), game: g.id, campaignId, state }, 'Confirmed campaign state request');
+    const updated = await client.changeCampaignState(campaignId, state).catch((e) => {
+      if (e instanceof Failure && e.status === 403) throw forbidden();
+      throw new HttpError(e instanceof Failure && e.status === 429 ? 429 : 502, 'roblox_unavailable');
+    });
+    if (updated.status !== state.toUpperCase() || row(g.id)?.secret !== secret)
+      throw new HttpError(502, 'roblox_unavailable');
+    confirmed(g, campaignId, state);
+    r.log.info({ actor: uid(r), game: g.id, campaignId, state }, 'Campaign state changed');
+    return adReport(g).result.campaigns.find((c) => c.id === campaignId);
+  });
   app.get(base + '/products', limit(), async (r) => products(game(uid(r), id(r)), parse(range, r.query).range));
   app.get(base + '/behavior', limit(), async (r) => behavior(game(uid(r), id(r)), parse(range, r.query).range));
   app.get(base + '/versions', limit(), async (r) => {

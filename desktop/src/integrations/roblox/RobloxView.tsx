@@ -15,6 +15,7 @@ import { Connect } from './Connect';
 import { AVAILABILITY_TEXT, ago, day, fmt, hour, mood, pct, until } from './format';
 import { beforeAfter, githubMarkers, versionMarkers } from './links';
 import { BehaviorSection, GrowthSection, MoneySection, PlayersSection, StabilitySection } from './Sections';
+import { AdsSection } from './Ads';
 import { GameSettings } from './Settings';
 import { Showcase } from './Showcase';
 import { StudField } from './StudField';
@@ -24,7 +25,7 @@ import './roblox.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const RANGES: { id: RbxRange; label: string }[] = [{ id: '24h', label: '24h' }, { id: '7d', label: '7 days' }, { id: '28d', label: '28 days' }, { id: '90d', label: '90 days' }, { id: '365d', label: 'Year' }];
-const SECTIONS = [['money', 'Money'], ['players', 'Players'], ['growth', 'Growth'], ['stability', 'Stability'], ['behavior', 'Behavior']] as const;
+const SECTIONS = [['money', 'Money'], ['players', 'Players'], ['growth', 'Growth'], ['ads', 'Ads'], ['stability', 'Stability'], ['behavior', 'Behavior']] as const;
 
 export default function RobloxView({ insight }: { insight?: string }) {
   const session = useSession();
@@ -80,6 +81,7 @@ function Dashboard({ game, onAdd }: { game: RbxGame; onAdd: () => void }) {
       <MoneySection game={game} range={range} pacing={ov.pacing} forecast={ov.forecast} />
       <PlayersSection game={game} range={range} markers={markers} />
       <GrowthSection game={game} range={range} />
+      <AdsSection game={game} range={range} />
       <StabilitySection game={game} versions={ov.versions} markers={markers} watch={ov.releaseWatch} />
       <BehaviorSection game={game} range={range} />
       <footer className="rx-foot-note">

@@ -338,14 +338,14 @@ export function CohortHeatmap({ rows, granularity, onCell }: { rows: { cohort: n
     const v = rows.map((r) => r.values[c]).filter((x): x is number => x != null);
     return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
   });
-  return <div className="rc-cohort" style={{ ['--cols' as string]: cols }} onPointerLeave={() => setHot(null)}>
-    <div className="rc-cohort-head"><span>{granularity === 'day' ? 'Started' : 'Week of'}</span><span>Players</span>{Array.from({ length: cols }, (_, c) => <span key={c}>{granularity === 'day' ? 'D' : 'W'}{c}</span>)}</div>
-    {rows.map((r, ri) => <div key={r.cohort} className="rc-cohort-row">
+  return <div className="rx-cohort" style={{ ['--cols' as string]: cols }} onPointerLeave={() => setHot(null)}>
+    <div className="rx-cohort-head"><span>{granularity === 'day' ? 'Started' : 'Week of'}</span><span>Players</span>{Array.from({ length: cols }, (_, c) => <span key={c}>{granularity === 'day' ? 'D' : 'W'}{c}</span>)}</div>
+    {rows.map((r, ri) => <div key={r.cohort} className="rx-cohort-row">
       <span>{day(r.cohort)}</span><span>{r.size != null ? fmt(r.size, 'users') : '—'}</span>
       {r.values.map((v, ci) => {
         const avg = colAvg[ci];
         const rel = v != null && avg ? v / avg - 1 : 0;
-        return <button key={ci} type="button" className="rc-cell" data-empty={v == null || undefined} data-hot={hot?.[0] === ri || hot?.[1] === ci || undefined}
+        return <button key={ci} type="button" className="rx-cell" data-empty={v == null || undefined} data-hot={hot?.[0] === ri || hot?.[1] === ci || undefined}
           data-rel={ci > 0 && v != null ? (rel < -0.08 ? 'low' : rel > 0.08 ? 'high' : undefined) : undefined}
           style={{ ['--v' as string]: v == null ? 0 : ci === 0 ? 0.9 : Math.min(1, Math.sqrt(v / 0.3)) }}
           onPointerEnter={() => setHot([ri, ci])} onClick={() => onCell?.(ri, ci)}

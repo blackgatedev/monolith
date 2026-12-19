@@ -487,6 +487,73 @@ export interface CohortGrid {
   availability: Availability;
 }
 
+// ── Ads (Roblox Ads API, beta) ───────────────────────────────────────────────
+
+export type AdCampaignStatus = 'active' | 'paused' | 'scheduled' | 'ended' | 'rejected' | 'draft' | 'unknown';
+
+/** One ad campaign for a game, with Roblox's own delivery numbers and Monolith's after-the-click quality. */
+export interface AdCampaign {
+  id: string;
+  name: string;
+  status: AdCampaignStatus;
+  /** Roblox's objective / placement wording, as reported. */
+  objective: string | null;
+  startAt: number | null;
+  endAt: number | null;
+  /** Daily or total budget as Roblox reports it (USD or Robux, see `currency`). */
+  budget: number | null;
+  budgetPeriod: 'daily' | 'total' | null;
+  currency: 'usd' | 'robux' | null;
+  /** Delivery in the selected range (Roblox's numbers). */
+  spend: number | null;
+  impressions: number | null;
+  clicks: number | null;
+  plays: number | null;
+  /** After the click (Monolith's numbers, from analytics): players who came back the next day, and what they spent. */
+  returningPlayers: number | null;
+  /** Robux spent by players this campaign brought, in range. */
+  robuxFromPlayers: number | null;
+  /** spend / returningPlayers. */
+  costPerReturningPlayer: number | null;
+  /** Daily points for charts: spend and plays. */
+  spendPoints: RbxPoint[];
+  playPoints: RbxPoint[];
+  creatives: {
+    id: string; name: string; impressions: number | null; clicks: number | null; plays: number | null; d1: number | null;
+    creativeAssetId?: string; status?: string; reviewStatus?: string; deliveryStatus?: string;
+    spend?: number | null; ctr?: number | null; cpc?: number | null;
+  }[];
+  /** Roblox's own delivery state: SERVING / NOT_SERVING (+ reasons such as COMPLETED), IN_REVIEW, REJECTED. */
+  deliveryStatus?: string;
+  deliveryStatusReasons?: string[];
+  targeting?: Record<string, unknown>;
+  paymentType?: string;
+  bidStrategy?: string | null;
+  durationInDays?: number | null;
+  clickPoints?: RbxPoint[];
+  impressionPoints?: RbxPoint[];
+  /** Last 48 h, only while serving. */
+  hourly?: { spend: RbxPoint[]; clicks: RbxPoint[]; impressions?: RbxPoint[] };
+  /** How confident the after-the-click numbers are: Roblox attributes plays to campaigns; retention per campaign may be estimated from the ads source. */
+  attribution: 'campaign' | 'source_estimate' | 'unavailable';
+}
+
+export interface AdsResult {
+  availability: Availability;
+  detail?: string;
+  /** Ad credit / billing summary when the key has ad.billing:read. */
+  balance: { amount: number; currency: 'usd' | 'robux' } | null;
+  campaigns: AdCampaign[];
+  /** Billing account health, e.g. ACTION_REQUIRED / NO_PAYMENT_METHOD. */
+  paymentStatus?: string | null;
+  paymentStatusReason?: string | null;
+  outstandingBalance?: number | null;
+  totals: { spend: number | null; plays: number | null; returningPlayers: number | null; costPerReturningPlayer: number | null; robuxFromPlayers: number | null };
+}
+
+/** POST /roblox/games/:id/ads/:campaignId/state — only pause/resume; never creates or raises spend. */
+export interface AdStateReq { state: 'paused' | 'active'; confirm: true }
+
 // ── Digest (daily notification + the desktop "Since you were away" strip) ────
 
 export interface RbxDigest {
@@ -522,6 +589,8 @@ export type RbxPush =
 // GET    /roblox/games/:id/cohorts?granularity=day|week   → CohortGrid
 // GET    /roblox/games/:id/digest                         → RbxDigest | null
 // GET    /roblox/games/:id/experiments                    → { experiments: PriceExperiment[] }
+// GET    /roblox/games/:id/ads?range=RbxRange             → AdsResult
+// POST   /roblox/games/:id/ads/:campaignId/state AdStateReq → AdCampaign (managers only; resume requires confirm)
 //
 // Errors: { error: code } with HTTP status; codes include 'not_found', 'forbidden', 'invalid_key',
 // 'roblox_unavailable', 'rate_limited' (with retryAfter seconds).

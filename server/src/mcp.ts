@@ -338,7 +338,13 @@ function buildServer(req: FastifyRequest) {
       const result = req.params.name.startsWith('roblox_')
         ? readRoblox(userId, req.params.name, req.params.arguments ?? {})
         : await runMcpTool(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, source);
-      const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      let text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      if(req.params.name==='monolith_read' && req.params.arguments?.op==='help'){
+        const which=(req.params.arguments.args as {op?:string}|undefined)?.op;
+        const tool=robloxTools.find(t=>t.name===which);
+        if(tool) text=JSON.stringify(tool,null,2);
+        else if(!which||which==='all') text+='\nStandalone read-only Roblox tools\n'+robloxTools.map(t=>t.name+' - '+t.description).join('\n');
+      }
       return { content: [{ type: 'text', text }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e instanceof Error ? e.message : String(e)}` }], isError: true };

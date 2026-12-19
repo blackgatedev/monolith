@@ -1,6 +1,6 @@
 import { productName, country, stepName } from './names.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -19,7 +19,7 @@ process.env.ROBLOX_SYNC = 'on';
 process.env.LOG_LEVEL = 'silent';
 const { buildApp } = await import('../app.ts');
 const { db, run } = await import('../db.ts');
-const { seal, unseal, row, game } = await import('./store.ts');
+const { seal, unseal, row, game, put } = await import('./store.ts');
 const { evaluate, analyze } = await import('./engine.ts');
 const app = await buildApp();
 const secret = 'fixture-secret-never-return';
@@ -224,6 +224,110 @@ try {
   for (let i = 0; i < 200 && game(a.user.id, g.id).sync.status === 'backfilling'; i++) await wait(25);
   const live = game(a.user.id, g.id);
   assert.equal(live.sync.status, 'idle', JSON.stringify(live.sync));
+  const { snapshot } = await import('./adApi.ts');
+  const { qualified, mix, impact, roas, split: shares, adSignals } = await import('./adRules.ts');
+  const { earlySignals } = await import('./early.ts');
+  const adSnapshot = snapshot(live);
+  assert.equal(adSnapshot.campaigns.length, 2);
+  assert(adSnapshot.events.some((e) => e.label.includes('Golf Summer') && e.kind === 'paused'));
+  const report = await api('GET', base + '/ads?range=28d', A);
+  assert.equal(report.balance.amount, 50);
+  assert.equal(report.outstandingBalance, 4.5);
+  assert.equal(report.campaigns[0].budget, 30);
+  assert.equal(report.campaigns[1].budgetPeriod, 'total');
+  assert.equal(report.campaigns[0].creatives[0].plays, null);
+  assert(report.campaigns[0].creatives[0].ctr > 0);
+  assert.equal(report.campaigns[0].creatives[0].reviewStatus, 'APPROVED');
+  const { adReport } = await import('./ads.ts');
+  assert.equal(adReport({ ...live, keyScopes: [] }).result.availability, 'no_permission');
+  assert.equal(adReport({ ...live, keyScopes: ['ad.campaign:read'] }).result.balance, null);
+  assert.equal(report.totals.plays, null);
+  assert.equal(report.campaigns[0].attribution, 'source_estimate');
+  assert(report.campaigns[0].returningPlayers > 0);
+  assert(report.campaigns[1].clicks > 0);
+  assert(qualified(30, 10) && !qualified(29, 100) && !qualified(100, 9));
+  assert.deepEqual(
+    roas([100, 100, 800], 10).map((v) => v.toFixed(2)),
+    ['0.07', '0.63'],
+  );
+  const before = { ad: 50, other: 100 },
+    after = { ad: 150, other: 100 },
+    rates = { ad: 0.1, other: 0.3 };
+  assert(mix(before, after, rates, rates).shifted);
+  assert(!mix(before, after, rates, { ad: 0.02, other: 0.15 }).shifted);
+  assert.equal(impact(before, { ad: 20, other: 80 }), 20);
+  for (const p of [after, { ad: 10, other: 200 }, { ad: 20, other: 30 }])
+    assert(shares(before, p).reduce((n, x) => n + x.share, 0) <= 1);
+  const src = join(import.meta.dirname, '..');
+  for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.ts') || file === join('roblox', 'test.ts')) continue;
+    const code = readFileSync(join(src, file), 'utf8');
+    const allowed = [join('roblox', 'routes.ts'), join('roblox', 'client.ts')].includes(file);
+    assert.equal(code.match(/\bchangeCampaignState\b/g)?.length ?? 0, allowed ? 1 : 0, file);
+  }
+  const endpoint = base + '/ads/garden/state';
+  for (const body of [
+    { state: 'paused' },
+    { state: 'active', confirm: false },
+    { state: 'paused', confirm: true, budget: 123 },
+    { state: 'cancelled', confirm: true },
+  ])
+    await api('POST', endpoint, A, body, 400);
+  await api('POST', base + '/ads/other/state', A, { state: 'active', confirm: true }, 404);
+  db.exec('SAVEPOINT adTests');
+  const paused = await api('POST', endpoint, A, { state: 'paused', confirm: true });
+  assert.equal(paused.status, 'paused');
+  const resumed = await api('POST', endpoint, A, { state: 'active', confirm: true });
+  assert.equal(resumed.status, 'active');
+  assert.equal(resumed.budget, report.campaigns[1].budget);
+  put(g.id, 'advertising', { ...adSnapshot, campaigns: [] });
+  const baseline = (game: typeof live) => {
+    const { results, health } = evaluate(game);
+    return { health, results: results.map(({ id, firstSeenAt, lastSeenAt, ...i }) => i) };
+  };
+  const missing = { ...live, keyScopes: [] };
+  const clock = Date.now,
+    fixed = clock();
+  try {
+    Date.now = () => fixed;
+    assert.deepEqual(baseline(live), baseline(missing));
+  } finally {
+    Date.now = clock;
+  }
+  put(g.id, 'advertising', { ...adSnapshot, campaigns: adSnapshot.campaigns.slice(1) });
+  run("UPDATE rb_points SET v=150 WHERE game=? AND m='DailyActiveUsers' AND k='{}'", g.id);
+  run("UPDATE rb_points SET v=1 WHERE game=? AND m='DailyActiveUsers' AND k LIKE '%Sponsored%'", g.id);
+  run("UPDATE rb_points SET v=5 WHERE game=? AND m='SponsoredAdsSpendUsd' AND k LIKE '%garden%'", g.id);
+  assert(!earlySignals(live, {}).some((i) => i.rule.startsWith('ads.')));
+  assert.deepEqual(
+    earlySignals(live, {}).map((i) => i.fingerprint),
+    earlySignals(missing, {}).map((i) => i.fingerprint),
+  );
+  run(
+    "UPDATE rb_points SET v=CASE WHEN t>=? THEN 55 ELSE 10 END WHERE game=? AND m='DailyActiveUsers' AND k LIKE '%Sponsored%'",
+    day() - 8 * D,
+    g.id,
+  );
+  run("UPDATE rb_points SET v=80 WHERE game=? AND m='DailyActiveUsers' AND k LIKE '%Organic%'", g.id);
+  run("UPDATE rb_points SET v=.08 WHERE game=? AND m='ForwardD1Retention' AND k LIKE '%Sponsored%'", g.id);
+  const signals = adSignals(live, true, []);
+  assert(signals.some((i) => i.rule === 'ads.mix_shift' && i.tone === 'info'));
+  assert(signals.every((i) => i.confidence <= 0.6 && i.caveats.some((c) => c.includes('Early signal'))));
+  db.exec('ROLLBACK TO adTests; RELEASE adTests');
+  db.exec('SAVEPOINT golfLaunch');
+  // Match a small launch with 3 -> 488 -> 75 DAU and flat other sources.
+  run(
+    "UPDATE rb_points SET v=CASE WHEN k LIKE '%Organic%' THEN 3 WHEN t<? THEN 3 WHEN t<? THEN 488 ELSE 75 END WHERE game=? AND m='DailyActiveUsers'",
+    day() - 28 * D,
+    day() - 24 * D,
+    g.id,
+  );
+  const launch = adSignals(live, true, []).find(
+    (i) => i.rule === 'ads.campaign_effect' && i.title.includes('Golf Summer'),
+  );
+  assert.equal(launch?.control?.effect, 485);
+  assert.match(launch!.summary, /413 to 485/);
+  db.exec('ROLLBACK TO golfLaunch; RELEASE golfLaunch');
   const overview = await api('GET', base + '/overview', A);
   const start = performance.now();
   await api('GET', base + '/overview', A);
@@ -245,7 +349,7 @@ try {
     breakdown: 'Platform',
   });
   assert.equal(q.series.length, 2);
-  const { readRoblox } = await import('./tools.ts');
+  const { readRoblox, robloxTools } = await import('./tools.ts');
   assert.throws(() => readRoblox(b.user.id, 'roblox_overview', { gameId: g.id }));
   assert.equal((readRoblox(a.user.id, 'roblox_games', {}) as { games: unknown[] }).games.length, 1);
   const priorNotifications = db.prepare("SELECT count(*) AS n FROM notifications WHERE kind LIKE 'roblox.%'").get()!.n;
@@ -311,6 +415,87 @@ try {
   digest({ ...live, settings: { ...live.settings, dailyDigest: false, digestHourUtc: 0 } });
   const daily = await api('GET', base + '/digest', A);
   assert.equal(daily.headline, overview.health.headline);
+  const params: Record<string, object> = {
+    roblox_catalog: {},
+    roblox_overview: {},
+    roblox_slices: {},
+    roblox_products: {},
+    roblox_behavior: {},
+    roblox_experiments: {},
+    roblox_digest: {},
+    roblox_versions: {},
+    roblox_cohorts: { granularity: 'day' },
+    roblox_insights: { status: 'all' },
+    roblox_ads: {},
+    roblox_ad_breakdown: { campaignId: 'golf', dimension: 'AdId', metric: 'clicks' },
+    roblox_series: {
+      query: {
+        metrics: ['FunnelUserTotalCount'],
+        granularity: 'none',
+        from: day() - 35 * D,
+        to: day(),
+        breakdown: 'FunnelStep',
+        filter: { FunnelName: 'WarmUp' },
+      },
+    },
+  };
+  assert.deepEqual(robloxTools.map((t) => t.name).sort(), ['roblox_games', ...Object.keys(params)].sort());
+  const changes = () => db.prepare('SELECT total_changes() AS n').get()!.n;
+  const beforeReads = changes();
+  const read = (name: string, extra: object = {}): any =>
+    readRoblox(a.user.id, name, { gameId: g.id, ...params[name], ...extra });
+  for (const [name, args] of Object.entries(params)) {
+    assert.throws(() => readRoblox(b.user.id, name, { gameId: g.id, ...args }));
+    assert(read(name), name);
+  }
+  assert.equal(changes(), beforeReads);
+  assert.equal(read('roblox_ads').paymentStatusReason, 'NO_PAYMENT_METHOD');
+  assert.equal(read('roblox_ads').campaigns[0].creatives.length, 15);
+  assert.equal(read('roblox_ads').campaigns[1].hourly.clicks.length, 48);
+  assert.equal(read('roblox_ad_breakdown').series.length, 15);
+  assert(read('roblox_ad_breakdown', { campaignId: undefined }).truncated);
+  assert(
+    read('roblox_slices').some((x: any) => x.metric === 'SponsoredAdsSpendUsd' && x.dimensions.includes('CampaignId')),
+  );
+  assert.equal(
+    read('roblox_series').series.find((l: any) => l.dims.FunnelStep === '2').labels.FunnelStep,
+    '1 Hole Played',
+  );
+  assert.deepEqual(
+    read('roblox_behavior')
+      .funnels.find((f: any) => f.name === 'WarmUp')
+      .steps.map((x: any) => x.name),
+    ['Round Started', '1 Hole Played', '2 Holes Played', 'Round Finished'],
+  );
+  assert(
+    read('roblox_series', {
+      query: {
+        metrics: ['JourneyTransitionCount'],
+        granularity: 'none',
+        from: day() - 35 * D,
+        to: day(),
+        breakdown: 'ToNode',
+        filter: { JourneyName: 'FirstPlay', FromNode: 'Spawn' },
+      },
+    }).series[0].points.length,
+  );
+  for (const granularity of ['day', 'week']) {
+    const rows = read('roblox_cohorts', { granularity }).rows;
+    assert(rows.length);
+    assert(rows.every((r: any) => r.size > 0 && r.values[0] === 1));
+    assert.equal(rows[0].values[1], 0.28);
+  }
+  db.exec('SAVEPOINT cohortFixture');
+  run("DELETE FROM rb_points WHERE game=? AND m='DailyCohortRetention' AND (k LIKE '%0%' OR k LIKE '%2%')", g.id);
+  run(
+    "UPDATE rb_points SET v=.13 WHERE game=? AND m='DailyCohortRetention' AND k=?",
+    g.id,
+    JSON.stringify({ CohortDay: '1' }),
+  );
+  const grid = read('roblox_cohorts').rows[0];
+  assert.deepEqual(grid.values.slice(0, 3), [1, 0.13, null]);
+  assert(grid.values[3] > 0);
+  db.exec('ROLLBACK TO cohortFixture; RELEASE cohortFixture');
   const titles = [...list.map((i) => i.title), overview.health.headline];
   console.log('DEMO', JSON.stringify(titles));
   for (const title of [...titles, daily.headline]) {
@@ -337,6 +522,15 @@ try {
   assert(overview.releaseWatch.resemblesBad.similarity > 0.9);
   assert(overview.forecast.interval);
   if (new Date().getUTCHours() >= 2) assert.equal(overview.pacing[0].verdict, 'behind');
+  assert(list.some((i) => i.rule === 'ads.paused_impact' && i.chain?.[0]?.label.includes('Golf Summer')));
+  for (const rule of ['ads.roas', 'ads.live', 'ads.audience', 'ads.campaign_effect', 'ads.billing'])
+    assert(
+      list.some((i) => i.rule === rule),
+      rule,
+    );
+  assert(list.some((i) => i.rule === 'ads.creative'));
+  assert(list.some((i) => i.rule === 'ads.cost_per_returning_player'));
+  assert(list.some((i) => i.rule === 'ads.budget_pacing'));
   const ads = list.find((i) => i.rule === 'acquisition.quality')!;
   assert.equal(ads.control?.controlLabel, 'Organic');
   assert(ads.evidence.some((e) => e.metric === 'ForwardD7Retention'));
@@ -559,9 +753,12 @@ try {
   run("UPDATE records SET data=json_set(data,'$.features.roblox',json('true')) WHERE id=?", w.id);
   assert.equal((await api('GET', base + '/overview', B)).game.canManage, false);
   await api('PATCH', base, B, { name: 'Forbidden' }, 403);
+  await api('POST', endpoint, B, { state: 'paused', confirm: true }, 403);
   const link = '/roblox/insights/' + list[0]!.id;
   await api('PATCH', link, B, { status: 'dismissed' });
   run("UPDATE records SET data=json_set(data,'$.features.roblox',json('false')) WHERE id=?", w.id);
+  for (const [name, args] of Object.entries(params))
+    assert.throws(() => readRoblox(b.user.id, name, { gameId: g.id, ...args }));
   await api('GET', base + '/overview', B, undefined, 404);
   await api('PATCH', link, B, { status: 'open' }, 404);
   for (const sql of ["s='projected'", "s='insignificant'", 'v=1']) {

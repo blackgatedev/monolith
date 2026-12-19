@@ -52,11 +52,19 @@ const groups: Record<string, string[]> = {
   AgeGroupV2: ['13-17', '18+'],
   ProductType: ['GamePass', 'DeveloperProduct'],
   IsNewUser: ['true', 'false'],
+  AdId: Array.from({ length: 30 }, (_, i) => (i < 15 ? 'summer' : 'spring') + (i % 15)),
+  CampaignId: ['golf', 'garden'],
+  OperatingSystem: ['Windows', 'Android'],
+  AgeGroup: ['13-17', '18+'],
+  Gender: ['Male', 'Female'],
   AcquisitionSource: ['Sponsored Ads', 'Organic'],
   FirstPlayAcquisitionSource: ['Sponsored Ads', 'Organic'],
   ProductKey: demoProducts.map((p) => p.id),
   DataStoreStatus: ['Success', 'Throttled'],
   FunnelStep: ['1 Spawn', '2 Start tutorial', '3 Finish tutorial'],
+  JourneyName: ['FirstPlay'],
+  FromNode: ['Spawn'],
+  ToNode: ['Green'],
   FlowType: ['Source', 'Sink'],
   ItemSku: ['Coins'],
   CustomEventName: [
@@ -66,7 +74,7 @@ const groups: Record<string, string[]> = {
     'FirstPlaySpendRobux:Organic',
     'FirstPlaySpendRobux:Sponsored Ads',
   ],
-  FunnelName: ['Onboarding'],
+  FunnelName: ['Onboarding', 'WarmUp'],
   SessionTimeBucket: ['0-60', '60+'],
   ThumbnailAsset: ['123', '456'],
   CohortDay: Array.from({ length: 31 }, (_, i) => String(i)),
@@ -76,6 +84,58 @@ const groups: Record<string, string[]> = {
 export function fake(path: string, b: any, instrumented = true) {
   const end = day(),
     m = b?.metric as string;
+  if (path.startsWith('/ads-management/')) {
+    if (b?.status) {
+      if (Object.keys(b).length !== 1 || !['ACTIVE', 'PAUSED'].includes(b.status))
+        throw new Error('Unexpected campaign mutation');
+      return { status: b.status };
+    }
+    if (path.includes('billing-accounts'))
+      return {
+        billingAccounts: [
+          {
+            id: 'demo',
+            paymentStatus: 'ACTION_REQUIRED',
+            paymentStatusReason: 'NO_PAYMENT_METHOD',
+            adCreditBalanceMicros: '50000000',
+            outstandingBalanceMicros: '4500000',
+          },
+        ],
+      };
+    if (path.endsWith('/ads'))
+      return {
+        ads: groups
+          .AdId!.filter((id) => id.startsWith(path.includes('/golf/') ? 'summer' : 'spring'))
+          .map((id) => ({
+            id,
+            creativeAssetId: id,
+            reviewStatus: 'APPROVED',
+            deliveryStatus: path.includes('/golf/') ? 'NOT_SERVING' : 'SERVING',
+            status: 'ACTIVE',
+          })),
+      };
+    return {
+      campaigns: ['golf', 'garden'].map((id, i) => ({
+        id,
+        targetUniverseId: 'demo',
+        name: i ? 'Spring Garden' : 'Golf Summer',
+        billingAccountId: 'demo',
+        objective: 'PLAYS',
+        status: i ? 'ACTIVE' : 'PAUSED',
+        deliveryStatus: i ? 'SERVING' : 'NOT_SERVING',
+        paymentType: 'CREDIT_CARD',
+        creator: { userId: '42' },
+        targeting: { audienceType: 'ALL_PLAYERS', devices: ['PHONE', 'COMPUTER'] },
+        bid: { strategy: 'MAXIMIZE_PLAYS' },
+        schedule: {
+          startTime: new Date(end - (i ? 16 : 28) * D).toISOString(),
+          durationInDays: i ? 18 : 5,
+          endTime: new Date(end + (i ? 2 : -23) * D).toISOString(),
+        },
+        budget: { type: 'LIFETIME', amountMicros: i ? '60000000' : '30000000' },
+      })),
+    };
+  }
   if (!b) {
     if (path.includes('/versions'))
       return {
@@ -110,6 +170,8 @@ export function fake(path: string, b: any, instrumented = true) {
   let sets: Record<string, string>[] = [{}];
   for (const dim of b.breakdown ?? [])
     sets = sets.flatMap((d) => (groups[dim] ?? []).map((value) => ({ ...d, [dim]: value })));
+  const warm = b.filter?.some((x: any) => x.dimension === 'FunnelName' && x.values[0] === 'WarmUp');
+  if (warm) sets = ['1', '2', '3', '4'].map((FunnelStep) => ({ FunnelStep }));
   const values = enabled
     ? sets.map((d) => {
         const dataPoints = [];
@@ -137,7 +199,20 @@ export function fake(path: string, b: any, instrumented = true) {
           )
             v *= wave;
           if (d.AcquisitionSource || (d.IsNewUser && !d.FirstPlayAcquisitionSource)) v *= 0.5;
-          if (m === 'SponsoredAdsSpendUsd' && age > 16) v = 0;
+          const golf = age <= 28 && age > 24;
+          if (m === 'DailyActiveUsers' && golf && (!d.AcquisitionSource || d.AcquisitionSource === 'Sponsored Ads'))
+            v *= d.AcquisitionSource ? 1.6 : 1.3;
+          if (m.startsWith('SponsoredAds')) {
+            const summer = d.CampaignId === 'golf' || d.AdId?.startsWith('summer');
+            const runs = d.AdId || d.CampaignId ? (summer ? golf : age <= 16) : golf || age <= 16;
+            const k = d.AdId ? Number(d.AdId.replace(/\D/g, '')) : 0;
+            const scale = d.AdId ? 1 / 15 : Object.keys(d).length && !d.CampaignId?.length ? 0.5 : 1;
+            const clicks = d.AdId ? (k === 0 ? 3 : k === 1 ? 0.25 : 11.75 / 13) : 1;
+            v = runs
+              ? (scale * (m.endsWith('Usd') ? (golf ? 6.5 : 5.6) : m.endsWith('Clicks') ? 900 * clicks : 50000)) /
+                (step === H ? 24 : 1)
+              : 0;
+          }
           if (paid && age <= 16 && /^ForwardD(7|30)/.test(m)) v *= 0.4;
           if (m === 'PayingUsersCVR' && d.Country) v *= d.Country === 'US' ? 1.4 : 0.6;
           if (recent && d.Country === 'BR') {
@@ -156,12 +231,23 @@ export function fake(path: string, b: any, instrumented = true) {
                 ? 0.6
                 : 0.4
               : d.FirstPlayAcquisitionSource
-                ? (paid ? 0.3 : 0.7) * 0.35
+                ? (paid ? (golf ? 0.6 : 0.3) : golf ? 0.7 / 1.3 : 0.7) * 0.35
                 : d.Country || d.AgeGroupV2
                   ? 0.5
                   : 1;
           if (m === 'ForwardD1Retention')
-            v = paid && age <= 16 ? 0.08 : recent && phone ? 0.14 : recent && !Object.keys(d).length ? 0.19 : 0.26;
+            v =
+              paid && (age <= 16 || golf)
+                ? golf
+                  ? 0.03
+                  : age >= 9
+                    ? 0.32
+                    : 0.08
+                : recent && phone
+                  ? 0.14
+                  : recent && !Object.keys(d).length
+                    ? 0.19
+                    : 0.26;
           if (recent && (phone || d.PlaceVersion))
             v *=
               (
@@ -210,7 +296,11 @@ export function fake(path: string, b: any, instrumented = true) {
             v = 12500 * wave * 0.35 * (event.endsWith('Organic') ? 0.7 * 4 : 0.3 * 1.5);
           if (m === 'DataStoreRequestsByStatus')
             v = d.DataStoreStatus === 'Success' ? 80000 : age <= 2 ? 3000 : age <= 4 ? 6500 : 140;
-          if (d.FunnelStep) v = [5000, 3900, age <= 7 ? 1600 : 3400][Number(d.FunnelStep[0]) - 1]!;
+          if (paid && d.Platform && m === 'ForwardD1Retention') v = phone ? 0.05 : 0.28;
+          if (d.FunnelStep)
+            v = warm
+              ? 5000 - Number(d.FunnelStep) * 100
+              : [5000, 3900, age <= 7 ? 1600 : 3400][Number(d.FunnelStep[0]) - 1]!;
           if (d.SessionTimeBucket) v = d.SessionTimeBucket === '0-60' ? 350 : 3400;
           if (d.FlowType) v = d.FlowType === 'Source' ? 8000 : 7900;
           if (d.CohortDay || d.CohortWeek) {
@@ -218,9 +308,22 @@ export function fake(path: string, b: any, instrumented = true) {
             if (t + (n + 1) * step > end) continue;
             v = n ? 0.28 / Math.sqrt(n) : 1;
           }
-          dataPoints.push({ time: new Date(t).toISOString(), value: v > 2 ? Math.round(v) : v, status: 'Valid' });
+          dataPoints.push({
+            time: new Date(t).toISOString(),
+            value: !m.endsWith('Usd') && v > 2 ? Math.round(v) : v,
+            status: 'Valid',
+          });
         }
-        return { breakdowns: Object.entries(d).map(([dimension, value]) => ({ dimension, value })), dataPoints };
+        return {
+          breakdowns: Object.entries(d).map(([dimension, value]) => ({
+            dimension,
+            value,
+            displayValue: warm
+              ? ['Round Started', '1 Hole Played', '2 Holes Played', 'Round Finished'][Number(value) - 1]
+              : undefined,
+          })),
+          dataPoints,
+        };
       })
     : [];
   return { done: true, response: { values } };

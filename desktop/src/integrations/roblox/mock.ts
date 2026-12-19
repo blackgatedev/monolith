@@ -6,7 +6,7 @@
 //   - "Golden Pickaxe" (12 days ago) is a breakout product: ARPPU up, conversion flat
 //   - Data store write failures spiked 2 days ago
 //   - Onboarding funnel leaks at "First sell"
-import type {
+import type { AdsResult,
   BehaviorResult, CohortGrid, CreateGameReq, Forecast, Pacing, PriceExperiment, ReleaseWatch, Evidence, HealthScore, InsightPatch, Kpi, MetricDef, MetricUnit, PlaceVersion, Polarity,
   ProductsResult, RbxGame, RbxGranularity, RbxInsight, RbxOverview, RbxPoint, RbxProduct, RbxRange, RbxSeries, SeriesQuery, SeriesResult,
   SyncState, UpdateGameReq,
@@ -709,9 +709,59 @@ export const mockBackend: RobloxBackend = {
     return { granularity, rows, availability: 'ok' };
   },
   async experiments() { await wait(120); return { experiments: EXPERIMENTS }; },
+  async ads(): Promise<AdsResult> { await wait(160); return demoAds(); },
+  async setAdState(_id, campaignId, state) {
+    await wait(300);
+    const c = demoAds().campaigns.find((x) => x.id === campaignId)!;
+    adStates.set(campaignId, state);
+    return { ...c, status: state, deliveryStatus: state === 'paused' ? 'NOT_SERVING' : 'SERVING' };
+  },
   async digest() {
     return { gameId: 'demo', day: TODAY - D, headline: 'R$ 61.2K yesterday (+17%) · 12.4K players', lines: ['Golden Pickaxe led sales for the 6th day.', 'Mobile D1 retention is still down since v142.', 'Save failures are easing after Tuesday’s spike.'], topInsightIds: ['i-v142-mobile', 'i-ds-errors'] };
   },
 };
 
 export const DEMO_IDS = { V142, PICKAXE, ADS_START, TODAY };
+
+// ── Ads (demo): one live campaign with good clicks, one finished campaign that brought leaky players. ──
+const adStates = new Map<string, 'paused' | 'active'>();
+function demoAds(): AdsResult {
+  const H = 3600_000;
+  const days = (from: number, to: number, f: (i: number) => number) => Array.from({ length: to - from }, (_, i) => ({ t: TODAY - (to - from - i) * D + (from - from), v: f(i), s: 'valid' as const }));
+  const hourNow = Math.floor(Date.now() / H) * H;
+  const hourly = (f: (i: number) => number) => Array.from({ length: 18 }, (_, i) => ({ t: hourNow - (18 - i) * H, v: f(i), s: 'valid' as const }));
+  const live = adStates.get('demo-live') ?? 'active';
+  const creative = (i: number, impressions: number, ctr: number, cpc: number) => ({
+    id: 'ad' + i, name: 'Creative ' + (i + 1), impressions, clicks: Math.round(impressions * ctr), plays: null, d1: null,
+    creativeAssetId: String(1000 + i), status: 'ACTIVE', reviewStatus: 'APPROVED', deliveryStatus: live === 'active' ? 'SERVING' : 'NOT_SERVING',
+    spend: Math.round(impressions * ctr) * cpc, ctr, cpc,
+  });
+  return {
+    availability: 'ok',
+    detail: 'Complete UTC days. Roblox does not report plays here. D1 and first-day Robux are estimated from Sponsored Ads players.',
+    balance: { amount: 0, currency: 'usd' },
+    paymentStatus: 'READY', paymentStatusReason: null, outstandingBalance: 0,
+    totals: { spend: 1648, plays: null, returningPlayers: 3120, costPerReturningPlayer: 0.53, robuxFromPlayers: 41200 },
+    campaigns: [
+      {
+        id: 'demo-live', name: 'Winter Update Push', status: live, deliveryStatus: live === 'active' ? 'SERVING' : 'NOT_SERVING', deliveryStatusReasons: [],
+        objective: 'PLAYS', startAt: TODAY - 3 * D, endAt: TODAY + 6 * D, budget: 600, budgetPeriod: 'total', currency: 'usd',
+        spend: 212, impressions: 1_180_000, clicks: 61_300, plays: null, returningPlayers: 1460, robuxFromPlayers: 18_900, costPerReturningPlayer: 0.15,
+        spendPoints: days(0, 3, (i) => 64 + i * 9), playPoints: [], clickPoints: days(0, 3, (i) => 19_000 + i * 2400), impressionPoints: [],
+        hourly: { spend: hourly((i) => 2.6 + Math.sin(i / 3) * 0.5), clicks: hourly((i) => 780 + Math.sin(i / 3) * 140), impressions: hourly((i) => 14_500 + Math.sin(i / 3) * 2000) },
+        targeting: { audienceType: 'ALL_PLAYERS', devices: ['PHONE', 'TABLET', 'COMPUTER'] }, paymentType: 'CREDIT_CARD', bidStrategy: 'AUTOMATED', durationInDays: 9,
+        attribution: 'source_estimate',
+        creatives: [creative(0, 640_000, 0.061, 0.0034), creative(1, 390_000, 0.048, 0.0037), creative(2, 150_000, 0.021, 0.0071)],
+      },
+      {
+        id: 'demo-done', name: 'Launch Campaign', status: 'ended', deliveryStatus: 'NOT_SERVING', deliveryStatusReasons: ['COMPLETED'],
+        objective: 'PLAYS', startAt: TODAY - 26 * D, endAt: TODAY - 21 * D, budget: 1500, budgetPeriod: 'total', currency: 'usd',
+        spend: 1436, impressions: 6_900_000, clicks: 131_000, plays: null, returningPlayers: 1660, robuxFromPlayers: 22_300, costPerReturningPlayer: 0.87,
+        spendPoints: days(0, 5, () => 287), playPoints: [], clickPoints: [], impressionPoints: [],
+        targeting: { audienceType: 'ALL_PLAYERS', devices: ['TABLET'] }, paymentType: 'CREDIT_CARD', bidStrategy: 'AUTOMATED', durationInDays: 5,
+        attribution: 'source_estimate',
+        creatives: [creative(3, 4_100_000, 0.021, 0.011), creative(4, 2_800_000, 0.016, 0.012)],
+      },
+    ],
+  };
+}

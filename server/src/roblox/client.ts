@@ -13,6 +13,19 @@ export class Failure extends Error {
     super('Roblox request failed');
   }
 }
+const adScopes = ['ad.campaign:read', 'ad.campaign:write', 'ad.billing:read'];
+function adsGranted(scopes: any[], id?: string) {
+  return adScopes.filter((key) =>
+    scopes.some((s) => {
+      const [name, op] = key.split(':');
+      return (
+        s.name === name &&
+        s.operations?.includes(op) &&
+        (!id || !Array.isArray(s.universeIds) || s.universeIds.some((v: unknown) => String(v) === id || v === '*'))
+      );
+    }),
+  );
+}
 export class Client {
   constructor(
     readonly universe: string,
@@ -31,6 +44,14 @@ export class Client {
     return '/developer-products/v2/universes/' + this.universe + '/developer-products/creator';
   }
   async call(path: string, body?: unknown): Promise<any> {
+    if (body && path.startsWith('/ads-management/')) throw new Failure(405);
+    return this.request(path, body);
+  }
+  async changeCampaignState(id: string, state: 'active' | 'paused') {
+    if (!/^[\w-]+$/.test(id) || !['active', 'paused'].includes(state)) throw new Failure(400);
+    return this.request('/ads-management/v1/campaigns/' + id, { status: state.toUpperCase() }, true);
+  }
+  private async request(path: string, body?: unknown, patch = false): Promise<any> {
     if (this.demo) return fake(path, body);
     if (this.universe === 'demo') throw new Failure(404);
     const base = process.env.ROBLOX_API_BASE || 'https://apis.roblox.com';
@@ -39,15 +60,23 @@ export class Client {
       // shared by every game on that key, so analytics calls go out at most one per ~2.1 s, and we also stop
       // early when Roblox says the window is nearly spent.
       const analytics = path.startsWith('/analytics-query-api/');
-      const slot = analytics ? 'a:' + this.key : 'o:' + this.key;
+      const slot = path.startsWith('/ads-management/')
+        ? 'ads:' + this.key
+        : analytics
+          ? 'a:' + this.key
+          : 'o:' + this.key;
       // Reserve the next slot before sleeping, so games syncing in parallel on one key never fire together.
-      const at = Math.max((paced.get(slot) ?? 0) + (analytics ? 2100 : 300), held.get(slot) ?? 0, Date.now());
+      const at = Math.max(
+        (paced.get(slot) ?? 0) + (analytics ? 2100 : path.startsWith('/ads-management/') ? 550 : 300),
+        held.get(slot) ?? 0,
+        Date.now(),
+      );
       paced.set(slot, at);
       if (at > Date.now()) await sleep(at - Date.now());
       if (!/^https:\/\//.test(base) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(base))
         throw new Failure(503);
       const res = await fetch(base + path, {
-        method: body ? 'POST' : 'GET',
+        method: patch ? 'PATCH' : body ? 'POST' : 'GET',
         body: JSON.stringify(body),
         headers: {
           ...(path === '/api-keys/v1/introspect' ? {} : { 'x-api-key': this.key }),
@@ -58,12 +87,14 @@ export class Client {
       });
       const remaining = Number(res.headers.get('x-ratelimit-remaining'));
       const reset = Number(res.headers.get('x-ratelimit-reset'));
-      if (Number.isFinite(remaining) && remaining <= 2 && Number.isFinite(reset)) held.set(slot, Date.now() + (reset + 1) * 1000);
+      if (Number.isFinite(remaining) && remaining <= 2 && Number.isFinite(reset))
+        held.set(slot, Date.now() + (reset + 1) * 1000);
       const data = (await res.json().catch(() => null)) as any;
       if (res.ok && data) return data;
       const code = Number(data?.errors?.[0]?.code ?? data?.code ?? data?.error?.code);
       const limited = res.status === 429;
-      if (code === 3000 || (!limited && res.status < 500) || n >= (limited ? 4 : 2)) throw new Failure(res.status, code);
+      if (code === 3000 || (!limited && res.status < 500) || n >= (limited ? 4 : 2))
+        throw new Failure(res.status, code);
       // Honour Retry-After; otherwise back off 2s, 4s, 8s, 16s on rate limits (1s, 2s on server errors).
       const after = Number(res.headers.get('retry-after')) * 1000 || 0;
       await sleep(Math.min(60000, Math.max(after, (limited ? 2000 : 1000) * 2 ** n)));
@@ -105,40 +136,49 @@ export class Client {
     end: number,
     breakdown: string[] = [],
     filters: Record<string, string> = {},
-  ): Promise<RbxSeries[]> {
+  ): Promise<(RbxSeries & { labels: Record<string, string> })[]> {
     try {
       const rows = await this.operation('metrics', {
         metric,
         granularity: wire[g],
         ...dates(start, end),
         breakdown,
-        filter: Object.entries(filters).map(([dimension, value]) => ({ dimension, values: [toWire(dimension, value)], operation: 'In' })),
+        filter: Object.entries(filters).map(([dimension, value]) => ({
+          dimension,
+          values: [toWire(dimension, value)],
+          operation: 'In',
+        })),
       });
-      return rows.map(
-        (a: any): RbxSeries => ({
-          metric,
-          granularity: g,
-          availability: 'ok',
-          dims: {
-            ...Object.fromEntries(Object.entries(filters).filter(([k]) => k !== 'Place')),
-            ...Object.fromEntries((a.breakdowns ?? []).map((p: any) => [p.dimension, fromWire(p.dimension, String(p.value))])),
-          },
-          points: (a.dataPoints ?? [])
-            .map((p: any) => ({
-              t: p.time ? Date.parse(p.time) : g === 'none' ? start : NaN,
-              v: typeof p.value === 'number' ? p.value : null,
-              s:
-                p.status === 'Projected'
-                  ? 'projected'
-                  : p.status === 'NotStatisticallySignificant'
-                    ? 'insignificant'
-                    : (p.status && p.status !== 'Valid') || typeof p.value !== 'number'
-                      ? 'missing'
-                      : 'valid',
-            }))
-            .filter((p: any) => p.t >= start && p.t < end),
-        }),
-      );
+      return rows.map((a: any): RbxSeries & { labels: Record<string, string> } => ({
+        labels: Object.fromEntries(
+          (a.breakdowns ?? [])
+            .filter((p: any) => typeof p.displayValue === 'string' && p.displayValue.trim())
+            .map((p: any) => [p.dimension, p.displayValue]),
+        ),
+        metric,
+        granularity: g,
+        availability: 'ok',
+        dims: {
+          ...Object.fromEntries(Object.entries(filters).filter(([k]) => k !== 'Place')),
+          ...Object.fromEntries(
+            (a.breakdowns ?? []).map((p: any) => [p.dimension, fromWire(p.dimension, String(p.value))]),
+          ),
+        },
+        points: (a.dataPoints ?? [])
+          .map((p: any) => ({
+            t: p.time ? Date.parse(p.time) : g === 'none' ? start : NaN,
+            v: typeof p.value === 'number' ? p.value : null,
+            s:
+              p.status === 'Projected'
+                ? 'projected'
+                : p.status === 'NotStatisticallySignificant'
+                  ? 'insignificant'
+                  : (p.status && p.status !== 'Valid') || typeof p.value !== 'number'
+                    ? 'missing'
+                    : 'valid',
+          }))
+          .filter((p: any) => p.t >= start && p.t < end),
+      }));
     } catch (e) {
       const unit = g === 'hour' ? H : g === 'week' ? 7 * D : D;
       if (!(e instanceof Failure) || ![1000, 3000].includes(e.code) || end - start <= unit || g === 'none') throw e;
@@ -153,8 +193,10 @@ export class Client {
 }
 /** Analytics reports ProductKey as `gamepass_<id>` / `devproduct_<id>`; configs are keyed by the bare id. */
 /** Roblox's IsNewUser values are New/Returning; Monolith stores true/false. ProductKey carries a type prefix. */
-const toWire = (d: string, v: string) => (d === 'IsNewUser' ? (v === 'true' ? 'New' : v === 'false' ? 'Returning' : v) : v);
-const fromWire = (d: string, v: string) => (d === 'ProductKey' ? productId(v) : d === 'IsNewUser' ? (v === 'New' ? 'true' : v === 'Returning' ? 'false' : v) : v);
+const toWire = (d: string, v: string) =>
+  d === 'IsNewUser' ? (v === 'true' ? 'New' : v === 'false' ? 'Returning' : v) : v;
+const fromWire = (d: string, v: string) =>
+  d === 'ProductKey' ? productId(v) : d === 'IsNewUser' ? (v === 'New' ? 'true' : v === 'Returning' ? 'false' : v) : v;
 export const productId = (v: string) => v.replace(/^(?:gamepass|devproduct|game_pass|developer_product)_/i, '');
 const dates = (a: number, b: number) => ({ startTime: new Date(a).toISOString(), endTime: new Date(b).toISOString() });
 // Public thumbnail requests deliberately have no access to the Open Cloud credential.
@@ -182,17 +224,37 @@ export async function icons(kind: 'games/icons' | 'game-passes' | 'assets', ids:
 }
 /** Public experience info (no credential): name, root place, owner. */
 export async function publicGames(ids: string[]) {
-  const out = new Map<string, { name: string; rootPlaceId: string; creator: { id: number; name: string; type: string }; visits: number; playing: number }>();
+  const out = new Map<
+    string,
+    {
+      name: string;
+      rootPlaceId: string;
+      creator: { id: number; name: string; type: string };
+      visits: number;
+      playing: number;
+    }
+  >();
   for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50).filter((n) => /^\d+$/.test(n));
     if (!batch.length) continue;
     try {
-      const r = await fetch('https://games.roblox.com/v1/games?universeIds=' + batch.join(','), { signal: AbortSignal.timeout(5000), redirect: 'error' });
+      const r = await fetch('https://games.roblox.com/v1/games?universeIds=' + batch.join(','), {
+        signal: AbortSignal.timeout(5000),
+        redirect: 'error',
+      });
       if (!r.ok) continue;
       const j = (await r.json()) as { data?: any[] };
       for (const g of j.data ?? [])
-        out.set(String(g.id), { name: String(g.name ?? ''), rootPlaceId: String(g.rootPlaceId ?? ''), creator: g.creator ?? { id: 0, name: '', type: '' }, visits: Number(g.visits ?? 0), playing: Number(g.playing ?? 0) });
-    } catch { /* public info is optional */ }
+        out.set(String(g.id), {
+          name: String(g.name ?? ''),
+          rootPlaceId: String(g.rootPlaceId ?? ''),
+          creator: g.creator ?? { id: 0, name: '', type: '' },
+          visits: Number(g.visits ?? 0),
+          playing: Number(g.playing ?? 0),
+        });
+    } catch {
+      /* public info is optional */
+    }
   }
   return out;
 }
@@ -200,16 +262,22 @@ async function publicJson(url: string) {
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
     return r.ok ? ((await r.json()) as any) : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 /** Every experience the key's owner can see: their own games and games of groups they belong to. */
 async function ownedUniverses(userId: string) {
   const ids = new Set<string>();
-  const mine = await publicJson(`https://games.roblox.com/v2/users/${userId}/games?accessFilter=2&limit=50&sortOrder=Desc`);
+  const mine = await publicJson(
+    `https://games.roblox.com/v2/users/${userId}/games?accessFilter=2&limit=50&sortOrder=Desc`,
+  );
   for (const g of mine?.data ?? []) ids.add(String(g.id));
   const groups = await publicJson(`https://groups.roblox.com/v1/users/${userId}/groups/roles`);
   for (const m of (groups?.data ?? []).slice(0, 25)) {
-    const list = await publicJson(`https://games.roblox.com/v2/groups/${m.group.id}/games?accessFilter=2&limit=50&sortOrder=Desc`);
+    const list = await publicJson(
+      `https://games.roblox.com/v2/groups/${m.group.id}/games?accessFilter=2&limit=50&sortOrder=Desc`,
+    );
     for (const g of list?.data ?? []) ids.add(String(g.id));
   }
   return [...ids].slice(0, 60);
@@ -222,22 +290,54 @@ export async function discover(key: string): Promise<KeyCheckRes> {
   if (!grants || grants.expired === true || grants.enabled === false) return { ...result, error: 'invalid_key' };
   const scopes = Array.isArray(grants.scopes) ? grants.scopes : [];
   const analytics = scopes.find((s: any) => s.name === 'universe.analytics' && s.operations?.includes('read'));
-  if (!analytics) return { ...result, error: 'no_analytics_scope', missing: [{ scope: 'universe.analytics:read', unlocks: 'Analytics' }] };
-  for (const s of scopes) if (s.operations?.includes('read') && ['universe.place', 'game-pass', 'developer-product', 'universe'].includes(s.name)) result.scopes.push(s.name + ':read');
-  result.scopes.push('universe.analytics:read');
+  if (!analytics)
+    return {
+      ...result,
+      error: 'no_analytics_scope',
+      missing: [{ scope: 'universe.analytics:read', unlocks: 'Analytics' }],
+    };
+  for (const s of scopes)
+    if (
+      s.operations?.includes('read') &&
+      ['universe.place', 'game-pass', 'developer-product', 'universe'].includes(s.name)
+    )
+      result.scopes.push(s.name + ':read');
+  result.scopes.push('universe.analytics:read', ...adsGranted(scopes));
   const listed: string[] = (analytics.universeIds ?? []).map(String);
-  const candidates = listed.includes('*') || !listed.length ? await ownedUniverses(String(grants.authorizedUserId ?? '')) : listed.filter((n) => /^\d+$/.test(n));
+  const candidates =
+    listed.includes('*') || !listed.length
+      ? await ownedUniverses(String(grants.authorizedUserId ?? ''))
+      : listed.filter((n) => /^\d+$/.test(n));
   const [info, images] = await Promise.all([publicGames(candidates), icons('games/icons', candidates)]);
   // Confirm the key really reads each game (group roles can hide analytics), four at a time.
   const ok = new Set<string>();
   for (let i = 0; i < candidates.length; i += 4)
-    await Promise.all(candidates.slice(i, i + 4).map(async (u) => {
-      try { await new Client(u, key).read('DailyActiveUsers', 'day', day() - 3 * D, day() - 2 * D); ok.add(u); } catch { /* not readable */ }
-    }));
-  result.games = candidates.filter((u) => ok.has(u)).map((u) => {
-    const g = info.get(u);
-    return { universeId: u, name: g?.name || 'Experience ' + u, iconUrl: images.get(u) ?? null, rootPlaceId: g?.rootPlaceId || null, owner: g?.creator.type === 'Group' ? 'group' as const : 'user' as const, ownerName: g?.creator.name ?? '', visits: g?.visits ?? null, playing: g?.playing ?? null };
-  }).sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0));
+    await Promise.all(
+      candidates.slice(i, i + 4).map(async (u) => {
+        try {
+          await new Client(u, key).read('DailyActiveUsers', 'day', day() - 3 * D, day() - 2 * D);
+          ok.add(u);
+        } catch {
+          /* not readable */
+        }
+      }),
+    );
+  result.games = candidates
+    .filter((u) => ok.has(u))
+    .map((u) => {
+      const g = info.get(u);
+      return {
+        universeId: u,
+        name: g?.name || 'Experience ' + u,
+        iconUrl: images.get(u) ?? null,
+        rootPlaceId: g?.rootPlaceId || null,
+        owner: g?.creator.type === 'Group' ? ('group' as const) : ('user' as const),
+        ownerName: g?.creator.name ?? '',
+        visits: g?.visits ?? null,
+        playing: g?.playing ?? null,
+      };
+    })
+    .sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0));
   result.ok = result.games.length > 0;
   if (!result.ok) result.error = 'no_games';
   return result;
@@ -249,7 +349,9 @@ export async function check(id: string, key: string): Promise<KeyCheckRes> {
   // Check key lifecycle and resource grants. A real query still verifies effective permission.
   const grants = c.demo ? null : await c.call('/api-keys/v1/introspect', { apiKey: key }).catch(() => null);
   if (grants?.expired === true || grants?.enabled === false) return { ...result, error: 'invalid_key' };
-  const scopes = new Set<string>();
+  const scopes = new Set<string>(
+    c.demo ? adScopes : adsGranted(Array.isArray(grants?.scopes) ? grants.scopes : [], id),
+  );
   let otherUniverse = false;
   if (Array.isArray(grants?.scopes))
     for (const s of grants.scopes) {
@@ -308,7 +410,11 @@ export async function check(id: string, key: string): Promise<KeyCheckRes> {
     .pop();
   if (place && /^\d+$/.test(place)) {
     result.rootPlaceId = place;
-    await probe('universe.place:read', 'Release history', c.demo ? c.cloud + '/places/' + place : '/place-version-history-api/v1/' + place + '/history');
+    await probe(
+      'universe.place:read',
+      'Release history',
+      c.demo ? c.cloud + '/places/' + place : '/place-version-history-api/v1/' + place + '/history',
+    );
   }
   result.scopes = [...new Set([...result.scopes, ...scopes])];
   return result;
