@@ -1,6 +1,6 @@
 [package]
 name = "monolith"
-version = "0.2.16"
+version = "0.2.17"
 description = "Monolith: local-first notes and workspace"
 authors = ["Monolith"]
 edition = "2021"
