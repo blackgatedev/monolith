@@ -12,7 +12,7 @@ import { Switch } from '@/ui/Switch';
 import { toast } from '@/ui/Toast';
 import { TemplatePreview, Thumb, structureOf } from './Preview';
 import { SaveAsTemplateDialog } from './SaveAsTemplate';
-import { IcsImportHost, openIcsImport } from '@/integrations/ics/ImportDialog';
+import { openIcsImport } from '@/integrations/ics/ImportDialog';
 import { openOneDriveBrowser } from '@/integrations/onedrive/state';
 import { closeTemplateGallery, createFromEntry, useTemplatesUi, type GalleryOpts } from './store';
 import './templates.css';
@@ -44,7 +44,6 @@ export function TemplateGallery() {
     <>
       {createPortal(<AnimatePresence>{opts && <Gallery key={opts.at} opts={opts} />}</AnimatePresence>, document.body)}
       <SaveAsTemplateDialog />
-      <IcsImportHost />
     </>
   );
 }

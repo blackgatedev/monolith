@@ -55,7 +55,7 @@ const INLINE_REBUILD_MAX: i64 = 500;
 const SCHEMA: &str = r#"
 PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
-PRAGMA cache_size=-32000;
+PRAGMA cache_size=-8000;
 CREATE TABLE IF NOT EXISTS records(
   rid INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,

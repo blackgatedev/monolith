@@ -55,6 +55,15 @@ class SharedRenderer {
     return !!this.gl && !this.lost;
   }
 
+  /** Give the GPU memory back (context, programs, backbuffer). A later getRenderer() makes a fresh one. */
+  dispose() {
+    this.programs.clear();
+    this.pending.clear();
+    this.gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    this.gl = null;
+    this.canvas.width = this.canvas.height = 1;
+  }
+
   private initGeometry(gl: WebGL2RenderingContext) {
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -197,6 +206,11 @@ let shared: SharedRenderer | null = null;
 export function getRenderer(): SharedRenderer {
   return (shared ??= new SharedRenderer());
 }
+function releaseRenderer() {
+  if (stillQueue.length) return;
+  shared?.dispose();
+  shared = null;
+}
 
 export function reducedMotion(el?: Element | null): boolean {
   if (typeof window === 'undefined') return true;
@@ -236,16 +250,23 @@ class Scheduler {
   private raf = 0;
   private t0 = performance.now();
 
+  private idle: ReturnType<typeof setTimeout> | null = null;
+
   constructor() {
     document.addEventListener('visibilitychange', () => this.kick());
+    // Animation only runs while Monolith is the focused window; the last frame stays on screen meanwhile.
+    window.addEventListener('focus', () => this.kick());
   }
 
   add(i: BannerInstance) {
     this.set.add(i);
+    if (this.idle) { clearTimeout(this.idle); this.idle = null; }
     this.kick();
   }
   remove(i: BannerInstance) {
     this.set.delete(i);
+    // No banner on screen for a while: release the WebGL context and its GPU memory.
+    if (!this.set.size && !this.idle) this.idle = setTimeout(() => { this.idle = null; if (!this.set.size) releaseRenderer(); }, 30_000);
   }
   invalidateAll() {
     for (const i of this.set) i.dirty = true;
@@ -261,9 +282,10 @@ class Scheduler {
     const r = getRenderer();
     let keepGoing = false;
     const time = (now - this.t0) / 1000;
+    const focused = document.hasFocus();
     for (const i of this.set) {
       if (!i.visible) continue;
-      const live = i.animated && !reducedMotion(i.canvas);
+      const live = i.animated && focused && !reducedMotion(i.canvas);
       if (!i.dirty && !(live && now - i.last >= FRAME_MS)) {
         if (live) keepGoing = true;
         continue;

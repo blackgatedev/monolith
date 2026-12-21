@@ -104,7 +104,7 @@ export function Intro({ onDone, onExited, ready = true, short = false, freezeAt 
       return () => cancelAnimationFrame(raf);
     }
 
-    const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' }); // high-performance moves the whole GPU process onto a discrete GPU, for good
     const program = gl && compileProgram(gl, INTRO_VERT, INTRO_FRAG);
     if (!gl || !program) {
       // no WebGL2: fall back to the reduced crossfade

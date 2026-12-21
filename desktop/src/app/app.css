@@ -584,3 +584,6 @@ button.tree-chev:hover { background: var(--surface-active); color: var(--text); 
 .sb-discord-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text); margin-right: 8px; flex-shrink: 0; }
 
 .test-notify { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+
+/* Window not focused: pause every looping animation (spinners, pulses, shimmers). They resume on focus. */
+html[data-blurred] *, html[data-blurred] *::before, html[data-blurred] *::after { animation-play-state: paused !important; }

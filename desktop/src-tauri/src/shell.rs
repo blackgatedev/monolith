@@ -89,12 +89,27 @@ pub fn set_webview_visible<R: Runtime>(w: &Window<R>, on: bool) {
         if let Some(wv) = w.app_handle().get_webview("main") {
             let _ = wv.with_webview(move |pw| unsafe {
                 let _ = pw.controller().SetIsVisible(on);
+                set_memory_target(&pw, !on);
             });
         }
     }
     #[cfg(not(windows))]
     {
         let _ = (w, on);
+    }
+}
+
+/// Ask WebView2 to trim a webview's memory (caches, GPU tiles, heap) while it isn't on screen, or to go
+/// back to normal. Scripts keep running at the low level, so background work is unaffected.
+#[cfg(windows)]
+pub unsafe fn set_memory_target(pw: &tauri::webview::PlatformWebview, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    if let Ok(c) = pw.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>()) {
+        let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        let _ = c.SetMemoryUsageTargetLevel(level);
     }
 }
 

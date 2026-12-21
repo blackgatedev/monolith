@@ -1,5 +1,6 @@
 // The app shell: sidebar + titlebar + routed content, global shortcuts, and app-wide modals.
-import { lazy, Suspense, useEffect } from 'react';
+import { installAppFocus } from '@/lib/appFocus';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { goBack, goForward, navigate, openSettings, setUi, toggleSidebar, useRoute, useSession, useUi, getState } from '@/store';
 import { startSync, stopSync } from '@/lib/sync';
@@ -18,7 +19,8 @@ import { listenNotifyClicks } from '@/store/notifications';
 import { runAutoInstall } from './aiTools';
 import { selectWorkspaces, switchWorkspace } from '@/store';
 import { openNew } from './actions';
-import { TemplateGallery } from '@/templates';
+import { useTemplatesUi } from '@/templates/store';
+import { IcsImportHost } from '@/integrations/ics/ImportDialog';
 import { loadGoogle } from './external';
 import { OneDriveHost } from '@/integrations/onedrive/Host';
 import { FeatureGate } from './FeatureGate';
@@ -48,7 +50,7 @@ export function Shell({ entering }: { entering?: boolean }) {
   }, [session?.mode, session?.user.id]);
   useEffect(() => { startMcpHost(); return () => stopMcpHost(); }, []);
   useEffect(() => listenNotifyClicks(), []);
-  useEffect(() => { installRevealListener(); }, []);
+  useEffect(() => { installRevealListener(); installAppFocus(); }, []);
   useEffect(() => installMarkdownDrop(), []);
   useEffect(() => { if (session) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
   useEffect(() => {
@@ -83,7 +85,8 @@ export function Shell({ entering }: { entering?: boolean }) {
       </motion.main>
       <DragGhost />
       <UniversalSearch />
-      <TemplateGallery />
+      <TemplateHost />
+      <IcsImportHost />
       <CreateSpaceModal />
       <JoinSpaceModal />
       <CreateWorkspaceModal />
@@ -190,4 +193,13 @@ function useShortcuts() {
     window.addEventListener('mouseup', onMouse);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mouseup', onMouse); };
   }, []);
+}
+
+// The gallery (templates, KaTeX, MCP tool data) loads the first time it's opened, not at startup.
+const TemplateGallery = lazy(() => import('@/templates/TemplateGallery').then((m) => ({ default: m.TemplateGallery })));
+function TemplateHost() {
+  const open = useTemplatesUi((t) => !!t.gallery || !!t.saving);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => { if (open) setSeen(true); }, [open]);
+  return seen || open ? <Suspense fallback={null}><TemplateGallery /></Suspense> : null;
 }

@@ -1,6 +1,7 @@
 // Ambient backdrop: a field of studs (the classic Roblox brick top) seen at a low angle, with a slow
 // wave of light rolling through it and studs that flicker on like players joining. Monochrome, cheap
 // (one 2D canvas, capped DPR, paused when hidden or with reduced motion).
+import { appActive } from '@/lib/appFocus';
 import { useEffect, useRef } from 'react';
 
 export function StudField({ live = true, intensity = 1 }: { live?: boolean; intensity?: number }) {
@@ -64,7 +65,7 @@ export function StudField({ live = true, intensity = 1 }: { live?: boolean; inte
           ctx.stroke();
         }
       }
-      if (!reduce() && !document.hidden && visible) raf = requestAnimationFrame(draw);
+      if (!reduce() && appActive() && visible) raf = requestAnimationFrame(draw);
     };
     // Pause entirely while scrolled out of view.
     const io = new IntersectionObserver(([e]) => {
@@ -73,9 +74,10 @@ export function StudField({ live = true, intensity = 1 }: { live?: boolean; inte
     });
     io.observe(canvas);
     raf = requestAnimationFrame(draw);
-    const onVis = () => { if (!document.hidden && !reduce() && visible) { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); } };
+    const onVis = () => { if (appActive() && !reduce() && visible) { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); } };
     document.addEventListener('visibilitychange', onVis);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); document.removeEventListener('visibilitychange', onVis); };
+    window.addEventListener('focus', onVis);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('focus', onVis); };
   }, [intensity]);
   return <canvas ref={ref} className="rx-studs" />;
 }

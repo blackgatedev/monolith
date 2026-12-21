@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { appActive } from '@/lib/appFocus';
 import { airportsByCode, frontierMarkets } from './airports';
 import { drawMap, greatCircle, mercX, mercY, reducedMotion, scaleOf, type MapStyle, type View } from './geo';
 import { planePath } from './planeShape';
@@ -175,6 +176,7 @@ export function SkyBackdrop({ focus, searching }: { focus?: string; searching?: 
 
     let frame = 0, last = 0;
     const tick = (now: number) => {
+      if (!appActive()) { frame = 0; return; } // resumes on focus
       frame = requestAnimationFrame(tick);
       if (now - last < 32) return; // ~30fps is plenty for ambient motion
       last = now;
@@ -195,8 +197,9 @@ export function SkyBackdrop({ focus, searching }: { focus?: string; searching?: 
     });
     resize.observe(canvas);
     document.addEventListener('visibilitychange', restart);
+    window.addEventListener('focus', restart);
     void document.fonts?.ready.then(() => { if (width) layout(); });
-    return () => { cancelAnimationFrame(frame); resize.disconnect(); document.removeEventListener('visibilitychange', restart); };
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); document.removeEventListener('visibilitychange', restart); window.removeEventListener('focus', restart); };
   }, []);
 
   return <canvas ref={ref} className="gw-sky-canvas" aria-hidden="true" />;
