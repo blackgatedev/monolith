@@ -1,19 +1,25 @@
 // Google OAuth for installed apps: loopback redirect + PKCE (RFC 7636).
 // Refresh token → OS keyring (bridge.secrets). Access token → memory; metadata → kv.
 import { bridge } from '@/lib/bridge';
+import { scopedKey } from '@/lib/workspaceScope';
 
 export const SCOPE = 'https://www.googleapis.com/auth/calendar';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 
-export const K = {
+// Each workspace has its own Google sign-in (Personal keeps the original keys).
+const KEYS = {
   client: 'google.client', // kv: { clientId }
   token: 'google.token', // kv: { expiresAt, scope, connectedAt }
   state: 'google.state', // kv: SyncState
   refresh: 'google.refreshToken', // secret
   secret: 'google.clientSecret', // secret (desktop clients still require it at the token endpoint)
 } as const;
+export const K: Readonly<Record<keyof typeof KEYS, string>> = new Proxy(KEYS, { get: (t, k: keyof typeof KEYS) => scopedKey(t[k]) });
+
+/** Forget the cached access token (the active workspace changed). */
+export function resetAccess() { access = null; }
 
 export interface ClientConfig { clientId: string; clientSecret: string | null; fromEnv: boolean }
 

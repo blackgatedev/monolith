@@ -5,9 +5,10 @@ import { formatDistanceToNowStrict } from 'date-fns';
 import { icons, type LucideIcon } from 'lucide-react';
 import type { PageRecord } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
-import { updateSettings, useSettings, useSpaces, useStore } from '@/store';
+import { useActiveWorkspace, useSettings, useSpaces, useStore } from '@/store';
+import { workspaceOfScope } from '@/lib/features';
 import { connect, disconnect, getClient, saveClient } from './auth';
-import { createTargetDatabase, loadGoogleState, refreshCalendars, runSync, setGoogleState, useGoogle } from './sync';
+import { createTargetDatabase, loadGoogleState, refreshCalendars, runSync, setGoogleState, settingsGoogle, updateSettingsGoogle, useGoogle } from './sync';
 import './google.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -20,7 +21,10 @@ export function GoogleCalendarPanel() {
   const desktop = bridge.kind === 'tauri';
   const g = useGoogle();
   const settings = useSettings();
-  const spaces = useSpaces();
+  const workspace = useActiveWorkspace();
+  const wsId = workspace?.id ?? null;
+  // Each workspace has its own Google account and setup; only this workspace's spaces and databases are offered.
+  const spaces = useSpaces().filter((sp) => (sp.workspaceId ?? null) === wsId);
   const records = useStore((s) => s.records);
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
@@ -36,12 +40,13 @@ export function GoogleCalendarPanel() {
     getClient().then((c) => { setClientId(c.clientId); setSecret(c.clientSecret ?? ''); setFromEnv(c.fromEnv); setShowSetup(!c.clientId); }).catch(() => setShowSetup(true));
     const t = setInterval(() => tick((n) => n + 1), 15_000);
     return () => clearInterval(t);
-  }, []);
-  useEffect(() => { if (!space && spaces[0]) setSpace(spaces[0].id); }, [spaces, space]);
+  }, [wsId]);
+  useEffect(() => { if ((!space || !spaces.some((sp) => sp.id === space)) && spaces[0]) setSpace(spaces[0].id); }, [spaces, space]);
   useEffect(() => { if (desktop && g.connected && !g.calendars.length) refreshCalendars().catch((e) => setErr(String(e?.message ?? e))); }, [desktop, g.connected, g.calendars.length]);
 
-  const dbs = useMemo(() => [...records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && r.kind === 'database' && !!r.database?.properties.some((p) => p.type === 'date')), [records]);
-  const google = settings?.google ?? { calendarDatabaseId: null, calendarIds: ['primary'] };
+  const dbs = useMemo(() => [...records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && r.kind === 'database' && !!r.database?.properties.some((p) => p.type === 'date') && workspaceOfScope(r.spaceId, records) === wsId), [records, wsId]);
+  void settings; // re-render on settings changes
+  const google = settingsGoogle();
   const target = dbs.find((d) => d.id === google.calendarDatabaseId);
   const writable = g.calendars.filter((c) => c.accessRole === 'owner' || c.accessRole === 'writer');
   const selectedIds = new Set(google.calendarIds.map((id) => (id === 'primary' ? g.calendars.find((c) => c.primary)?.id ?? id : id)));
@@ -62,7 +67,7 @@ export function GoogleCalendarPanel() {
     const primary = g.calendars.find((c) => c.primary)?.id;
     const ids = new Set([...selectedIds]);
     on ? ids.add(id) : ids.delete(id);
-    updateSettings({ google: { ...google, calendarIds: [...ids].map((x) => (x === primary ? 'primary' : x)) } });
+    void updateSettingsGoogle({ calendarIds: [...ids].map((x) => (x === primary ? 'primary' : x)) });
   };
 
   return (
@@ -71,7 +76,7 @@ export function GoogleCalendarPanel() {
         <div className="gc-logo"><I name="CalendarSync" size={20} /></div>
         <div className="gc-head-text">
           <h2>Google Calendar</h2>
-          <p>Two-way sync between your Google calendars and Monolith databases.</p>
+          <p>Two-way sync between your Google calendars and Monolith databases. Connected for <b>{workspace?.name ?? 'Personal'}</b> only; each workspace signs in separately.</p>
         </div>
         <StatusPill desktop={desktop} connected={g.connected} syncing={g.syncing} error={g.lastError} />
       </header>
@@ -177,7 +182,7 @@ export function GoogleCalendarPanel() {
         <div className="gc-section-title"><I name="Table2" size={15} /> Monolith calendar database</div>
         <div className="gc-sub gc-pad">Imported events become rows here. Edits to these rows sync back to Google.</div>
         <div className="gc-row">
-          <select className="gc-input gc-grow" value={target?.id ?? ''} disabled={!desktop || !settings} onChange={(e) => updateSettings({ google: { ...google, calendarDatabaseId: e.target.value || null } })}>
+          <select className="gc-input gc-grow" value={target?.id ?? ''} disabled={!desktop || !settings} onChange={(e) => void updateSettingsGoogle({ calendarDatabaseId: e.target.value || null })}>
             <option value="">Choose a database…</option>
             {dbs.map((d) => <option key={d.id} value={d.id}>{d.title || 'Untitled'}</option>)}
           </select>

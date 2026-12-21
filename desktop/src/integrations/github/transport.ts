@@ -4,13 +4,21 @@
 // - 'fixtures': sample data for the browser preview / UI review (no network).
 import { isTauri } from '@/lib/bridge';
 import { bridge } from '@/lib/bridge';
+import { activeWorkspace, scopedKey } from '@/lib/workspaceScope';
 
 export interface GhRawRequest { method: string; path: string; headers?: Record<string, string>; body?: string }
 export interface GhRawResponse { status: number; headers: Record<string, string>; body: string }
 export type TransportMode = 'native' | 'web' | 'fixtures';
 
-export const TOKEN_KEY = 'github.token';
-export const DEMO_KEY = 'github.demo';
+// Per workspace (Personal keeps the original keys). Native token keys are chosen in Rust via github_set_workspace.
+export const tokenKey = () => scopedKey('github.token');
+export const demoKey = () => scopedKey('github.demo');
+
+/** Point the native token store at the active workspace's sign-in. */
+export async function pointAtWorkspaceToken(): Promise<void> {
+  webToken = undefined;
+  if (isTauri) await invoke('github_set_workspace', { workspace: activeWorkspace() });
+}
 
 let mode: TransportMode = isTauri ? 'native' : 'web';
 export const transportMode = () => mode;
@@ -23,7 +31,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 
 let webToken: string | null | undefined;
 async function tokenForWeb(): Promise<string | null> {
-  if (webToken === undefined) webToken = await bridge.secrets.get(TOKEN_KEY);
+  if (webToken === undefined) webToken = await bridge.secrets.get(tokenKey());
   return webToken;
 }
 export function forgetWebToken() { webToken = undefined; }
@@ -65,14 +73,14 @@ export async function setToken(token: string): Promise<void> {
   const t = token.trim();
   if (isTauri) { await invoke('github_set_token', { token: t }); mode = 'native'; return; }
   if (!/^[A-Za-z0-9_.-]{20,512}$/.test(t)) throw new Error('That doesn’t look like a GitHub token.');
-  await bridge.secrets.set(TOKEN_KEY, t);
+  await bridge.secrets.set(tokenKey(), t);
   webToken = t;
   mode = 'web';
 }
 
 export async function clearToken(): Promise<void> {
   if (isTauri) await invoke('github_sign_out');
-  else await bridge.secrets.delete(TOKEN_KEY);
+  else await bridge.secrets.delete(tokenKey());
   webToken = undefined;
 }
 

@@ -2,7 +2,9 @@
 import { create } from 'zustand';
 import type { InsightPatch, RbxGame, RbxInsight, RbxOverview, RbxPush, RbxRange } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
-import { errorText, rbx } from './api';
+import { workspaceOfScope } from '@/lib/features';
+import { getState as appState, selectActiveWorkspaceId } from '@/store';
+import { errorText, isDemo, rbx } from './api';
 
 interface RobloxState {
   loaded: boolean;
@@ -28,11 +30,29 @@ export const useRoblox = create<RobloxState>(() => ({
 const set = useRoblox.setState;
 const get = useRoblox.getState;
 
-const PREF_KEY = 'roblox.view.v1';
+// Games belong to one workspace (scope ws:<id>) or to Personal (scope user:<id>); each workspace only sees its own.
+const activeWs = () => selectActiveWorkspaceId(appState());
+// Sample data shows everywhere.
+export const inActiveWorkspace = (g: Pick<RbxGame, 'scope'>) => isDemo() || workspaceOfScope(g.scope) === activeWs();
+const prefKey = () => 'roblox.view.v1:' + (activeWs() ?? 'personal');
+const LEGACY_PREF_KEY = 'roblox.view.v1';
+let loadedFor: string | null | undefined;
+
+/** The active workspace changed: forget the other workspace's games before loading this one's. */
+export function resetForWorkspace() {
+  if (loadedFor === activeWs()) return;
+  seq++;
+  set({ loaded: false, games: [], gameId: null, overview: null, overviewKey: null, loadingOverview: false, error: null });
+}
 
 export async function loadGames() {
   try {
-    const [{ games }, pref] = await Promise.all([rbx.games(), bridge.kv.get<{ gameId?: string; range?: RbxRange }>(PREF_KEY).catch(() => null)]);
+    const ws = activeWs();
+    const [{ games: all }, pref0] = await Promise.all([rbx.games(), bridge.kv.get<{ gameId?: string; range?: RbxRange }>(prefKey()).catch(() => null)]);
+    const pref = pref0 ?? (ws ? null : await bridge.kv.get<{ gameId?: string; range?: RbxRange }>(LEGACY_PREF_KEY).catch(() => null));
+    if (ws !== activeWs()) return; // switched again while loading
+    loadedFor = ws;
+    const games = all.filter(inActiveWorkspace);
     const cur = get().gameId;
     const pick = games.find((g) => g.id === cur)?.id ?? games.find((g) => g.id === pref?.gameId)?.id ?? games[0]?.id ?? null;
     set({ games, loaded: true, error: null, gameId: pick, range: pref?.range ?? get().range });
@@ -45,13 +65,13 @@ export async function loadGames() {
 export function selectGame(id: string) {
   if (get().gameId === id) return;
   set({ gameId: id, overview: null, overviewKey: null });
-  void bridge.kv.set(PREF_KEY, { gameId: id, range: get().range }).catch(() => {});
+  void bridge.kv.set(prefKey(), { gameId: id, range: get().range }).catch(() => {});
   void loadOverview();
 }
 
 export function setRange(range: RbxRange) {
   set({ range });
-  void bridge.kv.set(PREF_KEY, { gameId: get().gameId, range }).catch(() => {});
+  void bridge.kv.set(prefKey(), { gameId: get().gameId, range }).catch(() => {});
   void loadOverview();
 }
 
@@ -72,6 +92,8 @@ export async function loadOverview(quiet = false) {
 }
 
 export function upsertGame(game: RbxGame) {
+  // Moved to another workspace in settings: it leaves this workspace's list.
+  if (!inActiveWorkspace(game)) { removeGame(game.id); return; }
   const games = get().games.some((g) => g.id === game.id) ? get().games.map((g) => g.id === game.id ? game : g) : [...get().games, game];
   set({ games });
 }

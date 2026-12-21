@@ -1,10 +1,10 @@
 // Home widget: the game's pulse (health, revenue, players) and the one thing that most needs you.
 import { useEffect, useState } from 'react';
 import type { RbxOverview } from '@monolith/shared';
-import { navigate, useSession } from '@/store';
+import { navigate, useActiveWorkspaceId, useSession } from '@/store';
 import { fmt, mood, pct } from './format';
 import { rbx } from './api';
-import { useRoblox } from './store';
+import { inActiveWorkspace, useRoblox } from './store';
 import './roblox.css';
 
 export function RobloxWidget() {
@@ -12,12 +12,13 @@ export function RobloxWidget() {
   const [ov, setOv] = useState<RbxOverview | null>(null);
   const [state, setState] = useState<'loading' | 'none' | 'ok' | 'off'>('loading');
   const rev = useRoblox((s) => s.rev);
+  const workspace = useActiveWorkspaceId();
   useEffect(() => {
     if (session?.mode !== 'cloud') { setState('off'); return; }
     let live = true;
     void (async () => {
       try {
-        const { games } = await rbx.games();
+        const games = (await rbx.games()).games.filter(inActiveWorkspace);
         const pick = games.find((g) => g.id === useRoblox.getState().gameId) ?? games[0];
         if (!pick) { if (live) setState('none'); return; }
         const o = await rbx.overview(pick.id, '24h');
@@ -25,7 +26,7 @@ export function RobloxWidget() {
       } catch { if (live) setState('off'); }
     })();
     return () => { live = false; };
-  }, [session?.mode, rev]);
+  }, [session?.mode, rev, workspace]);
 
   if (state === 'loading') return <div className="rx-skel" style={{ height: 150 }} />;
   if (state !== 'ok' || !ov) return <div className="empty-mini">

@@ -37,6 +37,27 @@ const HOME: &str = "https://discord.com/app";
 /// WebView2 profile name (hex of these bytes) inside Monolith's user data folder.
 const PROFILE: [u8; 16] = *b"monolith-discord";
 
+/// Each Monolith workspace signs in to Discord separately: Personal (None) keeps [`PROFILE`], a workspace gets
+/// its own WebView2 profile derived from its id. JS sets this before starting and whenever the workspace changes.
+static WORKSPACE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+fn profile() -> [u8; 16] {
+    let Some(ws) = WORKSPACE.read().ok().and_then(|w| w.clone()) else { return PROFILE };
+    // Two FNV-1a 64-bit hashes with different offsets → a stable 16-byte identifier per workspace.
+    let fnv = |seed: u64| {
+        let mut h = seed;
+        for b in b"monolith-discord:".iter().chain(ws.as_bytes()) {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    };
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&fnv(0xcbf29ce484222325).to_le_bytes());
+    out[8..].copy_from_slice(&fnv(0x84222325cbf29ce4).to_le_bytes());
+    out
+}
+
 pub const KV_NOTIFY: &str = "discord.notify";
 
 /// CDP events we subscribe to. Deliberately NOT `Network.requestWillBeSent*` / `webSocketFrameSent`
@@ -72,6 +93,8 @@ pub struct DiscordState {
     seq: AtomicU64,
     act: tokio::sync::Mutex<()>,
     size: parking_lot::Mutex<Option<(u32, u32)>>,
+    /// Bumped per created webview; the background trim loop of an older webview stops when it changes.
+    trim_gen: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -660,6 +683,51 @@ fn offscreen<R: Runtime>(app: &AppHandle<R>) -> tauri::Rect {
     tauri::Rect { position: PhysicalPosition::new(-(w as i32) - 64, 0).into(), size: PhysicalSize::new(w, h).into() }
 }
 
+/// Media hosts the hidden page doesn't need: Monolith's own UI loads avatars, attachments and embeds itself.
+const OFFSCREEN_BLOCK: &[&str] = &[
+    "*://cdn.discordapp.com/*",
+    "*://media.discordapp.net/*",
+    "*://images-ext-*.discordapp.net/*",
+    "*://*.giphy.com/*",
+    "*://*.tenor.com/*",
+];
+
+/// Offscreen: block media downloads and ask Chromium to drop caches. Shown: load everything again.
+async fn offscreen_mode<R: Runtime>(app: &AppHandle<R>, hidden: bool) {
+    let urls: Vec<&str> = if hidden { OFFSCREEN_BLOCK.to_vec() } else { Vec::new() };
+    if let Err(e) = cdp(app, "Network.setBlockedURLs", json!({ "urls": urls })).await {
+        tracing::info!("discord: setBlockedURLs: {e}");
+    }
+    if hidden {
+        let _ = cdp(app, "Memory.simulatePressureNotification", json!({ "level": "critical" })).await;
+    }
+}
+
+/// While the app stays offscreen, nudge Chromium to release memory every 10 minutes (its heap only grows).
+fn start_trim_loop<R: Runtime>(app: &AppHandle<R>) {
+    let gen = state(app).trim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            if state(&app).trim_gen.load(Ordering::SeqCst) != gen || webview(&app).is_none() {
+                break;
+            }
+            if !state(&app).status.lock().visible {
+                let _ = cdp(&app, "Memory.simulatePressureNotification", json!({ "level": "critical" })).await;
+            }
+        }
+    });
+}
+
+/// Offscreen the app only feeds Monolith's own UI: let WebView2 trim its caches and GPU tiles meanwhile.
+fn low_memory<R: Runtime>(w: &Webview<R>, low: bool) {
+    #[cfg(windows)]
+    let _ = w.with_webview(move |pw| unsafe { crate::shell::set_memory_target(&pw, low) });
+    #[cfg(not(windows))]
+    let _ = (w, low);
+}
+
 fn rect(b: Bounds) -> tauri::Rect {
     tauri::Rect {
         position: PhysicalPosition::new(b.x.round() as i32, b.y.round() as i32).into(),
@@ -677,7 +745,7 @@ fn ensure<R: Runtime>(app: &AppHandle<R>) -> AppResult<Webview<R>> {
     let builder = tauri::webview::WebviewBuilder::new(LABEL, WebviewUrl::External("about:blank".parse().s()?))
         // Same WebView2 environment as the main window (args must match), separate profile.
         .additional_browser_args(crate::notify::BROWSER_ARGS)
-        .profile_identifier(PROFILE)
+        .profile_identifier(profile())
         .background_color(tauri::window::Color(7, 7, 7, 255))
         .zoom_hotkeys_enabled(true)
         .on_navigation(move |url| {
@@ -713,15 +781,19 @@ fn ensure<R: Runtime>(app: &AppHandle<R>) -> AppResult<Webview<R>> {
     let w = main.add_child(builder, pos, size).s()?;
     #[cfg(windows)]
     win::install(app, &w);
+    low_memory(&w, true); // starts offscreen
+    start_trim_loop(app);
     // Attach CDP before the app loads so READY and the first REST pages are observed, keep the page
     // "focused" and lifecycle-active, then load the app.
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         for (m, p) in [
-            ("Network.enable", json!({ "maxTotalBufferSize": 64_000_000, "maxResourceBufferSize": 16_000_000 })),
+            // Only REST JSON bodies are read back (getResponseBody); 16 MB total is plenty and caps the renderer's buffer.
+            ("Network.enable", json!({ "maxTotalBufferSize": 16_000_000, "maxResourceBufferSize": 4_000_000 })),
             ("Page.enable", json!({})),
             ("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })),
             ("Page.setWebLifecycleState", json!({ "state": "active" })),
+            ("Network.setBlockedURLs", json!({ "urls": OFFSCREEN_BLOCK })),
             ("Page.navigate", json!({ "url": HOME })),
         ] {
             if let Err(e) = cdp(&app2, m, p).await {
@@ -922,6 +994,8 @@ pub async fn discord_show<R: Runtime>(app: AppHandle<R>, bounds: Bounds) -> AppR
     *st.size.lock() = Some((bounds.width.round().max(320.0) as u32, bounds.height.round().max(240.0) as u32));
     w.set_bounds(rect(bounds)).s()?;
     w.show().s()?;
+    low_memory(&w, false);
+    offscreen_mode(&app, false).await;
     st.status.lock().visible = true;
     emit_status(&app);
     Ok(())
@@ -932,7 +1006,9 @@ pub async fn discord_show<R: Runtime>(app: AppHandle<R>, bounds: Bounds) -> AppR
 pub async fn discord_hide<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
     if let Some(w) = webview(&app) {
         w.set_bounds(offscreen(&app)).s()?;
+        low_memory(&w, true);
         let _ = cdp(&app, "Page.setWebLifecycleState", json!({ "state": "active" })).await;
+        offscreen_mode(&app, true).await;
         state(&app).status.lock().visible = false;
         emit_status(&app);
     }
@@ -1040,12 +1116,33 @@ pub async fn discord_logout<R: Runtime>(app: AppHandle<R>) -> AppResult<()> {
     }
     teardown(&app);
     tokio::time::sleep(Duration::from_millis(400)).await;
-    if let Err(e) = app.remove_profile(PROFILE).await {
+    if let Err(e) = app.remove_profile(profile()).await {
         tracing::info!("discord profile removal: {e}");
     }
     if let Ok(d) = uploads_dir(&app) {
         sweep_uploads(&d, true);
     }
+    emit_status(&app);
+    Ok(())
+}
+
+/// The active Monolith workspace changed: close the running app so the next start uses that workspace's profile.
+#[tauri::command]
+pub async fn discord_set_workspace<R: Runtime>(app: AppHandle<R>, workspace: Option<String>) -> AppResult<()> {
+    if workspace.as_deref().is_some_and(|w| !crate::github::valid_workspace(w)) {
+        return Err("Invalid workspace id.".into());
+    }
+    {
+        let mut cur = WORKSPACE.write().map_err(|_| "Workspace lock poisoned.".to_string())?;
+        if *cur == workspace {
+            return Ok(());
+        }
+        *cur = workspace;
+    }
+    if let Some(w) = webview(&app) {
+        w.close().s()?;
+    }
+    teardown(&app);
     emit_status(&app);
     Ok(())
 }

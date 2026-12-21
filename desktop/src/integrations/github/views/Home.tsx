@@ -13,13 +13,16 @@ import { useGhAuth } from '../auth';
 import { EASE, Empty, ErrorState, GhAvatar, RelTime, Seg, SkeletonRows, Spinner, StateIcon, num } from '../ui';
 import { FilterBar, ItemList, ItemRow } from './Lists';
 import { attempt } from './shared';
+import { onWorkspaceChange, scopedKey } from '@/lib/workspaceScope';
 
 // ── org scope (persisted per device) ───────────────────────────────────────
-const readScope = (): string | null => { try { return localStorage.getItem('gh.scope'); } catch { return null; } };
+const scopeKey = () => scopedKey('gh.scope');
+const readScope = (): string | null => { try { return localStorage.getItem(scopeKey()); } catch { return null; } };
 const useScope = create<{ owner: string | null }>(() => ({ owner: readScope() }));
+onWorkspaceChange(() => useScope.setState({ owner: readScope() }));
 function setScope(owner: string | null) {
   useScope.setState({ owner });
-  try { if (owner) localStorage.setItem('gh.scope', owner); else localStorage.removeItem('gh.scope'); } catch { /* ignore */ }
+  try { if (owner) localStorage.setItem(scopeKey(), owner); else localStorage.removeItem(scopeKey()); } catch { /* ignore */ }
 }
 
 export default function Home({ tab, q }: { tab: HomeTab; q?: string }) {

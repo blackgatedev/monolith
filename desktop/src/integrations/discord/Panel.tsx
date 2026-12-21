@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { isTauri } from '@/lib/bridge';
-import { setUi } from '@/store';
+import { setUi, useActiveWorkspace } from '@/store';
 import { Switch } from '@/ui/Switch';
 import { confirm } from '@/ui/Modal';
 import { useFeature } from '@/lib/features';
@@ -11,6 +11,7 @@ import { loadDiscordPrefs, openDiscord, setDiscordPref, useDiscord } from './sta
 import './discord.css';
 
 export function DiscordPanel() {
+  const workspace = useActiveWorkspace();
   const prefs = useDiscord((s) => s.prefs);
   const signedIn = useDiscord((s) => s.signedIn);
   const allowed = useFeature('discord');
@@ -38,7 +39,7 @@ export function DiscordPanel() {
         <div className="dsp-logo"><DiscordIcon size={18} /></div>
         <div className="dsp-text">
           <h2>Discord</h2>
-          <p>Monolith shows your Discord in its own interface by reading what the official Discord app loads. You sign in to Discord itself; Monolith never sees your password.</p>
+          <p>Monolith shows your Discord in its own interface by reading what the official Discord app loads. You sign in to Discord itself; Monolith never sees your password. Each workspace has its own Discord sign-in; this is <b>{workspace?.name ?? 'Personal'}</b>’s.</p>
         </div>
         {allowed && prefs.enabled && <button className="dsc-btn sm" onClick={() => { setUi({ settingsOpen: false }); openDiscord(); }}>Open</button>}
       </header>

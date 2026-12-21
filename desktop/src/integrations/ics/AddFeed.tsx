@@ -6,10 +6,10 @@ import { format } from 'date-fns';
 import { icons, type LucideIcon } from 'lucide-react';
 import type { CalendarFeed, Color, PageRecord } from '@monolith/shared';
 import { getRoleProperty, redactUrlsIn } from '@monolith/shared';
-import { useSpaces, useStore } from '@/store';
+import { useActiveWorkspaceId, useSpaces, useStore } from '@/store';
 import { FEED_COLORS, type FeedPreview, type SyncResult } from './engine';
 import { feedsOf, importOnce, preview, subscribe } from './sync';
-import { featureAllowedIn } from '@/lib/features';
+import { featureAllowedIn, workspaceOfScope } from '@/lib/features';
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 export function I({ name, size = 15, className }: { name: string; size?: number; className?: string }) {
@@ -21,10 +21,12 @@ export const REFRESH_CHOICES: [number, string][] = [[15, 'Every 15 min'], [30, '
 
 export function useTargetDatabases(mode: CalendarFeed['mode']) {
   const records = useStore((s) => s.records);
+  const ws = useActiveWorkspaceId();
   return useMemo(() => [...records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && !r.isTemplate && r.kind === 'database' && !!r.database
+    && workspaceOfScope(r.spaceId, records) === ws // subscriptions belong to the workspace you're in
     && featureAllowedIn('calendarFeeds', r.spaceId) // workspaces that turned calendar feeds off aren't offered
     && (mode === 'tasks' ? !!getRoleProperty(r.database, 'status') || r.database.properties.some((p) => p.type === 'status') : r.database.properties.some((p) => p.type === 'date')))
-    .sort((a, b) => (a.title || '').localeCompare(b.title || '')), [records, mode]);
+    .sort((a, b) => (a.title || '').localeCompare(b.title || '')), [records, mode, ws]);
 }
 
 export function ColorPicker({ value, onChange }: { value: Color; onChange: (c: Color) => void }) {
@@ -60,7 +62,8 @@ export interface AddFeedProps {
 }
 
 export function AddFeed({ databaseId = null, spaceId = null, compact, onDone, onCancel }: AddFeedProps) {
-  const spaces = useSpaces();
+  const ws = useActiveWorkspaceId();
+  const spaces = useSpaces().filter((sp) => (sp.workspaceId ?? null) === ws);
   const [url, setUrl] = useState('');
   const [pv, setPv] = useState<FeedPreview | null>(null);
   const [busy, setBusy] = useState<null | 'check' | 'sub' | 'once'>(null);

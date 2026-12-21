@@ -1,7 +1,7 @@
 // Settings → Integrations → GitHub: account, scopes, sign out (or the sign-in options).
 import { useEffect } from 'react';
 import { ArrowUpRight, LogOut } from 'lucide-react';
-import { setUi } from '@/store';
+import { setUi, useActiveWorkspace } from '@/store';
 import { bridge } from '@/lib/bridge';
 import { confirm } from '@/ui/Modal';
 import { initGitHubAuth, signOutGitHub, useGhAuth } from './auth';
@@ -11,6 +11,7 @@ import { GhAvatar, GitHubMark } from './ui';
 import './github.css';
 
 export function GitHubPanel() {
+  const workspace = useActiveWorkspace();
   const { status, viewer, scopes, demo } = useGhAuth();
   useEffect(() => { void initGitHubAuth(); }, []);
   const out = async () => {
@@ -22,7 +23,7 @@ export function GitHubPanel() {
         <div className="ghp-logo"><GitHubMark size={18} /></div>
         <div className="ghp-text">
           <h2>GitHub</h2>
-          <p>Review pull requests, triage issues, browse code and follow Actions runs inside Monolith.</p>
+          <p>Review pull requests, triage issues, browse code and follow Actions runs inside Monolith. Each workspace signs in separately; this is <b>{workspace?.name ?? 'Personal'}</b>’s account.</p>
         </div>
       </header>
       {status === 'signedIn' ? (

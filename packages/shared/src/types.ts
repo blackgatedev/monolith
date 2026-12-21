@@ -285,6 +285,8 @@ export interface SettingsRecord extends RecordBase {
   /** Database row-creation target for Quick Capture. */
   inboxDatabaseId: ID | null;
   google: { calendarDatabaseId: ID | null; calendarIds: string[] } ;
+  /** Google Calendar setup for each workspace (`google` is Personal's). */
+  workspaceGoogle?: Record<ID, { calendarDatabaseId: ID | null; calendarIds: string[] }>;
   notifications?: NotificationPrefs;
   /** ICS/iCal/webcal subscriptions. Synced with the settings record so every device shares them. */
   calendarFeeds?: CalendarFeed[];

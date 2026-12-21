@@ -5,7 +5,8 @@ import { formatDistanceToNowStrict } from 'date-fns';
 import type { CalendarFeed, PageRecord } from '@monolith/shared';
 import { redactFeedUrl } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
-import { navigate, setUi, useSettings, useStore } from '@/store';
+import { navigate, setUi, useActiveWorkspaceId, useSettings, useStore } from '@/store';
+import { workspaceOfScope } from '@/lib/features';
 import { Modal } from '@/ui/Modal';
 import { toast } from '@/ui/Toast';
 import { AddFeed, ColorPicker, EASE, I, REFRESH_CHOICES, Seg } from './AddFeed';
@@ -15,7 +16,13 @@ import './ics.css';
 
 export function CalendarFeedsPanel() {
   const settings = useSettings();
-  const feeds = settings?.calendarFeeds ?? [];
+  const ws = useActiveWorkspaceId();
+  const records = useStore((s) => s.records);
+  // Each workspace lists only its own subscriptions: a feed belongs to its target database's (or chosen space's) workspace.
+  const feeds = (settings?.calendarFeeds ?? []).filter((f) => {
+    const scope = (f.targetDatabaseId && records.get(f.targetDatabaseId)?.spaceId) || f.spaceId;
+    return (scope ? workspaceOfScope(scope, records) : null) === ws;
+  });
   const [adding, setAdding] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 20_000); return () => clearInterval(t); }, []);

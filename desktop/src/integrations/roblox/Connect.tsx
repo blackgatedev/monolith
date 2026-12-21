@@ -38,8 +38,8 @@ export function Connect({ offline, error, onDemo, onCancel, onConnected }: { off
   const [show, setShow] = useState(false);
   const [check, setCheck] = useState<KeyCheckRes | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [share, setShare] = useState<boolean>(!!activeWs);
-  const [shareWs, setShareWs] = useState<string>(activeWs ?? wsList[0]?.[0] ?? '');
+  // Games connect to the workspace you're in; Personal means only you.
+  const share = !!activeWs, shareWs = activeWs ?? '';
   const [manual, setManual] = useState(false);
   const [universe, setUniverse] = useState('');
   const [busy, setBusy] = useState<'check' | 'connect' | null>(null);
@@ -159,12 +159,9 @@ export function Connect({ offline, error, onDemo, onCancel, onConnected }: { off
               </button>
             </li>;
           })}</ul>
-          {wsList.length > 0 && <label className="rx-share">
-            <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} />
-            <span className="rx-share-box"><Check size={12} /></span>
-            <span className="rx-share-text"><b>Share with {wsList.length > 1 ? 'a workspace' : wsName}</b><small>Everyone in {wsName ?? 'the workspace'} sees these games, insights and alerts. The key stays encrypted on the server; nobody else needs it.</small></span>
-            {wsList.length > 1 && share && <select value={shareWs} onChange={(e) => setShareWs(e.target.value)} onClick={(e) => e.stopPropagation()}>{wsList.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>}
-          </label>}
+          <p className="rx-foot">{share
+            ? <>Connecting to <b>{wsName ?? 'this workspace'}</b>. Everyone in it sees these games, insights and alerts; the key stays encrypted on the server.</>
+            : <>Connecting to <b>Personal</b>. Only you see these games. Switch workspace first to connect them somewhere else.</>}</p>
           <div className="rx-connect-foot">
             <button type="button" className="rx-go" disabled={busy !== null || picked.size === 0} onClick={() => void connect()}>
               {busy === 'connect' ? progress || 'Connecting…' : picked.size > 1 ? `Connect ${picked.size} games` : 'Connect game'}

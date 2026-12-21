@@ -183,6 +183,10 @@ export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'ta
   if (!t) { navigate({ name: 'inbox' }); return; }
   if (t.robloxGameId) {
     const { useRoblox } = await import('@/integrations/roblox/store');
+    // Open the game in the workspace it belongs to.
+    const [{ rbx }, { workspaceOfScope }] = await Promise.all([import('@/integrations/roblox/api'), import('@/lib/features')]);
+    const g = (await rbx.games().catch(() => null))?.games.find((x) => x.id === t.robloxGameId);
+    if (g) switchWorkspace(workspaceOfScope(g.scope), { silent: true });
     useRoblox.setState({ gameId: t.robloxGameId, focusInsight: t.robloxInsightId ?? null, overview: null });
     navigate({ name: 'roblox', insight: t.robloxInsightId });
     return;
