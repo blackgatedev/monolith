@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Clapperboard, Gamepad2, Plus, RefreshCw, Settings2, Sparkles } from 'lucide-react';
 import type { Kpi, RbxGame, RbxOverview, RbxPoint, RbxRange } from '@monolith/shared';
 import { RBX_RANGE_MS } from '@monolith/shared';
-import { useSession } from '@/store';
+import { useActiveWorkspaceId, useSession } from '@/store';
 import { Menu, Popover } from '@/ui/Popover';
 import { toast } from '@/ui/Toast';
 import { Attention, TopPriority, WhatsWorking } from './Attention';
@@ -16,16 +16,17 @@ import { AVAILABILITY_TEXT, ago, day, fmt, hour, mood, pct, until } from './form
 import { beforeAfter, githubMarkers, versionMarkers } from './links';
 import { BehaviorSection, GrowthSection, MoneySection, PlayersSection, StabilitySection } from './Sections';
 import { AdsSection } from './Ads';
+import { ProfitSection } from './Profit';
 import { GameSettings } from './Settings';
 import { Showcase } from './Showcase';
 import { StudField } from './StudField';
 import { isDemo, rbx, useDemoBackend } from './api';
-import { loadGames, loadOverview, selectGame, setRange, useRoblox } from './store';
+import { loadGames, loadOverview, resetForWorkspace, selectGame, setRange, useRoblox } from './store';
 import './roblox.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const RANGES: { id: RbxRange; label: string }[] = [{ id: '24h', label: '24h' }, { id: '7d', label: '7 days' }, { id: '28d', label: '28 days' }, { id: '90d', label: '90 days' }, { id: '365d', label: 'Year' }];
-const SECTIONS = [['money', 'Money'], ['players', 'Players'], ['growth', 'Growth'], ['ads', 'Ads'], ['stability', 'Stability'], ['behavior', 'Behavior']] as const;
+const SECTIONS = [['money', 'Money'], ['players', 'Players'], ['growth', 'Growth'], ['ads', 'Ads'], ['profit', 'Profit'], ['stability', 'Stability'], ['behavior', 'Behavior']] as const;
 
 export default function RobloxView({ insight }: { insight?: string }) {
   const session = useSession();
@@ -35,7 +36,8 @@ export default function RobloxView({ insight }: { insight?: string }) {
   const [adding, setAdding] = useState(false);
 
   useEffect(() => { if (insight) useRoblox.setState({ focusInsight: insight }); }, [insight]);
-  useEffect(() => { if (cloud || demo) void loadGames(); }, [cloud, demo]);
+  const workspace = useActiveWorkspaceId();
+  useEffect(() => { resetForWorkspace(); if (cloud || demo) void loadGames(); }, [cloud, demo, workspace]);
 
   const game = games.find((g) => g.id === gameId) ?? null;
   const startDemo = async () => { await useDemoBackend(); setDemo(true); };
@@ -82,6 +84,7 @@ function Dashboard({ game, onAdd }: { game: RbxGame; onAdd: () => void }) {
       <PlayersSection game={game} range={range} markers={markers} />
       <GrowthSection game={game} range={range} />
       <AdsSection game={game} range={range} />
+      <ProfitSection game={game} range={range} />
       <StabilitySection game={game} versions={ov.versions} markers={markers} watch={ov.releaseWatch} />
       <BehaviorSection game={game} range={range} />
       <footer className="rx-foot-note">

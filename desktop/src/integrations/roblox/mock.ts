@@ -87,7 +87,7 @@ function value(metric: string, t: number, g: RbxGranularity, dims: Record<string
   const plat = dims.Platform;
   const src = dims.AcquisitionSource ?? dims.FirstPlayAcquisitionSource;
   const country = dims.Country;
-  const cShare = country ? (COUNTRIES as Record<string, number>)[country] ?? 0.02 : 1;
+  const cShare = country ? (COUNTRIES as Record<string, number>)[country === 'US' ? 'United States' : country] ?? 0.02 : 1;
   const hourly = g === 'hour';
   const hourShape = hourly ? DIURNAL[new Date(t).getUTCHours()]! / 16.5 : 1;
   switch (metric) {
@@ -100,7 +100,8 @@ function value(metric: string, t: number, g: RbxGranularity, dims: Record<string
     case 'PeakConcurrentPlayers': return dau(d, plat) * 0.11 * (hourly ? DIURNAL[new Date(t).getUTCHours()]! : 1.05) * noise('ccu' + t, 0.03);
     case 'DailyRevenue': {
       const brazilLow = country === 'Brazil' ? 0.35 : 1;
-      return dau(d, plat) * conv(d) * arppu(d) * cShare * brazilLow * (plat === 'Mobile' && d >= V142 ? 0.92 : 1);
+      const o18 = dims.UserO18Eligibility ? (dims.UserO18Eligibility === 'Eligible' ? (country ? 0.42 : 0.24) : country ? 0.58 : 0.76) : 1;
+      return dau(d, plat) * conv(d) * arppu(d) * cShare * brazilLow * o18 * (plat === 'Mobile' && d >= V142 ? 0.92 : 1);
     }
     case 'ItemMonetizationRevenue': {
       const day = dau(d) * conv(d) * arppu(d) * 0.97;
@@ -137,7 +138,7 @@ function value(metric: string, t: number, g: RbxGranularity, dims: Record<string
 }
 
 const METRICS: MetricDef[] = [
-  m('DailyRevenue', 'Revenue', 'Robux earned per day from all sources.', 'monetization', 'robux', 'up', ['day', 'week', 'month'], ['Platform', 'Country', 'RevenueSource']),
+  m('DailyRevenue', 'Revenue', 'Robux earned per day from all sources.', 'monetization', 'robux', 'up', ['day', 'week', 'month'], ['Platform', 'Country', 'RevenueSource', 'UserO18Eligibility']),
   m('ItemMonetizationRevenue', 'Robux spent (realtime)', 'Robux spent on your passes and products, by hour.', 'monetization', 'robux', 'up', ['hour', 'day', 'none'], ['ProductKey', 'ProductType']),
   m('PayingUsers', 'Paying players', 'Players who spent Robux that day.', 'monetization', 'users', 'up', ['day'], ['Platform', 'Country']),
   m('PayingUsersCVR', 'Payer conversion', 'Share of daily players who spent Robux.', 'monetization', 'ratio', 'up', ['day'], ['Platform', 'Country']),
@@ -593,7 +594,7 @@ function seriesFor(q: SeriesQuery): RbxSeries[] {
     if (!q.breakdown) return [{ metric, granularity: q.granularity, dims: q.filter ?? {}, points: points(metric, q.granularity, q.from, q.to, q.filter ?? {}), availability: 'ok' as const }];
     if (!md.breakdowns.includes(q.breakdown)) return [{ metric, granularity: q.granularity, dims: {}, points: [], availability: 'unsupported' as const, detail: `Roblox doesn’t break ${md.label} down by ${q.breakdown}.` }];
     const values = q.breakdown === 'Platform' ? Object.keys(PLATFORMS) : q.breakdown === 'AcquisitionSource' || q.breakdown === 'FirstPlayAcquisitionSource' ? Object.keys(SOURCES) : q.breakdown === 'Country' ? Object.keys(COUNTRIES)
-      : q.breakdown === 'ProductKey' ? PRODUCTS.map((p) => p.key) : [];
+      : q.breakdown === 'ProductKey' ? PRODUCTS.map((p) => p.key) : q.breakdown === 'UserO18Eligibility' ? ['Eligible', 'Ineligible'] : [];
     return values.map((v) => ({ metric, granularity: q.granularity, dims: { ...q.filter, [q.breakdown!]: v }, points: points(metric, q.granularity, q.from, q.to, { ...q.filter, [q.breakdown!]: v }), availability: 'ok' as const }));
   });
 }

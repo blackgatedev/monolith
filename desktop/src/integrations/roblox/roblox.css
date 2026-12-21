@@ -1013,3 +1013,16 @@
   .rx-ad-row { grid-template-columns: minmax(150px, 2fr) repeat(3, minmax(52px, 1fr)) 84px; }
   .rx-ad-row > span:nth-child(4), .rx-ad-row > span:nth-child(5), .rx-ad-row > span:nth-child(6) { display: none; }
 }
+
+/* Profit */
+.rx-profit-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.rx-profit-kpis > div { padding: 14px 16px; border-radius: 12px; background: #ffffff06; border: 1px solid #ffffff0d; display: grid; gap: 4px; }
+.rx-profit-kpis span { color: var(--text-4); font: 600 9.5px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; }
+.rx-profit-kpis b { font: 650 20px var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.rx-profit-kpis small { color: var(--text-3); font-size: var(--fs-xs); }
+.rx-profit-kpis [data-mood='good'] b { color: var(--ok); }
+.rx-profit-kpis [data-mood='bad'] b { color: #ff8a8a; }
+.rx-profit-foot { margin-top: 12px; }
+.rx-profit-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-xs); cursor: pointer; }
+.rx-profit-toggle input { accent-color: var(--ok); }
+@media (max-width: 760px) { .rx-profit-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

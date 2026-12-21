@@ -54,6 +54,10 @@ function plan(daily: boolean, place: string | null) {
       IsNewUser: 'true',
     });
     add('ForwardD1Retention ForwardD7Retention ForwardD30Retention', 'day', ['FirstPlayAcquisitionSource'], 90);
+    // Profit view: the U.S. 18+ DevEx rate applies to verified-18+ U.S. spend, so split revenue by eligibility,
+    // US-only first (exact) and game-wide as the fallback when Roblox rejects the Country filter.
+    add('DailyRevenue', 'day', ['UserO18Eligibility'], 400, { Country: 'US' });
+    add('DailyRevenue', 'day', ['UserO18Eligibility'], 400);
     add('TotalSessionsEndedInBucket', 'day', ['SessionTimeBucket'], 42);
     // Roblox caps cohort queries: 10 days for daily cohorts; 8 weeks verified for weekly.
     add('DailyCohortRetention', 'day', ['CohortDay'], 10);

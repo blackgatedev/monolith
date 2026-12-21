@@ -50,6 +50,7 @@ const groups: Record<string, string[]> = {
   Platform: ['Phone', 'Computer'],
   Country: ['US', 'BR'],
   AgeGroupV2: ['13-17', '18+'],
+  UserO18Eligibility: ['Eligible', 'Ineligible'],
   ProductType: ['GamePass', 'DeveloperProduct'],
   IsNewUser: ['true', 'false'],
   AdId: Array.from({ length: 30 }, (_, i) => (i < 15 ? 'summer' : 'spring') + (i % 15)),
@@ -221,6 +222,7 @@ export function fake(path: string, b: any, instrumented = true) {
           }
           if (m === 'DailyRevenue' && d.Platform) v *= phone ? (recent ? 0.5 : 0.6) : 0.4;
           if (m === 'DailyRevenue' && (d.Country || d.AgeGroupV2)) v *= 0.5;
+          if (m === 'DailyRevenue' && d.UserO18Eligibility) v *= d.UserO18Eligibility === 'Eligible' ? (d.Country ? 0.4 : 0.3) : d.Country ? 0.6 : 0.7;
           if (recent && m === 'PayingUsers') v *= 0.7;
           if (recent && m === 'AverageRevenuePerPayingUser') v /= 0.7;
           if (m === 'RFYPlayThroughRate' && (age <= 2 || (age > 42 && (age - 1) % 21 < 9))) v *= 0.65;
