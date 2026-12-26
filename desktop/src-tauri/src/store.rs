@@ -1,5 +1,5 @@
 //! Local record store: SQLite (WAL) with an FTS5 index over pages.
-//! Semantics mirror `desktop/src/lib/bridge.mock.ts` (see CONTRACT.md "Local store").
+//! Semantics mirror `desktop/src/lib/bridge.browser.ts` (see CONTRACT.md "Local store").
 
 use crate::util::{now_ms, AppResult, S};
 use parking_lot::{Mutex, RwLock};

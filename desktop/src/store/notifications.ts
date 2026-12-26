@@ -110,9 +110,11 @@ async function deliver(n: AppNotification) {
   if (n.kind.startsWith('ai.') && p.aiActivity === 'off' && n.kind !== 'ai.needsInput') return;
   // The desktop popup shows whether or not Monolith is focused. The in-app toast is only the fallback
   // when desktop popups are off, in quiet hours, or in the browser mock.
-  const popup = bridge.kind !== 'mock' && p.desktop && !inQuietHours(p.quietHours);
+  const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
+  const browserPopup = bridge.kind === 'web' && typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' && !!navigator.serviceWorker?.controller && !(focused && p.respectFocusAssist);
+  const popup = (bridge.kind === 'tauri' || browserPopup) && p.desktop && !inQuietHours(p.quietHours);
   if (!popup) {
-    const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
     if (!p.inApp || !focused) return;
     const { toast } = await import('@/ui/Toast');
     toast.notice({
@@ -206,7 +208,10 @@ export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'ta
 /** Wire desktop popup clicks to navigation. Call once from the shell. */
 export function listenNotifyClicks() {
   return bridge.notify.onClick((e) => {
-    if (e.id.startsWith('discord-')) { void import('@/integrations/discord/controller').then((m) => m.openNotification(e.id)); return; }
+    if (e.id.startsWith('discord-')) {
+      if (bridge.kind !== 'web') void import('@/integrations/discord/controller').then((m) => m.openNotification(e.id));
+      return;
+    }
     void openNotificationTarget({ id: e.id, target: e.target, kind: 'mention' });
   });
 }
@@ -226,7 +231,7 @@ export async function sendTestNotification(sample: TestSample = 'ai', game?: { n
   const id = `local-test-${Date.now()}`;
   const p = notificationPrefs();
   const { toast } = await import('@/ui/Toast');
-  if (bridge.kind === 'tauri' && p.desktop) {
+  if (bridge.kind !== 'mock' && p.desktop) {
     const r = await bridge.notify.show({ id, title: spec.title, body: spec.body, agentLabel: spec.agentLabel, iconUrl: spec.iconUrl, accent: spec.accent, sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
     if (r.shown) return;
     toast('The desktop popup was suppressed');

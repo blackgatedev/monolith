@@ -1,7 +1,9 @@
 // Google OAuth for installed apps: loopback redirect + PKCE (RFC 7636).
 // Refresh token → OS keyring (bridge.secrets). Access token → memory; metadata → kv.
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { scopedKey } from '@/lib/workspaceScope';
+import { getState } from '@/store';
+import { requestGoogleToken, revokeGoogleToken } from './auth.web';
 
 export const SCOPE = 'https://www.googleapis.com/auth/calendar';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -26,6 +28,7 @@ export interface ClientConfig { clientId: string; clientSecret: string | null; f
 export async function getClient(): Promise<ClientConfig> {
   const saved = await bridge.kv.get<{ clientId?: string }>(K.client);
   const envId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '';
+  if (isWeb) return { clientId: saved?.clientId || envId, clientSecret: null, fromEnv: !saved?.clientId && !!envId };
   const envSecret = (import.meta.env.VITE_GOOGLE_CLIENT_SECRET as string | undefined) ?? null;
   const secret = (await bridge.secrets.get(K.secret).catch(() => null)) ?? envSecret;
   const clientId = saved?.clientId?.trim() || envId;
@@ -42,7 +45,11 @@ const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replac
 function randomString(n = 48) { return b64url(crypto.getRandomValues(new Uint8Array(n))); }
 async function challengeOf(verifier: string) { return b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))); }
 
-let access: { token: string; expiresAt: number } | null = null;
+type AccessToken = { token: string; expiresAt: number };
+let access: AccessToken | null = null;
+const webAccess = new Map<string, AccessToken>();
+const webKey = () => JSON.stringify([getState().session?.serverUrl, getState().session?.user.id, K.token]);
+export function clearWebGoogleAccess() { webAccess.clear(); }
 
 interface TokenResponse { access_token: string; expires_in: number; refresh_token?: string; scope?: string; error?: string; error_description?: string }
 
@@ -56,7 +63,17 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
 export class AuthError extends Error { constructor(msg: string, readonly revoked = false) { super(msg); } }
 
 /** Full interactive sign-in. Resolves once tokens are stored. */
-export async function connect(): Promise<void> {
+export async function connect(webClientId?: string): Promise<void> {
+  if (isWeb) {
+    const key = webKey();
+    const clientId = webClientId?.trim();
+    if (!clientId) throw new AuthError('Add your web OAuth client ID first.');
+    const token = await requestGoogleToken(clientId, SCOPE);
+    if (key !== webKey()) throw new AuthError('The active workspace changed. Connect again.');
+    webAccess.set(key, token);
+    await saveClient(clientId, '');
+    return;
+  }
   const { clientId, clientSecret } = await getClient();
   if (!clientId) throw new AuthError('Add your OAuth client ID first.');
   const verifier = randomString(48);
@@ -77,11 +94,19 @@ export async function connect(): Promise<void> {
 }
 
 export async function isConnected(): Promise<boolean> {
+  if (isWeb) return (webAccess.get(webKey())?.expiresAt ?? 0) > Date.now();
   return !!(await bridge.secrets.get(K.refresh).catch(() => null));
 }
 
 /** Valid access token (refreshes when within 60 s of expiry). */
 export async function getAccessToken(force = false): Promise<string> {
+  if (isWeb) {
+    const key = webKey();
+    const current = webAccess.get(key);
+    if (!force && current && current.expiresAt > Date.now()) return current.token;
+    webAccess.delete(key);
+    throw new AuthError('Reconnect Google Calendar to resume sync.', true);
+  }
   if (!force && access && access.expiresAt - 60_000 > Date.now()) return access.token;
   const refresh = await bridge.secrets.get(K.refresh);
   if (!refresh) throw new AuthError('Not connected', true);
@@ -95,6 +120,13 @@ export async function getAccessToken(force = false): Promise<string> {
 }
 
 export async function disconnect(): Promise<void> {
+  if (isWeb) {
+    const key = webKey();
+    const token = webAccess.get(key);
+    if (token) revokeGoogleToken(token.token);
+    webAccess.delete(key);
+    return;
+  }
   const refresh = await bridge.secrets.get(K.refresh).catch(() => null);
   if (refresh) fetch(`${REVOKE_URL}?token=${encodeURIComponent(refresh)}`, { method: 'POST' }).catch(() => {});
   access = null;

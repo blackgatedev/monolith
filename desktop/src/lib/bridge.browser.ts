@@ -1,15 +1,16 @@
-// In-browser mock of the native bridge so the UI runs under plain `vite` (no Rust).
-// Persists to IndexedDB. Semantics MUST match src-tauri (see CONTRACT.md §Local store).
+// IndexedDB implementation of the shared bridge for the web app and desktop preview.
 import type {
   AnyRecord, AssetRecord, BackupInfo, DbChangeEvent, DbQuery, McpStatus, MonolithBridge, Mutation, OutboxEntry, Session,
 } from '@monolith/shared';
 import { webFetchIcs } from './icsFetch.web';
 import { createMockOneDrive } from './onedrive.mock';
+import type { BrowserSnapshot, DocRow } from './webBackup';
 
-const DB_NAME = 'monolith-mock';
-function idb(): Promise<IDBDatabase> {
+const web = import.meta.env.MODE === 'web';
+const DB_NAME = web ? 'monolith-web' : 'monolith-mock';
+function idb(name: string): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 2);
+    const r = indexedDB.open(name, 2);
     r.onupgradeneeded = () => {
       const d = r.result;
       for (const [name, opts] of [['records', { keyPath: 'id' }], ['outbox', { keyPath: 'mid' }], ['kv'], ['assets'], ['backups'], ['ydocs']] as [string, IDBObjectStoreParameters?][]) {
@@ -20,15 +21,46 @@ function idb(): Promise<IDBDatabase> {
     r.onerror = () => rej(r.error);
   });
 }
-const dbp = idb();
-async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
-  const d = await dbp;
-  return new Promise((res, rej) => {
-    const t = d.transaction(store, mode);
-    const req = fn(t.objectStore(store));
-    t.oncomplete = () => res(req ? (req.result as T) : (undefined as T));
-    t.onerror = () => rej(t.error);
+const preferences = idb(DB_NAME);
+let profile: { name: string; db: Promise<IDBDatabase> } | undefined;
+function selectProfile(session: Session | null) {
+  const name = session?.mode === 'cloud' ? JSON.stringify([session.serverUrl, session.user.id]) : session ? 'local' : '';
+  if (profile?.name === name) return;
+  if (profile && profile.db !== preferences) void profile.db.then((db) => db.close(), () => {});
+  profile = { name, db: name ? idb(`${DB_NAME}:${name}`) : preferences };
+  mem = null;
+  for (const url of assetUrls.values()) URL.revokeObjectURL(url);
+  assetUrls.clear();
+}
+
+async function transaction<T>(stores: string[], mode: IDBTransactionMode, run: (t: IDBTransaction) => Promise<T> | T, database = profile?.db ?? preferences): Promise<T> {
+  const d = await database;
+  const t = d.transaction(stores, mode);
+  const done = new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onabort = () => reject(t.error ?? new Error('Browser storage transaction aborted'));
   });
+  try {
+    const [result] = await Promise.all([run(t), done]);
+    return result;
+  } catch (error) {
+    try { t.abort(); } catch { /* already closed */ }
+    throw error;
+  }
+}
+
+function request<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((res, rej) => {
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+}
+
+function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void, database?: Promise<IDBDatabase>): Promise<T> {
+  return transaction([store], mode, (t) => {
+    const req = fn(t.objectStore(store));
+    return req ? request(req) : undefined as T;
+  }, database);
 }
 
 // in-memory mirror for speed
@@ -48,19 +80,17 @@ function emit(records: AnyRecord[], source: DbChangeEvent['source']) {
   listeners.forEach((l) => l(e));
 }
 
-async function isCloud(rec: AnyRecord): Promise<boolean> {
+function isCloud(rec: AnyRecord, records: Map<string, AnyRecord>, session: Session | null): boolean {
   // `user:` and `ws:` (workspace records + their assets) scopes only exist on the server: cloud whenever the session is
   if (rec.spaceId.startsWith('user:') || rec.spaceId.startsWith('ws:')) {
-    const s = (await kvGet<Session>('session'));
-    return s?.mode === 'cloud';
+    return session?.mode === 'cloud';
   }
-  const m = await all();
-  const space = m.get(rec.spaceId) as AnyRecord | undefined;
+  const space = records.get(rec.spaceId);
   return !!space && space.type === 'space' && space.storage === 'cloud';
 }
 
 async function kvGet<T>(key: string): Promise<T | null> {
-  const v = await tx<T | undefined>('kv', 'readonly', (s) => s.get(key));
+  const v = await tx<T | undefined>('kv', 'readonly', (s) => s.get(key), web && key === 'session' ? preferences : undefined);
   return v ?? null;
 }
 
@@ -80,16 +110,60 @@ function sniffMime(b: Uint8Array): string {
 }
 
 // Yjs page state: one IndexedDB value per page = its rows (same semantics as the Rust `ydocs` table).
-type DocRowM = { id: number; data: string; dirty: boolean };
-let docSeq = 0;
+type DocRowM = DocRow;
 const docRows = async (pageId: string) => (await tx<DocRowM[] | undefined>('ydocs', 'readonly', (s) => s.get(pageId))) ?? [];
 const putDocRows = (pageId: string, rows: DocRowM[]) => tx('ydocs', 'readwrite', (s) => { if (rows.length) s.put(rows, pageId); else s.delete(pageId); });
-async function nextDocId() {
-  if (!docSeq) {
-    const all = await tx<DocRowM[][]>('ydocs', 'readonly', (s) => s.getAll());
-    docSeq = Math.max(0, ...all.flat().map((r) => r.id));
+function writeDoc<T>(pageId: string, change: (rows: DocRowM[]) => [DocRowM[], T]): Promise<T> {
+  return transaction(['ydocs'], 'readwrite', async (t) => {
+    const store = t.objectStore('ydocs');
+    const [rows, result] = change((await request<DocRowM[] | undefined>(store.get(pageId))) ?? []);
+    store.put(rows, pageId);
+    return result;
+  });
+}
+const nextDocId = (rows: DocRowM[]) => rows.reduce((last, row) => Math.max(last, row.id), 0) + 1;
+
+const snapshotStores = ['records', 'ydocs', 'assets', 'outbox'];
+interface WebBackup extends BrowserSnapshot { info: BackupInfo; outbox: OutboxEntry[] }
+
+async function snapshot(t: IDBTransaction, kind: BackupInfo['kind']): Promise<WebBackup> {
+  const docs = t.objectStore('ydocs');
+  const assets = t.objectStore('assets');
+  const [records, pageIds, rows, assetIds, blobs, outbox] = await Promise.all([
+    request<AnyRecord[]>(t.objectStore('records').getAll()),
+    request(docs.getAllKeys()), request<DocRow[][]>(docs.getAll()),
+    request(assets.getAllKeys()), request<Blob[]>(assets.getAll()),
+    request<OutboxEntry[]>(t.objectStore('outbox').getAll()),
+  ]);
+  const info: BackupInfo = {
+    id: crypto.randomUUID(), createdAt: Date.now(), kind,
+    records: records.length, assets: blobs.length, spaceIds: [...new Set(records.map((r) => r.spaceId))],
+    bytes: new Blob([JSON.stringify([records, rows])]).size + blobs.reduce((n, blob) => n + blob.size, 0),
+  };
+  return { info, records, docs: pageIds.map((id, i) => [String(id), rows[i]!]), assets: assetIds.map((id, i) => [String(id), blobs[i]!]), outbox };
+}
+
+function writeSnapshot(t: IDBTransaction, backup: BrowserSnapshot, outbox?: OutboxEntry[]) {
+  const records = t.objectStore('records');
+  const docs = t.objectStore('ydocs');
+  const assets = t.objectStore('assets');
+  if (outbox) {
+    for (const store of snapshotStores) t.objectStore(store).clear();
+    for (const entry of outbox) t.objectStore('outbox').put(entry);
   }
-  return ++docSeq;
+  for (const record of backup.records) {
+    records.put(record);
+    if (!outbox && record.type === 'page') docs.delete(record.id);
+  }
+  for (const [id, rows] of backup.docs) docs.put(rows, id);
+  for (const [id, blob] of backup.assets) assets.put(blob, id);
+}
+
+function resetAfterRestore() {
+  mem = null;
+  for (const url of assetUrls.values()) URL.revokeObjectURL(url);
+  assetUrls.clear();
+  emit([], 'restore');
 }
 async function allDocRows(): Promise<[string, string, boolean][]> {
   const keys = await tx<IDBValidKey[]>('ydocs', 'readonly', (s) => s.getAllKeys());
@@ -98,12 +172,22 @@ async function allDocRows(): Promise<[string, string, boolean][]> {
   return out.sort((a, b) => a[3] - b[3]).map(([p, d, x]) => [p, d, x]);
 }
 
-export function createMockBridge(): MonolithBridge {
-  return {
-    kind: 'mock',
+export function createBrowserBridge(web: boolean): MonolithBridge {
+  const browser: MonolithBridge = {
+    kind: web ? 'web' : 'mock',
     // Browser fetch: only works for feeds that send CORS headers (most don't); the desktop app fetches via Rust.
     calendar: { fetchIcs: (r) => webFetchIcs(r) },
-    onedrive: createMockOneDrive(),
+    onedrive: web ? {
+      async roots() { return []; },
+      async list() { return []; },
+      async stat() { throw new Error('OneDrive requires the desktop app'); },
+      async read() { throw new Error('OneDrive requires the desktop app'); },
+      async write() { throw new Error('OneDrive requires the desktop app'); },
+      async watch() { return 0; },
+      onChange() { return () => {}; },
+      async reveal() { throw new Error('OneDrive requires the desktop app'); },
+      async open() { throw new Error('OneDrive requires the desktop app'); },
+    } : createMockOneDrive(),
     db: {
       async query(q: DbQuery) {
         const m = await all();
@@ -120,34 +204,48 @@ export function createMockBridge(): MonolithBridge {
       },
       async get(id) { return (await all()).get(id) ?? null; },
       async mutate(muts: Mutation[], source = 'local') {
-        const m = await all();
-        const changed: AnyRecord[] = [];
-        const outbox: OutboxEntry[] = [];
-        for (const mu of muts) {
-          const prev = m.get(mu.id);
-          const next = { ...(prev ?? {}), ...mu.patch, id: mu.id, type: mu.type, spaceId: mu.spaceId, updatedAt: mu.ts } as AnyRecord;
-          if (!prev) { next.createdAt ??= mu.ts; next.seq ??= 0; next.deleted ??= false; }
-          m.set(next.id, next);
-          changed.push(next);
-          if (await isCloud(next)) outbox.push({ ...mu, attempts: 0, queuedAt: Date.now() });
-        }
-        await tx('records', 'readwrite', (s) => { changed.forEach((r) => s.put(r)); });
-        if (outbox.length) await tx('outbox', 'readwrite', (s) => { outbox.forEach((o) => s.put(o)); });
+        const database = profile?.db ?? preferences;
+        const session = await kvGet<Session>('session');
+        const changed = await transaction(['records', 'outbox'], 'readwrite', async (t) => {
+          const store = t.objectStore('records');
+          const queue = t.objectStore('outbox');
+          const touched: AnyRecord[] = [];
+          const scopes = new Map<string, AnyRecord>();
+          for (const mu of muts) {
+            const prev = await request<AnyRecord | undefined>(store.get(mu.id));
+            const next = { ...(prev ?? {}), ...mu.patch, id: mu.id, type: mu.type, spaceId: mu.spaceId, updatedAt: mu.ts } as AnyRecord;
+            if (!prev) { next.createdAt ??= mu.ts; next.seq ??= 0; next.deleted ??= false; }
+            if (next.type === 'space') scopes.set(next.id, next);
+            if (!scopes.has(next.spaceId) && !next.spaceId.startsWith('user:') && !next.spaceId.startsWith('ws:')) {
+              const scope = await request<AnyRecord | undefined>(store.get(next.spaceId));
+              if (scope) scopes.set(scope.id, scope);
+            }
+            store.put(next);
+            touched.push(next);
+            if (isCloud(next, scopes, session)) queue.put({ ...mu, attempts: 0, queuedAt: Date.now() } satisfies OutboxEntry);
+          }
+          return touched;
+        }, database);
+        if (database !== (profile?.db ?? preferences)) return changed;
+        if (mem) for (const record of changed) mem.set(record.id, record);
         emit(changed, source);
         return changed;
       },
       async applyRemote(records) {
-        const m = await all();
-        const pending = await tx<OutboxEntry[]>('outbox', 'readonly', (s) => s.getAll());
-        const out: AnyRecord[] = [];
-        for (const r of records) {
-          let rec = r;
-          // rebase: re-apply un-acked local patches on top of server state
-          for (const p of pending) if (p.id === r.id) rec = { ...rec, ...p.patch } as AnyRecord;
-          m.set(rec.id, rec);
-          out.push(rec);
-        }
-        await tx('records', 'readwrite', (s) => { out.forEach((r) => s.put(r)); });
+        const database = profile?.db ?? preferences;
+        const out = await transaction(['records', 'outbox'], 'readwrite', async (t) => {
+          const store = t.objectStore('records');
+          const pending = await request<OutboxEntry[]>(t.objectStore('outbox').getAll());
+          pending.sort((a, b) => a.queuedAt - b.queuedAt);
+          return records.map((r) => {
+            let record = r;
+            for (const p of pending) if (p.id === r.id) record = { ...record, ...p.patch } as AnyRecord;
+            store.put(record);
+            return record;
+          });
+        }, database);
+        if (database !== (profile?.db ?? preferences)) return;
+        if (mem) for (const record of out) mem.set(record.id, record);
         emit(out, 'remote');
       },
       onChange(cb) { listeners.add(cb); return () => listeners.delete(cb); },
@@ -229,13 +327,29 @@ export function createMockBridge(): MonolithBridge {
       async count() { return tx<number>('outbox', 'readonly', (s) => s.count()); },
     },
     kv: {
-      get: kvGet,
-      async set(key, value) { await tx('kv', 'readwrite', (s) => { s.put(value, key); }); },
+      async get<T>(key: string) {
+        const value = await kvGet<T>(key);
+        if (web && key === 'session' && !profile) selectProfile(value as Session | null);
+        return value;
+      },
+      async set(key, value) {
+        await tx('kv', 'readwrite', (s) => { s.put(value, key); }, web && key === 'session' ? preferences : undefined);
+        if (web && key === 'session') selectProfile(value as Session | null);
+      },
     },
     secrets: {
-      async get(k) { return localStorage.getItem('secret:' + k); },
-      async set(k, v) { localStorage.setItem('secret:' + k, v); },
-      async delete(k) { localStorage.removeItem('secret:' + k); },
+      async get(k) {
+        if (!web) return localStorage.getItem('secret:' + k);
+        return (await tx<string | undefined>('kv', 'readonly', (s) => s.get(`secret:${k}`), k === 'refreshToken' ? preferences : undefined)) ?? null;
+      },
+      async set(k, v) {
+        if (!web) { localStorage.setItem('secret:' + k, v); return; }
+        await tx('kv', 'readwrite', (s) => s.put(v, `secret:${k}`), k === 'refreshToken' ? preferences : undefined);
+      },
+      async delete(k) {
+        if (!web) { localStorage.removeItem('secret:' + k); return; }
+        await tx('kv', 'readwrite', (s) => s.delete(`secret:${k}`), k === 'refreshToken' ? preferences : undefined);
+      },
     },
     assets: {
       async put({ spaceId, name, mime, bytes, id }) {
@@ -245,18 +359,24 @@ export function createMockBridge(): MonolithBridge {
           id: id ?? crypto.randomUUID().replace(/-/g, '').slice(0, 21), type: 'asset', spaceId, createdAt: now, updatedAt: now,
           createdBy: 'local', updatedBy: 'local', deleted: false, seq: 0, name, mime, size: bytes.byteLength, sha256: hash,
         };
-        await tx('assets', 'readwrite', (s) => { s.put(new Blob([bytes as BlobPart], { type: mime }), rec.id); });
-        assetUrls.set(rec.id, URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime })));
-        await this_db().mutate([{ mid: crypto.randomUUID(), type: 'asset', id: rec.id, spaceId, patch: rec, ts: now, clientId: 'mock' }]);
+        const blob = new Blob([bytes as BlobPart], { type: mime });
+        await tx('assets', 'readwrite', (s) => { s.put(blob, rec.id); });
+        const oldUrl = assetUrls.get(rec.id);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        assetUrls.set(rec.id, URL.createObjectURL(blob));
+        await browser.db.mutate([{ mid: crypto.randomUUID(), type: 'asset', id: rec.id, spaceId, patch: rec, ts: now, clientId: (await kvGet<string>('clientId')) ?? 'browser' }]);
         return rec;
       },
       url(id) {
         const u = assetUrls.get(id);
         if (u) return u;
         // lazily hydrate; components re-render on 'mock-asset' event
-        void tx<Blob | undefined>('assets', 'readonly', (s) => s.get(id)).then((b) => {
-          if (b) { assetUrls.set(id, URL.createObjectURL(b)); window.dispatchEvent(new CustomEvent('mock-asset', { detail: id })); }
-        });
+        const database = profile?.db ?? preferences;
+        void tx<Blob | undefined>('assets', 'readonly', (s) => s.get(id), database).then((b) => {
+          if (!b || database !== (profile?.db ?? preferences) || assetUrls.has(id)) return;
+          assetUrls.set(id, URL.createObjectURL(b));
+          window.dispatchEvent(new CustomEvent('mock-asset', { detail: id }));
+        }).catch(() => {});
         return '';
       },
       async read(id) {
@@ -269,6 +389,8 @@ export function createMockBridge(): MonolithBridge {
         const rec = (await all()).get(id) as AssetRecord | undefined;
         const type = rec?.type === 'asset' && rec.mime ? rec.mime : sniffMime(bytes);
         await tx('assets', 'readwrite', (s) => { s.put(new Blob([bytes as BlobPart], { type }), id); });
+        const oldUrl = assetUrls.get(id);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
         assetUrls.delete(id);
       },
       // same as the Rust store: live asset records whose bytes aren't stored here
@@ -285,18 +407,20 @@ export function createMockBridge(): MonolithBridge {
         if (!rows.length) return null;
         return { updates: rows.map((r) => r.data), upto: Math.max(...rows.map((r) => r.id)), dirty: rows.some((r) => r.dirty) };
       },
-      async append(pageId, update, dirty) {
-        const id = await nextDocId();
-        await putDocRows(pageId, [...(await docRows(pageId)), { id, data: update, dirty }]);
-        return id;
+      append(pageId, update, dirty) {
+        return writeDoc(pageId, (rows) => {
+          const id = nextDocId(rows);
+          return [[...rows, { id, data: update, dirty }], id];
+        });
       },
       async compact(pageId, update, upto) {
-        const rows = await docRows(pageId);
-        const old = rows.filter((r) => r.id <= upto);
-        await putDocRows(pageId, [...rows.filter((r) => r.id > upto), { id: await nextDocId(), data: update, dirty: old.some((r) => r.dirty) }]);
+        await writeDoc(pageId, (rows) => {
+          const old = rows.filter((r) => r.id <= upto);
+          return [[...rows.filter((r) => r.id > upto), { id: nextDocId(rows), data: update, dirty: old.some((r) => r.dirty) }], undefined];
+        });
       },
       async markClean(pageId, upto) {
-        await putDocRows(pageId, (await docRows(pageId)).map((r) => (r.id <= upto ? { ...r, dirty: false } : r)));
+        await writeDoc(pageId, (rows) => [rows.map((r) => (r.id <= upto ? { ...r, dirty: false } : r)), undefined]);
       },
       async dirty() {
         const keys = await tx<IDBValidKey[]>('ydocs', 'readonly', (s) => s.getAllKeys());
@@ -306,7 +430,58 @@ export function createMockBridge(): MonolithBridge {
       },
       async remove(pageId) { await putDocRows(pageId, []); },
     },
-    backup: {
+    backup: web ? {
+      async list() {
+        return (await tx<WebBackup[]>('backups', 'readonly', (s) => s.getAll())).map((b) => b.info);
+      },
+      create(kind = 'manual') {
+        return transaction([...snapshotStores, 'backups'], 'readwrite', async (t) => {
+          const backup = await snapshot(t, kind);
+          const store = t.objectStore('backups');
+          store.put(backup, backup.info.id);
+          if (kind === 'auto') {
+            const backups = await request<WebBackup[]>(store.getAll());
+            const expired = backups.filter((b) => b.info.kind === 'auto').sort((a, b) => b.info.createdAt - a.info.createdAt).slice(5);
+            for (const b of expired) store.delete(b.info.id);
+          }
+          return backup.info;
+        });
+      },
+      async restore(id) {
+        const info = await transaction([...snapshotStores, 'backups'], 'readwrite', async (t) => {
+          const store = t.objectStore('backups');
+          const backup = await request<WebBackup | undefined>(store.get(id));
+          if (!backup) throw new Error('Backup not found.');
+          const before = await snapshot(t, 'pre-restore');
+          store.put(before, before.info.id);
+          writeSnapshot(t, backup, backup.outbox);
+          return backup.info;
+        });
+        resetAfterRestore();
+        return { records: info.records, assets: info.assets };
+      },
+      async exportFile() {
+        const backup = await transaction(snapshotStores, 'readonly', (t) => snapshot(t, 'manual'));
+        const { encodeWebBackup } = await import('./webBackup');
+        const bytes = await encodeWebBackup(backup);
+        return browser.win.saveFile({ name: `Monolith-${new Date().toISOString().slice(0, 10)}.monolith-web.zip`, bytes });
+      },
+      async importFile() {
+        const [file] = await browser.win.pickFile({ accept: ['.zip'] });
+        if (!file) return null;
+        const { decodeWebBackup } = await import('./webBackup');
+        const backup = decodeWebBackup(file.bytes);
+        await transaction([...snapshotStores, 'backups'], 'readwrite', async (t) => {
+          const before = await snapshot(t, 'pre-restore');
+          t.objectStore('backups').put(before, before.info.id);
+          writeSnapshot(t, backup);
+        });
+        resetAfterRestore();
+        return { records: backup.records.length, assets: backup.assets.length };
+      },
+      async delete(id) { await tx('backups', 'readwrite', (s) => { s.delete(id); }); },
+      async dir() { return 'Browser storage'; },
+    } : {
       async list() { return (await tx<BackupInfo[]>('backups', 'readonly', (s) => s.getAll())).map((b) => ({ ...b, ...(b as any).info })).map(({ info, data, ...b }: any) => b); },
       async create(kind = 'manual') {
         const records = [...(await all()).values()];
@@ -323,8 +498,8 @@ export function createMockBridge(): MonolithBridge {
         // Yjs page state is restored 1:1 too (a backup without it clears it: bodies fall back to `content`).
         const byPage = new Map<string, DocRowM[]>();
         for (const [pageId, data, dirty] of (b.ydocs ?? []) as [string, string, boolean][]) {
-          const id = await nextDocId();
-          byPage.set(pageId, [...(byPage.get(pageId) ?? []), { id, data, dirty }]);
+          const rows = byPage.get(pageId) ?? [];
+          byPage.set(pageId, [...rows, { id: nextDocId(rows), data, dirty }]);
         }
         await tx('ydocs', 'readwrite', (s) => { s.clear(); for (const [k, v] of byPage) s.put(v, k); });
         emit(b.data, 'restore');
@@ -342,19 +517,39 @@ export function createMockBridge(): MonolithBridge {
       async reply() {},
     },
     notify: {
-      // Browser mock: no OS-level popups. Dispatch an event the UI can render in-page for previewing.
       async show(n, opts) {
         if (opts.respectFocus && document.hasFocus()) return { shown: false, reason: 'appFocused' as const };
+        if (web) {
+          if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return { shown: false, reason: 'disabled' };
+          const registration = await navigator.serviceWorker?.getRegistration();
+          if (!registration?.active) return { shown: false, reason: 'disabled' };
+          await registration.showNotification(n.title, {
+            body: n.body, tag: n.id, icon: import.meta.env.BASE_URL + 'brand/star-256.png',
+            data: { id: n.id, action: true, target: n.target },
+          });
+          return { shown: true };
+        }
         window.dispatchEvent(new CustomEvent('mock-desktop-notice', { detail: n }));
         return { shown: true };
       },
       async focusState() { return { focusAssist: 'unknown' as const, fullscreen: false, presentation: false, appFocused: document.hasFocus() }; },
       onClick(cb) {
+        if (web) {
+          const onMessage = (event: MessageEvent) => {
+            if (event.data?.type === 'monolith-notification') cb(event.data.detail);
+          };
+          navigator.serviceWorker?.addEventListener('message', onMessage);
+          return () => navigator.serviceWorker?.removeEventListener('message', onMessage);
+        }
         const h = (e: Event) => cb((e as CustomEvent).detail);
         window.addEventListener('mock-desktop-notice-click', h);
         return () => window.removeEventListener('mock-desktop-notice-click', h);
       },
-      async dismissAll() {},
+      async dismissAll() {
+        if (!web) return;
+        const registration = await navigator.serviceWorker?.getRegistration();
+        for (const notice of await registration?.getNotifications() ?? []) notice.close();
+      },
     },
     aiTools: {
       async detect() { return []; },
@@ -371,7 +566,11 @@ export function createMockBridge(): MonolithBridge {
       async isMaximized() { return false; },
       onResize(cb) { window.addEventListener('resize', cb); return () => window.removeEventListener('resize', cb); },
       async startDrag() {},
-      async openExternal(url) { window.open(url, '_blank'); },
+      async openExternal(url) {
+        if (!url) return;
+        const target = new URL(url, location.href);
+        if (['https:', 'http:', 'mailto:'].includes(target.protocol)) window.open(target.href, '_blank', 'noopener,noreferrer');
+      },
       pickFile({ accept, multiple }) {
         return new Promise((resolve) => {
           const i = document.createElement('input');
@@ -415,7 +614,7 @@ export function createMockBridge(): MonolithBridge {
       async printToPdf() { throw new Error('Direct PDF export requires the desktop app'); },
     },
     app: {
-      async version() { return '0.1.0-web'; },
+      async version() { return __MONOLITH_VERSION__; },
       async platform() { return 'web'; },
       async deviceName() { return 'Browser'; },
       onPower() { return () => {}; },
@@ -427,8 +626,5 @@ export function createMockBridge(): MonolithBridge {
       async quit() {},
     },
   };
+  return browser;
 }
-
-let _self: MonolithBridge | null = null;
-function this_db() { return _self!.db; }
-export function initMock(): MonolithBridge { _self = createMockBridge(); return _self; }

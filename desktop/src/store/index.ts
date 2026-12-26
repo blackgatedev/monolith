@@ -7,7 +7,7 @@ import type {
 } from '@monolith/shared';
 import { applyOrder } from '@/ui/reorder';
 import { defaultHome, defaultSettings, keyBetween, mergeBaseFor, newId, newPage } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 
 // ── Routing (in-app history with back/forward like the reference titlebar) ──
 export type Route =
@@ -72,7 +72,7 @@ export const useStore = create<State>(() => ({
   back: [],
   forward: [],
   ui: {
-    sidebarOpen: readPref('mono.sidebarOpen', true), searchOpen: false, settingsOpen: false, settingsTab: 'account', sidebarWidth: readPref('mono.sidebarWidth', 264),
+    sidebarOpen: readPref('mono.sidebarOpen', !isWeb || !matchMedia('(max-width: 760px)').matches), searchOpen: false, settingsOpen: false, settingsTab: 'account', sidebarWidth: readPref('mono.sidebarWidth', 264),
     createSpaceOpen: false, joinSpaceOpen: false, homeEditing: false, paletteMode: 'all', focusMode: false,
     createWorkspaceOpen: false, joinWorkspaceOpen: false, browseSpacesOpen: false,
   },
@@ -94,11 +94,12 @@ function ingest(recs: AnyRecord[]) {
 
 /** Called once on boot (after intro starts). */
 export async function initStore() {
+  const session = await bridge.kv.get<Session>('session');
   let clientId = await bridge.kv.get<string>('clientId');
   if (!clientId) { clientId = newId(); await bridge.kv.set('clientId', clientId); }
-  const session = await bridge.kv.get<Session>('session');
   const recs = await bridge.db.query({ includeDeleted: false });
   set({ clientId, session, records: new Map(recs.map((r) => [r.id, r])), ready: true, version: 1 });
+  if (isWeb) initWebNavigation();
   bridge.db.onChange((e) => {
     if (e.source === 'restore') void reloadAll();
     else ingest(e.records);
@@ -113,7 +114,16 @@ export async function reloadAll() {
 }
 
 export async function setSession(session: Session | null) {
+  const previous = get().session;
+  const changed = isWeb && (previous?.user.id !== session?.user.id || previous?.mode !== session?.mode || previous?.serverUrl !== session?.serverUrl);
   await bridge.kv.set('session', session);
+  if (changed) {
+    let clientId = await bridge.kv.get<string>('clientId');
+    if (!clientId) { clientId = newId(); await bridge.kv.set('clientId', clientId); }
+    const records = await bridge.db.query({ includeDeleted: false });
+    set({ clientId, records: new Map(records.map((r) => [r.id, r])), version: get().version + 1 });
+    await bridge.search.reindex();
+  }
   set({ session });
   if (session) await ensureSettings();
 }
@@ -227,22 +237,71 @@ export function softDelete(rec: AnyRecord) {
 // ── Navigation ──────────────────────────────────────────────────────────────
 export function navigate(route: Route) {
   const { route: cur, back } = get();
+  if (isWeb && route.name === 'discord') return;
   if (JSON.stringify(cur) === JSON.stringify(route)) return;
+  if (isWeb && !demoMode) window.history.pushState({ monolith: webHistoryIndex + 1 }, '', webRouteUrl(route));
+  if (isWeb && !demoMode) webHistoryIndex++;
   set({ route, back: [...back, cur].slice(-100), forward: [] });
+  if (isWeb && matchMedia('(max-width: 760px)').matches && get().ui.sidebarOpen) setUi({ sidebarOpen: false });
   if (route.name === 'page') touchRecent(route.id);
 }
 export function goBack() {
   const { back, route, forward } = get();
   const prev = back[back.length - 1];
   if (!prev) return;
+  if (isWeb && !demoMode) { window.history.back(); return; }
   set({ route: prev, back: back.slice(0, -1), forward: [route, ...forward] });
 }
 export function goForward() {
   const { back, route, forward } = get();
   const next = forward[0];
   if (!next) return;
+  if (isWeb && !demoMode) { window.history.forward(); return; }
   set({ route: next, back: [...back, route], forward: forward.slice(1) });
 }
+function webRouteUrl(route: Route): string {
+  const suffix = 'id' in route ? [route.id, 'tab' in route ? route.tab : undefined]
+    : route.name === 'github' ? [route.path]
+      : route.name === 'roblox' ? [route.insight]
+        : route.name === 'settings' ? [route.tab] : [];
+  return '#' + [route.name, ...suffix.filter((part): part is string => !!part)].map(encodeURIComponent).join('/');
+}
+
+function readWebRoute(): Route {
+  try {
+    const [name, value = '', tab] = location.hash.slice(1).split('/').map(decodeURIComponent);
+    switch (name) {
+      case 'page': if (value) return { name, id: value }; break;
+      case 'space': if (value) return { name, id: value, tab: ['overview', 'members', 'requests', 'settings'].find((t) => t === tab) as Extract<Route, { name: 'space' }>['tab'] }; break;
+      case 'workspace': if (value) return { name, id: value, tab: ['overview', 'members', 'requests', 'invites', 'spaces', 'features', 'settings'].find((t) => t === tab) as WorkspaceTab | undefined }; break;
+      case 'inbox': case 'gowild': return { name };
+      case 'github': return { name, path: value };
+      case 'roblox': return { name, insight: value || undefined };
+      case 'settings': return { name, tab: value || undefined };
+    }
+  } catch { /* Malformed address; show Home. */ }
+  return { name: 'home' };
+}
+
+let webHistoryIndex = 0;
+function initWebNavigation() {
+  window.history.replaceState({ monolith: webHistoryIndex }, '');
+  set({ route: readWebRoute() });
+  window.addEventListener('popstate', (event) => {
+    if (demoMode) return;
+    const next = readWebRoute();
+    const { route, back, forward } = get();
+    const index = Number(event.state?.monolith ?? webHistoryIndex - 1);
+    const delta = index - webHistoryIndex;
+    webHistoryIndex = index;
+    const prev = delta < 0 ? back.length + delta : -1;
+    const after = delta > 0 && delta <= forward.length ? delta - 1 : -1;
+    if (prev >= 0) set({ route: next, back: back.slice(0, prev), forward: [...back.slice(prev + 1), route, ...forward] });
+    else if (after >= 0) set({ route: next, back: [...back, route, ...forward.slice(0, after)], forward: forward.slice(after + 1) });
+    else if (webRouteUrl(route) !== webRouteUrl(next)) set({ route: next, back: [], forward: [] });
+  });
+}
+
 export function setUi(patch: Partial<State['ui']>) {
   set({ ui: { ...get().ui, ...patch } });
   try {

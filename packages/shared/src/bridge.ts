@@ -192,7 +192,7 @@ export interface OneDriveStat { path: string; exists: boolean; size: number; mti
 export interface OneDriveChange { path: string; mtime: Millis; size: number; exists: boolean }
 
 export interface MonolithBridge {
-  readonly kind: 'tauri' | 'mock';
+  readonly kind: 'tauri' | 'web' | 'mock';
 
   calendar: {
     /** http(s)/webcal only; 20 s timeout, 10 MB cap, redirects followed; private/loopback hosts blocked in release builds.

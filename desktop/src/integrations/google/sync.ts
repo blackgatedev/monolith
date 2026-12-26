@@ -45,7 +45,7 @@ export async function setGoogleState(patch: Partial<PersistedState>) { useGoogle
 
 export async function loadGoogleState() {
   const saved = await bridge.kv.get<Partial<PersistedState>>(K.state).catch(() => null);
-  const connected = bridge.kind === 'tauri' ? await isConnected().catch(() => false) : false;
+  const connected = bridge.kind !== 'mock' ? await isConnected().catch(() => false) : false;
   useGoogle.setState({ ...initial, ...(saved ?? {}), loaded: true, connected });
 }
 
@@ -251,7 +251,7 @@ export async function refreshCalendars() {
 
 let running: Promise<void> | null = null;
 export function runSync(): Promise<void> {
-  if (bridge.kind !== 'tauri') return Promise.resolve();
+  if (bridge.kind === 'mock') return Promise.resolve();
   return (running ??= (async () => {
     const g = useGoogle.getState();
     if (!g.connected || !selectSettings(st())) return;
@@ -276,9 +276,10 @@ export function runSync(): Promise<void> {
 
 let started = false;
 let changeTimer: ReturnType<typeof setTimeout> | null = null;
-/** Called by the shell after login. Desktop only; polls every 60 s, on focus, and shortly after local edits. */
+/** Called by the shell after login. Polls every 60 s, on focus, and shortly after local edits. */
 export async function startGoogleSync(): Promise<void> {
-  if (bridge.kind !== 'tauri' || started) return;
+  if (bridge.kind === 'mock') return;
+  if (started) { await loadGoogleState(); return; }
   started = true;
   await loadGoogleState();
   setInterval(() => { void runSync(); }, 60_000);

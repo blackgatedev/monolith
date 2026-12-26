@@ -4,7 +4,7 @@ The Rust side of Monolith. It owns everything native: the local SQLite store, OS
 content-addressed asset store and `monolith://` protocol, backups, the local MCP endpoint, the
 OAuth loopback receiver and window helpers. The UI reaches all of it through
 `desktop/src/lib/bridge.tauri.ts`, which implements `MonolithBridge` (`packages/shared/src/bridge.ts`)
-with the same semantics as `bridge.mock.ts`.
+with the same semantics as the browser adapter in `bridge.browser.ts`.
 
 ## Run
 

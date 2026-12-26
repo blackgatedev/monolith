@@ -1,5 +1,6 @@
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
+import staticFiles from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyError } from 'fastify';
 import { aiRoutes } from './ai.ts';
@@ -66,5 +67,9 @@ export async function buildApp() {
   await app.register(goWildRoutes);
   await app.register((await import('./roblox/routes.ts')).robloxRoutes);
   await app.register(mcpRoutes);
+  if (config.webDir) {
+    await app.register(staticFiles, { root: config.webDir, wildcard: false, index: false });
+    app.get('/', async (_req, reply) => reply.header('Cache-Control', 'no-cache').sendFile('index.html'));
+  }
   return app;
 }

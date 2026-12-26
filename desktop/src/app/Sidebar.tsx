@@ -25,6 +25,7 @@ import { confirm } from '@/ui/Modal';
 import { openOneDriveBrowser, useOneDrive } from '@/integrations/onedrive/state';
 import { GithubIcon } from '@/integrations/github/icon';
 import { DiscordIcon } from '@/integrations/discord/icon';
+import { isWeb } from '@/lib/bridge';
 import { loadDiscordPrefs, selectBadge, useDiscord } from '@/integrations/discord/state';
 
 const DiscordSidebar = lazy(() => import('@/integrations/discord/DiscordSidebar'));
@@ -43,7 +44,7 @@ export function Sidebar() {
   const discordRoute = useRoute().name === 'discord';
   const discordAllowed = useFeature('discord');
   const discordEnabled = useDiscord((s) => s.prefs.enabled);
-  const discordMode = discordRoute && discordAllowed && discordEnabled;
+  const discordMode = !isWeb && discordRoute && discordAllowed && discordEnabled;
 
   return (
     <motion.aside
@@ -151,9 +152,9 @@ function MoreNav() {
         close();
       }}>
         <div className="sb-more-items">
-          <OneDriveNav />
+          {!isWeb && <OneDriveNav />}
           <GatedNavItem feature="github" icon={GithubIcon} label="GitHub" active={route.name === 'github'} onClick={() => navigate({ name: 'github', path: '' })} />
-          <DiscordNav />
+          {!isWeb && <DiscordNav />}
           <NavItem icon={Plane} label="GoWild" active={route.name === 'gowild'} onClick={() => navigate({ name: 'gowild' })} />
           <GatedNavItem feature="roblox" icon={Gamepad2} label="Roblox" active={route.name === 'roblox'} onClick={() => navigate({ name: 'roblox' })} />
         </div>

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { BackupInfo, McpStatus, QuickAction, WidgetType } from '@monolith/shared';
 import { defaultHome, newId } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { apiJson, changePassword, checkServer, logout, setServerUrl, updateProfile, DEFAULT_SERVER_URL } from '@/lib/api';
 import { forceSync, useSyncStatus, useSyncStore } from '@/lib/sync';
 import { setUi, updateSettings, useSession, useSettings, useUi } from '@/store';
@@ -45,7 +45,7 @@ export function SettingsModal() {
   const close = () => setUi({ settingsOpen: false });
   const cur = TABS.find((t) => t.id === tab) ?? TABS[0];
   return (
-    <Modal open={open} onClose={close} width={880} padded={false} className="settings-modal">
+    <Modal open={open} onClose={close} width={880} padded={false} className={`settings-modal${isWeb ? ' web-settings' : ''}`}>
       <div className="settings">
         <nav className="settings-nav">
           <div className="settings-nav-title">Settings</div>
@@ -299,7 +299,7 @@ function SyncTab() {
         <Server size={15} />
         <input className="mono-input" value={url} onChange={(e) => { setUrl(e.target.value); setCheck('idle'); }} placeholder="https://monolith.example.com" />
         <Button size="sm" variant="secondary" loading={check === 'checking'} onClick={() => void test()}>{check === 'ok' ? 'Reachable' : check === 'fail' ? 'Unreachable' : 'Test'}</Button>
-        {cloud && <Button size="sm" variant="primary" disabled={url === session?.serverUrl} onClick={async () => { await setServerUrl(url); toast.success('Server updated'); void forceSync(); }}>Save</Button>}
+        {cloud && <Button size="sm" variant="primary" disabled={url === session?.serverUrl} onClick={async () => { await setServerUrl(url); if (!isWeb) { toast.success('Server updated'); void forceSync(); } }}>{isWeb ? 'Switch server' : 'Save'}</Button>}
       </div>
       {check === 'fail' && <div className="form-err">Couldn’t reach {url}/health. Check the address and that the server is running.</div>}
       {!cloud && <div className="form-note">To use a server, sign out and choose “Sign in” or “Create account”. Your local spaces stay put.</div>}
@@ -317,15 +317,15 @@ function BackupsTab() {
   const run = async (key: string, fn: () => Promise<unknown>) => { setBusy(key); try { await fn(); } catch (e) { toast.error(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); void load(); } };
   return (
     <div className="settings-rows">
-      <p className="settings-p">Monolith backs up every space every 30 minutes when something changed, and when you quit. Assets are stored once and shared between backups.</p>
+      <p className="settings-p">{isWeb ? 'Monolith backs up browser data every 30 minutes when records change. Export a copy to keep it outside this browser.' : 'Monolith backs up every space every 30 minutes when something changed, and when you quit. Assets are stored once and shared between backups.'}</p>
       <div className="backup-actions">
         <Button size="sm" variant="primary" icon={Plus} loading={busy === 'create'} onClick={() => void run('create', async () => { await bridge.backup.create('manual'); toast.success('Backup created'); })}>Back up now</Button>
-        <Button size="sm" variant="secondary" icon={Download} loading={busy === 'export'} onClick={() => void run('export', async () => { const p = await bridge.backup.exportFile(); if (p) toast.success(`Exported to ${p}`); })}>Export .monolith</Button>
+        <Button size="sm" variant="secondary" icon={Download} loading={busy === 'export'} onClick={() => void run('export', async () => { const p = await bridge.backup.exportFile(); if (p) toast.success(`Exported to ${p}`); })}>{isWeb ? 'Download backup' : 'Export .monolith'}</Button>
         <Button size="sm" variant="secondary" icon={Upload} loading={busy === 'import'} onClick={() => void run('import', async () => {
-          if (!(await confirm({ title: 'Import a .monolith file?', body: 'Records in the file replace matching records here. A backup is made first.', confirm: 'Choose file' }))) return;
+          if (!(await confirm({ title: isWeb ? 'Import a Monolith web backup?' : 'Import a .monolith file?', body: 'Records in the file replace matching records here. A backup is made first.', confirm: 'Choose file' }))) return;
           const r = await bridge.backup.importFile(); if (r) toast.success(`Imported ${r.records} records and ${r.assets} files`);
         })}>Import</Button>
-        <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>
+        {!isWeb && <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>}
       </div>
       <div className="backup-list">
         {list === null && <div className="form-note">Loading…</div>}
@@ -359,11 +359,17 @@ const CalendarFeedsPanel = lazyExport<object>(() => import('@/integrations/ics')
 const GitHubPanel = lazyExport<object>(() => import('@/integrations/github/Panel'), (m: { GitHubPanel?: React.ComponentType }) => m.GitHubPanel as never, () => null);
 const DiscordPanel = lazyExport<object>(() => import('@/integrations/discord/Panel'), (m: { DiscordPanel?: React.ComponentType }) => m.DiscordPanel as never, () => null);
 function IntegrationsTab() {
-  return <div className="settings-rows"><Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy><Lazy fallback={null}><CalendarFeedsPanel /></Lazy><Lazy fallback={null}><OneDrivePanel /></Lazy><Lazy fallback={null}><GitHubPanel /></Lazy><Lazy fallback={null}><DiscordPanel /></Lazy></div>;
+  return <div className="settings-rows"><Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy><Lazy fallback={null}><CalendarFeedsPanel /></Lazy>{!isWeb && <Lazy fallback={null}><OneDrivePanel /></Lazy>}<Lazy fallback={null}><GitHubPanel /></Lazy>{!isWeb && <Lazy fallback={null}><DiscordPanel /></Lazy>}</div>;
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────
 function McpTab() {
+  const session = useSession();
+  if (isWeb) return <div className="settings-rows">{session?.mode === 'cloud' ? <ServerTokens /> : <p className="settings-p">Sign in to connect AI tools to your cloud spaces.</p>}</div>;
+  return <DesktopMcpTab />;
+}
+
+function DesktopMcpTab() {
   const [st, setSt] = useState<McpStatus | null>(null);
   const [toolCount, setToolCount] = useState<number | null>(null);
   const [test, setTest] = useState<{ state: 'idle' | 'running' | 'ok' | 'fail'; msg?: string }>({ state: 'idle' });
@@ -504,8 +510,8 @@ function AboutTab() {
     <div className="about">
       <div className="about-lockup"><Mark size={34} glow /><span className="about-slash" /><WordmarkText size={32} /></div>
       <p>A quiet, local-first workspace.</p>
-      <div className="about-meta">Version {v} · {plat} · {bridge.kind === 'tauri' ? 'Desktop' : 'Browser preview'}</div>
-      <AboutUpdates />
+      <div className="about-meta">Version {v} · {isWeb ? 'Web app' : plat + (bridge.kind === 'tauri' ? ' · Desktop' : ' · Browser preview')}</div>
+      {!isWeb && <AboutUpdates />}
     </div>
   );
 }

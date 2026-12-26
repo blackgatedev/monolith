@@ -3,7 +3,7 @@ import { addDays, format, parseISO } from 'date-fns';
 import { ArrowLeftRight, ArrowUpRight, Compass, FileUp, HelpCircle, Map as MapIcon, Plane, Search, ShieldCheck } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useSession } from '@/store';
-import { bridge, isTauri } from '@/lib/bridge';
+import { bridge, isTauri, isWeb } from '@/lib/bridge';
 import { Switch } from '@/ui/Switch';
 import { toast } from '@/ui/Toast';
 import { AirportField } from './AirportField';
@@ -336,11 +336,11 @@ export default function GoWildView() {
         serverAlive = false;
       };
 
-      await Promise.all([local(), mode === 'search' ? server() : Promise.resolve()]);
+      await Promise.all([isWeb && mode === 'search' ? Promise.resolve() : local(), mode === 'search' ? server() : Promise.resolve()]);
       // Whatever neither worker could take (e.g. both throttled) is reported as unchecked below.
       if (request.current !== controller) return;
       if (!group.length && signal.aborted) return;
-      if (!group.length) throw new Error(failure || 'Frontier returned no readable results.');
+      if (!group.length) throw new Error(failure || (isWeb ? 'Live prices need a signed-in Monolith server with GoWild search enabled.' : 'Frontier returned no readable results.'));
       const first = group.filter((item) => item.fares.some((fare) => fare.kind !== 'standard'))
         .sort((a, b) => Math.min(...a.fares.map((f) => f.price ?? 1e9)) - Math.min(...b.fares.map((f) => f.price ?? 1e9)))[0]
         ?? group.find((item) => item.fares.length) ?? group[0]!;

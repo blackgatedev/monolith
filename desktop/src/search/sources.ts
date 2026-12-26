@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { GithubIcon } from '@/integrations/github/icon';
 import { DiscordIcon } from '@/integrations/discord/icon';
+import { isWeb } from '@/lib/bridge';
 import { getState, navigate, openSettings, selectSettings, selectSpaces, selectWorkspaces, setUi, switchWorkspace, toggleSidebar, createPage } from '@/store';
 import { useMembership } from '@/app/members';
 import { useAiStore } from '@/store/ai';
@@ -74,14 +75,14 @@ export function commands(): CommandDef[] {
     ['home', 'Home', LayoutDashboard, 'widgets banner customize'],
     ['sync', 'Sync & server', RefreshCw, 'cloud server offline'],
     ['backups', 'Backups', Archive, 'restore export import'],
-    ['integrations', 'Integrations', Plug, 'google calendar onedrive sharepoint github token'],
+    ['integrations', 'Integrations', Plug, isWeb ? 'google calendar github token' : 'google calendar onedrive sharepoint github token'],
     ['mcp', 'MCP & AI access', Bot, 'claude codex cursor agent token'],
     ['shortcuts', 'Shortcuts', Keyboard, 'keyboard hotkeys keys'],
     ['about', 'About', Info, 'version'],
   ];
   out.push({ id: 'settings', label: 'Open settings', icon: Settings, hint: 'Ctrl ,', keywords: 'preferences', group: 'setting', run: () => openSettings() });
   for (const [id, label, icon, kw] of tabs) out.push({ id: `settings:${id}`, label: `Settings: ${label}`, icon, keywords: `${kw} preferences`, group: 'setting', run: () => openSettings(id) });
-  return out;
+  return isWeb ? out.filter(({ id }) => id !== 'discord' && id !== 'onedrive') : out;
 }
 
 async function newTask() {

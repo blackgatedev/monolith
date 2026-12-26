@@ -21,17 +21,12 @@ export function FileView({ node, selected }: ReactNodeViewProps) {
   const open = async () => {
     if (!assetId) return;
     await ensureAsset(assetId); // bytes may only be on the server so far
-    const url = bridge.assets.url(assetId);
-    if (bridge.kind === 'mock') {
+    if (bridge.kind !== 'tauri') {
       const bytes = await bridge.assets.read(assetId);
       if (!bytes) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime ?? 'application/octet-stream' }));
-      a.download = name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      await bridge.win.saveFile({ name, bytes });
     } else {
-      void bridge.win.openExternal(url);
+      void bridge.win.openExternal(bridge.assets.url(assetId));
     }
   };
   return (

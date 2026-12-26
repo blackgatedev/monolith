@@ -116,6 +116,17 @@ Paste one read-only Open Cloud **User API Key** and Monolith finds every game it
 
 ---
 
+## ✦ Web app
+
+Monolith Web uses the same sync server as the desktop app. Use a cloud space to open it on both devices, or create a local space stored in this browser.
+
+- Open [Monolith Web on GitHub Pages](https://blackgatedev.github.io/monolith/). Choose Offline or enter the HTTPS URL of your Monolith sync server. On a fork, set the optional `MONOLITH_SYNC_URL` repository variable to prefill that URL, and allow the Pages origin in the sync server's CORS settings.
+- Run `npm run dev:server` and `npm run dev:web` in separate terminals, then open `http://localhost:1420`.
+- For hosting, run `npm run build:web` and `npm run build:server`. Set `WEB_DIR` to the absolute path of `desktop/dist-web` and start the sync server as usual. Serve it over HTTPS. The frontend connects to the same origin by default. Set `VITE_SERVER_URL` before building if you use a separate API origin, and allow the web origin in the server's `CORS_ORIGINS`.
+- Use one Monolith tab per browser profile and site. The app caches its UI for offline use after the first visit, and browser backups include attachments. Download a backup before clearing site data. Browser backups use `.monolith-web.zip`.
+- Google Calendar accepts a Google OAuth web client ID with the site's origin authorized. Reconnect after reloading or when access expires. Calendar feed servers must allow browser requests. GoWild live searches use the sync server's GoWild worker.
+- Discord and OneDrive are available in the desktop app. Use server access tokens for cloud MCP connections from the web app.
+
 ## ✦ Install
 
 1. Grab the latest installer from **[Releases](https://github.com/blackgatedev/monolith/releases/latest)**.

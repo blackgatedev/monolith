@@ -556,6 +556,16 @@ button.tree-chev:hover { background: var(--surface-active); color: var(--text); 
 @media (max-width: 760px) {
   .crumbs { display: none; }
   .page-inner { padding-left: 24px; padding-right: 24px; }
+  .web-shell .sidebar { position: absolute; inset: 0 auto 0 0; z-index: 20; max-width: 88vw; }
+  .web-shell .sb-inner { max-width: 88vw; }
+  .web-shell .sb-resize { display: none; }
+  .web-shell .tb-drag { min-width: 0; }
+  .web-shell .tb-right { gap: 2px; }
+  .web-settings .settings { flex-direction: column; }
+  .web-settings .settings-nav { width: auto; flex-direction: row; padding: 8px; overflow: auto; }
+  .web-settings .settings-nav-title { display: none; }
+  .web-settings .settings-tab { flex-shrink: 0; }
+  .web-settings .settings-main { padding: 18px; }
 }
 @media (hover: none) {
   .sb-row-actions, .page-add, .banner-tools, .hero-tools { opacity: 1; }

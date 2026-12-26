@@ -79,7 +79,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
   const [leaving, setLeaving] = useState(false);
   const [showPw, setShowPw] = useState(false);
 
-  const [serverOpen, setServerOpen] = useState(false);
+  const [serverOpen, setServerOpen] = useState(!DEFAULT_SERVER_URL);
   const [serverUrl, setServerUrl] = useState(() => {
     try {
       return localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER_URL;
@@ -150,6 +150,12 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     setBusy(true);
     setBanner(null);
     const url = serverUrl.trim().replace(/\/+$/, '');
+    if (tab !== 'offline' && !url) {
+      setServerOpen(true);
+      setBanner({ text: 'Enter your Monolith sync server URL, or choose Offline.' });
+      setBusy(false);
+      return;
+    }
     try {
       if (tab === 'create') await register(url, { username: f.username, email: f.email.trim(), name: f.name.trim(), password: f.password });
       else if (tab === 'signin') await login(url, { login: f.login.trim(), password: f.loginPassword });
@@ -339,7 +345,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                           onChange={(e) => setServerUrl(e.target.value)}
                           spellCheck={false}
                           aria-label="Server URL"
-                          placeholder={DEFAULT_SERVER_URL}
+                          placeholder={DEFAULT_SERVER_URL || 'https://notes.example.com'}
                         />
                         {serverUrl !== DEFAULT_SERVER_URL && (
                           <button type="button" className="mn-auth__link" onClick={() => setServerUrl(DEFAULT_SERVER_URL)}>

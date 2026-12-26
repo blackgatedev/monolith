@@ -38,6 +38,7 @@ export const config = {
   tmpDir: path.join(DATA_DIR, 'tmp'),
   jwtSecret: new TextEncoder().encode(loadJwtSecret()),
   publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}`,
+  webDir: process.env.WEB_DIR ? path.resolve(process.env.WEB_DIR) : null,
   maxUploadBytes: int(process.env.MAX_UPLOAD_MB, 50) * 1024 * 1024,
   /** Comma-separated list, or "*" (default) to reflect any origin. Auth is bearer-only (no cookies). */
   corsOrigins: (process.env.CORS_ORIGINS ?? '*').split(',').map((s) => s.trim()).filter(Boolean),

@@ -1,6 +1,6 @@
 // Onboarding demo tour. Mount <DemoTour/> once; call startDemoTour() to replay,
 // maybeAutoPlayTour() once after the first sign-in (kv `onboarding.tourSeen`).
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { startDemoTour, endDemoTour, goToScene, TOUR_SEEN_KEY } from './tour';
 
 export { DemoTour } from './DemoTour';
@@ -18,7 +18,7 @@ export async function maybeAutoPlayTour() {
   while (!document.querySelector('.shell') && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 120));
   if (!document.querySelector('.shell')) return;
   await new Promise((r) => setTimeout(r, 1100)); // let the shell's entrance settle
-  if (innerWidth < MIN_W || innerHeight < MIN_H) {
+  if (isWeb || innerWidth < MIN_W || innerHeight < MIN_H) {
     try { await bridge.kv.set(TOUR_SEEN_KEY, true); } catch { /* ignore */ }
     const { toast } = await import('@/ui/Toast');
     toast('A one-minute tour of Monolith is ready', { action: { label: 'Watch the tour', onClick: () => void startDemoTour() }, duration: 12_000 });

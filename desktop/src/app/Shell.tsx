@@ -1,5 +1,6 @@
 // The app shell: sidebar + titlebar + routed content, global shortcuts, and app-wide modals.
 import { installAppFocus } from '@/lib/appFocus';
+import { bridge, isWeb } from '@/lib/bridge';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { goBack, goForward, navigate, openSettings, setUi, toggleSidebar, useRoute, useSession, useUi, getState } from '@/store';
@@ -48,23 +49,34 @@ export function Shell({ entering }: { entering?: boolean }) {
     if (session?.mode === 'cloud') startSync(); else stopSync();
     return () => stopSync();
   }, [session?.mode, session?.user.id]);
-  useEffect(() => { startMcpHost(); return () => stopMcpHost(); }, []);
+  useEffect(() => { if (!isWeb) { startMcpHost(); return () => stopMcpHost(); } }, []);
   useEffect(() => listenNotifyClicks(), []);
   useEffect(() => { installRevealListener(); installAppFocus(); }, []);
   useEffect(() => installMarkdownDrop(), []);
-  useEffect(() => { if (session) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
+  useEffect(() => { if (session && !isWeb) void runAutoInstall(); }, [session?.user.id, session?.mode, session?.serverUrl]);
   useEffect(() => {
     if (!session) return;
     void loadGoogle().then((m) => { try { void m?.startGoogleSync?.(); } catch (e) { console.error(e); } });
     void import('@/integrations/ics').then((m) => m.startIcsSync()).catch((e) => console.error('[ics]', e));
-    void import('@/integrations/onedrive/engine').then((m) => m.startOneDriveSync()).catch((e) => console.error('[onedrive]', e));
+    if (!isWeb) void import('@/integrations/onedrive/engine').then((m) => m.startOneDriveSync()).catch((e) => console.error('[onedrive]', e));
   }, [session?.user.id]);
+  useEffect(() => {
+    if (!isWeb || !session) return;
+    let dirty = true;
+    const off = bridge.db.onChange(() => { dirty = true; });
+    const timer = setInterval(() => {
+      if (!dirty) return;
+      dirty = false;
+      void bridge.backup.create('auto').catch(() => { dirty = true; });
+    }, 30 * 60_000);
+    return () => { off(); clearInterval(timer); };
+  }, [session?.user.id, session?.serverUrl]);
 
   useShortcuts();
 
   return (
     <motion.div
-      className={`shell ${focusMode ? 'focus-mode' : ''}`}
+      className={`shell ${isWeb ? 'web-shell' : ''} ${focusMode ? 'focus-mode' : ''}`}
       initial="hidden" animate="shown"
       variants={{ hidden: {}, shown: { transition: { staggerChildren: 0.06, delayChildren: entering ? 0.12 : 0.02 } } }}
     >
@@ -93,8 +105,7 @@ export function Shell({ entering }: { entering?: boolean }) {
       <JoinWorkspaceModal />
       <BrowseSpacesModal />
       <ContinueCard />
-      <OneDriveHost />
-      <DiscordHostSlot />
+      {!isWeb && <><OneDriveHost /><DiscordHostSlot /></>}
       {settingsOpen && <Suspense fallback={null}><SettingsModal /></Suspense>}
     </motion.div>
   );
@@ -123,7 +134,7 @@ function Routed() {
         {route.name === 'settings' && <SettingsRedirect tab={route.tab} />}
         {route.name === 'workspace' && <Suspense fallback={null}><WorkspaceView id={route.id} tab={route.tab} /></Suspense>}
         {route.name === 'github' && <FeatureGate feature="github" title="GitHub"><Suspense fallback={null}><GitHubView /></Suspense></FeatureGate>}
-        {route.name === 'discord' && <Suspense fallback={null}><DiscordView /></Suspense>}
+        {!isWeb && route.name === 'discord' && <Suspense fallback={null}><DiscordView /></Suspense>}
         {route.name === 'gowild' && <Suspense fallback={null}><GoWildView key={sessionKey} /></Suspense>}
         {route.name === 'roblox' && <FeatureGate feature="roblox" title="Roblox analytics"><Suspense fallback={null}><RobloxView key={sessionKey} insight={route.insight} /></Suspense></FeatureGate>}
       </motion.div>

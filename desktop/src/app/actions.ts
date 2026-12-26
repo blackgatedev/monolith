@@ -1,7 +1,7 @@
 // Shell-level actions shared by sidebar, palette, home, titlebar and keyboard shortcuts.
 import type { Banner, Icon, ID, PageRecord, SpaceRecord, SpaceVisibility, StorageMode } from '@monolith/shared';
 import { keyBetween, newId, newSpace } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import {
   createPage, getState, mutateMany, navigate, selectActiveWorkspaceId, selectChildren, selectRows, selectSettings, selectSpaces, selectWorkspaceSpaces, updateSettings,
 } from '@/store';
@@ -38,7 +38,8 @@ export async function currentSpaceId(): Promise<string> {
   const first = selectWorkspaceSpaces(s, ws)[0];
   if (first) return first.id;
   if (ws) return (await createSpace({ name: 'General', storage: 'cloud', workspaceId: ws, visibility: 'open', icon: { type: 'lucide', name: 'Hash' } })).id;
-  return (await createSpace({ name: 'Personal', storage: 'local', icon: { type: 'lucide', name: 'House' } })).id;
+  const storage = isWeb && s.session?.mode === 'cloud' && navigator.onLine ? 'cloud' : 'local';
+  return (await createSpace({ name: 'Personal', storage, icon: { type: 'lucide', name: 'House' } })).id;
 }
 
 // ── Pages ───────────────────────────────────────────────────────────────────

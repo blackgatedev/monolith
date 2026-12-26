@@ -3,25 +3,46 @@ import './styles/global.css';
 
 // Everything loads dynamically so one broken module shows an error instead of a white screen.
 const q = new URLSearchParams(location.search);
+const web = import.meta.env.MODE === 'web';
 
 function showError(where: string, e: unknown) {
   console.error(`[monolith] failed to load ${where}`, e);
   const el = document.createElement('pre');
   el.style.cssText = 'position:fixed;inset:auto 16px 16px 16px;z-index:2147483647;margin:0;padding:14px 16px;background:#1a0d0d;color:#ffb4b4;border:1px solid #5a2323;border-radius:10px;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto';
-  el.textContent = `Failed to load ${where} — probably mid-edit; it will hot-reload.\n${e instanceof Error ? e.message : String(e)}`;
+  el.textContent = `Failed to load ${where}.\n${e instanceof Error ? e.message : String(e)}`;
   document.body.appendChild(el);
 }
 
 // Preview harnesses exist only in dev builds; `?notify` (the desktop popup window) is permanent.
-const devHarness = import.meta.env.DEV
+const devHarness = !web && import.meta.env.DEV
   ? (q.has('intro') || q.has('auth') || q.has('banners') ? 'intro' : q.has('db') ? 'db' : q.has('editor') ? 'editor' : q.has('search') ? 'search' : q.has('templates') ? 'templates' : q.has('tour') ? 'tour' : q.has('github') ? 'github' : q.has('discord') ? 'discord' : q.has('gowild') ? 'gowild' : q.has('roblox') ? 'roblox' : null)
   : null;
-const harness = q.has('notify') ? 'notify' : devHarness;
+const harness = !web && q.has('notify') ? 'notify' : devHarness;
+
+function mountApp() {
+  if (web && import.meta.env.PROD && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.register(import.meta.env.BASE_URL + 'offline.js').catch((e) => console.warn('[monolith] offline shell unavailable', e));
+  }
+  return Promise.all([import('./app/App'), import('./app/ErrorBoundary')])
+    .then(([{ App }, { ErrorBoundary }]) => createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>));
+}
 
 if (!harness) {
-  Promise.all([import('./app/App'), import('./app/ErrorBoundary')])
-    .then(([{ App }, { ErrorBoundary }]) => createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>))
-    .catch((e) => showError('app', e));
+  if (web && navigator.locks) {
+    // One tab owns the local replica and the rotating login session for this origin.
+    const root = document.getElementById('root')!;
+    root.textContent = 'Opening Monolith…';
+    void navigator.locks.request('monolith-web', { ifAvailable: true }, async (lock) => {
+      if (!lock) {
+        root.textContent = 'Monolith is open in another tab. Close the other tab, then reload this page.';
+        return;
+      }
+      await mountApp();
+      await new Promise<void>(() => {}); // The browser releases the lock when the page closes.
+    }).catch((e) => showError('app', e));
+  } else {
+    void mountApp().catch((e) => showError('app', e));
+  }
 }
 
 // ── TEMP preview harnesses (?intro | ?auth | ?banners | ?db). Remove before ship. ──

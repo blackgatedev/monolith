@@ -13,6 +13,7 @@ import { toast } from '@/ui/Toast';
 import { TemplatePreview, Thumb, structureOf } from './Preview';
 import { SaveAsTemplateDialog } from './SaveAsTemplate';
 import { openIcsImport } from '@/integrations/ics/ImportDialog';
+import { isWeb } from '@/lib/bridge';
 import { openOneDriveBrowser } from '@/integrations/onedrive/state';
 import { closeTemplateGallery, createFromEntry, useTemplatesUi, type GalleryOpts } from './store';
 import './templates.css';
@@ -153,9 +154,9 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
             <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openIcsImport({ spaceId: opts.spaceId ?? null }); }} title="Subscribe to or import an iCal / ICS / webcal link">
               <CalendarPlus size={15} strokeWidth={1.6} /><span>Import calendar URL…</span>
             </button>
-            <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openOneDriveBrowser({ spaceId: opts.spaceId, parentId: opts.parentId ?? null }); }} title="Open a Markdown or Word file from OneDrive or SharePoint">
+            {!isWeb && <button className="tg-rail-item" onClick={() => { closeTemplateGallery(); openOneDriveBrowser({ spaceId: opts.spaceId, parentId: opts.parentId ?? null }); }} title="Open a Markdown or Word file from OneDrive or SharePoint">
               <Cloud size={15} strokeWidth={1.6} /><span>Open from OneDrive…</span>
-            </button>
+            </button>}
           </nav>
           <div className="tg-rail-foot"><span><kbd>↑</kbd><kbd>↓</kbd> Browse</span><span><kbd>↵</kbd> Use</span><span><kbd>esc</kbd> Close</span></div>
         </aside>

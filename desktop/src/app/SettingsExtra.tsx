@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BellRing, ChevronRight, Pencil, Check, LogOut, Download, RotateCw, Trash2, Terminal, Code2, MousePointer2, Monitor, Bot } from 'lucide-react';
 import type { AiAgentKind, AiHookSettings, AiToolStatus, DeviceInfo, NotificationKind, NotificationPrefs } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { devicesApi } from '@/lib/api';
 import { updateSettings, useSession, useSettings } from '@/store';
 import { DEFAULT_NOTIFICATION_PREFS, sendTestNotification } from '@/store/notifications';
@@ -51,16 +51,22 @@ export function NotificationsTab() {
           ))}
         </div>
       </Row>
-      <Row title="Desktop popups" body="Monolith-styled popups in the corner of your screen, even while you’re in the app.">
-        <Switch checked={p.desktop} onChange={(desktop) => set({ desktop })} />
+      <Row title={isWeb ? 'Browser notifications' : 'Desktop popups'} body={isWeb ? 'Show system notifications while Monolith is open.' : 'Monolith-styled popups in the corner of your screen, even while you’re in the app.'}>
+        <Switch checked={p.desktop && (!isWeb || (typeof Notification !== 'undefined' && Notification.permission === 'granted'))} onChange={async (desktop) => {
+          if (desktop && isWeb && (typeof Notification === 'undefined' || await Notification.requestPermission() !== 'granted')) {
+            toast.error('Allow notifications for this site in your browser settings.');
+            return;
+          }
+          set({ desktop });
+        }} />
       </Row>
       <Row title="In-app notifications" body="A notice inside Monolith when desktop popups are off or muted by quiet hours.">
         <Switch checked={p.inApp} onChange={(inApp) => set({ inApp })} />
       </Row>
-      <Row title="Sound" body="A soft chime with desktop popups.">
+      {!isWeb && <Row title="Sound" body="A soft chime with desktop popups.">
         <Switch checked={p.sound} onChange={(sound) => set({ sound })} />
-      </Row>
-      <Row title="Respect Focus and fullscreen" body="Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.">
+      </Row>}
+      <Row title={isWeb ? 'Show notifications in the app when focused' : 'Respect Focus and fullscreen'} body={isWeb ? 'Use an in-app notice while this tab is active.' : 'Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.'}>
         <Switch checked={p.respectFocusAssist} onChange={(respectFocusAssist) => set({ respectFocusAssist })} />
       </Row>
       <Row title="Quiet hours" body={p.quietHours.enabled ? `No desktop popups from ${p.quietHours.start} to ${p.quietHours.end}.` : 'Pause desktop popups every night.'}>
