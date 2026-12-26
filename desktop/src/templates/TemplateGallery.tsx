@@ -114,13 +114,17 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
     else if (!inInput && ev.key.length === 1 && !ev.metaKey && !ev.ctrlKey && !ev.altKey) input.current?.focus();
   };
 
-  useEffect(() => { requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }, []);
+  useEffect(() => {
+    if (isWeb && matchMedia('(max-width: 760px)').matches) return;
+    const frame = requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, []);
   useLayoutEffect(() => {
     grid.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(selected?.id ?? '')}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [selected?.id]);
 
   const railItem = (id: Cat, label: string, Icon: React.ComponentType<{ size?: number; strokeWidth?: number }>) => (
-    <button key={id} className={`tg-rail-item ${!query && cat === id ? 'on' : ''}`} onClick={() => { setCat(id); setQuery(''); input.current?.focus(); }}>
+    <button key={id} className={`tg-rail-item ${!query && cat === id ? 'on' : ''}`} onClick={() => { setCat(id); setQuery(''); if (!isWeb || !matchMedia('(max-width: 760px)').matches) input.current?.focus(); }}>
       <Icon size={15} strokeWidth={1.6} /><span>{label}</span><em>{counts[id] ?? 0}</em>
     </button>
   );

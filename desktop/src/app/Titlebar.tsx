@@ -2,9 +2,9 @@
 import { memo, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { relTime } from './format';
-import { ArrowLeft, ArrowRight, Plus, PanelLeft, Minus, Square, X, Copy, ChevronRight, Cloud, CloudOff, RefreshCw, AlertTriangle, HardDrive, Check } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Plus, PanelLeft, Minus, Square, X, Copy, ChevronRight, Cloud, CloudOff, RefreshCw, AlertTriangle, HardDrive, Check, Search } from 'lucide-react';
 import type { PageRecord } from '@monolith/shared';
-import { bridge, isTauri } from '@/lib/bridge';
+import { bridge, isTauri, isWeb } from '@/lib/bridge';
 import { forceSync, useSyncStatus, useSyncStore } from '@/lib/sync';
 import { goBack, goForward, navigate, openSettings, selectAncestors, toggleSidebar, useRoute, useStore, useUi, usePage, useSpace } from '@/store';
 import { IconView } from '@/ui/IconView';
@@ -18,6 +18,7 @@ import { DevicesButton } from './Handoff';
 import { UpdateChip } from './UpdateChip';
 import { useDiscord } from '@/integrations/discord/state';
 import { DiscordIcon } from '@/integrations/discord/icon';
+import { toggleSearch } from '@/search/state';
 
 export function Titlebar() {
   const sidebarOpen = useUi((u) => u.sidebarOpen);
@@ -42,6 +43,7 @@ export function Titlebar() {
       </div>
       <div className="tb-drag" data-tauri-drag-region />
       <div className="tb-right">
+        {isWeb && <button className="mono-iconbtn web-mobile-search" aria-label="Search" onClick={() => toggleSearch('all')}><Search size={19} /></button>}
         {route.name === 'page' && <Presence pageId={route.id} />}
         <AiPill />
         <DevicesButton />
@@ -143,6 +145,7 @@ function SyncPill() {
       <button
         data-tour="sync-pill"
         className={`sync-pill s-${state}`}
+        aria-label={m.label}
         onClick={() => (state === 'local' ? openSettings('sync') : state === 'synced' ? openSettings('sync') : void forceSync())}
       >
         {state === 'synced' ? <Cloud size={13} strokeWidth={1.8} /> : <m.I size={13} strokeWidth={1.8} className={state === 'syncing' ? 'mono-spin' : ''} />}

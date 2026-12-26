@@ -43,6 +43,7 @@ export function Shell({ entering }: { entering?: boolean }) {
   const session = useSession();
   const settingsOpen = useUi((u) => u.settingsOpen);
   const focusMode = useUi((u) => u.focusMode);
+  const sidebarOpen = useUi((u) => u.sidebarOpen);
 
   // background services
   useEffect(() => {
@@ -81,6 +82,7 @@ export function Shell({ entering }: { entering?: boolean }) {
       variants={{ hidden: {}, shown: { transition: { staggerChildren: 0.06, delayChildren: entering ? 0.12 : 0.02 } } }}
     >
       <Sidebar />
+      {isWeb && sidebarOpen && !focusMode && <button className="web-sidebar-scrim" aria-label="Close navigation" onClick={toggleSidebar} />}
       <motion.main
         className="main"
         variants={{ hidden: { opacity: 0 }, shown: { opacity: 1, transition: { duration: 0.4 } } }}

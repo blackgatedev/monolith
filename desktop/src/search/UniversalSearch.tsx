@@ -276,6 +276,7 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
         </div>
         <Kbd>Esc</Kbd>
         <div className={`us-progress ${s.loading ? 'on' : ''}`} />
+        <button className="mono-iconbtn web-search-close" onClick={closeSearch} aria-label="Close search"><X size={18} /></button>
       </div>
 
       {/* ── operator suggestions ── */}

@@ -5,6 +5,7 @@ import { BannerArt } from '@/art/BannerArt';
 import { Lockup } from '@/art/Wordmark';
 import { MonolithMark } from '@/art/MonolithMark';
 import { DEFAULT_SERVER_URL, checkServer, createLocalProfile, login, register } from '@/lib/api';
+import { isWeb } from '@/lib/bridge';
 import './auth.css';
 
 export interface AuthScreenProps {
@@ -108,6 +109,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
 
   // focus the first field when switching tabs
   useEffect(() => {
+    if (isWeb && matchMedia('(max-width: 760px)').matches) return;
     const id = requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('input')?.focus());
     return () => cancelAnimationFrame(id);
   }, [tab]);

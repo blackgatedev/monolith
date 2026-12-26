@@ -1,9 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import './styles/global.css';
+import './styles/web-mobile.css';
 
 // Everything loads dynamically so one broken module shows an error instead of a white screen.
 const q = new URLSearchParams(location.search);
 const web = import.meta.env.MODE === 'web';
+if (web) document.documentElement.dataset.monolithWeb = '';
 
 function showError(where: string, e: unknown) {
   console.error(`[monolith] failed to load ${where}`, e);
