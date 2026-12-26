@@ -1,7 +1,7 @@
 {
   "name": "monolith",
   "private": true,
-  "version": "0.2.14",
+  "version": "0.2.23",
   "workspaces": [
     "packages/*",
     "server",
@@ -10,6 +10,8 @@
   "scripts": {
     "dev:server": "npm run dev -w server",
     "dev:desktop": "npm run dev -w desktop",
+    "dev:web": "npm run dev:browser -w desktop",
+    "build:web": "npm run build:browser -w desktop",
     "build:server": "npm run build -w server",
     "build:desktop": "npm run build -w desktop",
     "typecheck": "npm run typecheck --workspaces --if-present",

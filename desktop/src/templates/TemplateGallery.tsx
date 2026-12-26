@@ -12,7 +12,8 @@ import { Switch } from '@/ui/Switch';
 import { toast } from '@/ui/Toast';
 import { TemplatePreview, Thumb, structureOf } from './Preview';
 import { SaveAsTemplateDialog } from './SaveAsTemplate';
-import { IcsImportHost, openIcsImport } from '@/integrations/ics/ImportDialog';
+import { openIcsImport } from '@/integrations/ics/ImportDialog';
+import { isWeb } from '@/lib/bridge';
 import { openOneDriveBrowser } from '@/integrations/onedrive/state';
 import { closeTemplateGallery, createFromEntry, useTemplatesUi, type GalleryOpts } from './store';
 import { CAN, IS_TOUCH } from '@/lib/platform';
@@ -45,7 +46,6 @@ export function TemplateGallery() {
     <>
       {createPortal(<AnimatePresence>{opts && <Gallery key={opts.at} opts={opts} />}</AnimatePresence>, document.body)}
       <SaveAsTemplateDialog />
-      <IcsImportHost />
     </>
   );
 }
@@ -116,13 +116,17 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
   };
 
   // With a finger, focusing the field would raise the keyboard over the gallery before it was seen.
-  useEffect(() => { if (!IS_TOUCH) requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }, []);
+  useEffect(() => {
+    if (IS_TOUCH || (isWeb && matchMedia('(max-width: 760px)').matches)) return;
+    const frame = requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, []);
   useLayoutEffect(() => {
     grid.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(selected?.id ?? '')}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [selected?.id]);
 
   const railItem = (id: Cat, label: string, Icon: React.ComponentType<{ size?: number; strokeWidth?: number }>) => (
-    <button key={id} className={`tg-rail-item ${!query && cat === id ? 'on' : ''}`} onClick={() => { setCat(id); setQuery(''); if (!IS_TOUCH) input.current?.focus(); }}>
+    <button key={id} className={`tg-rail-item ${!query && cat === id ? 'on' : ''}`} onClick={() => { setCat(id); setQuery(''); if (!IS_TOUCH && (!isWeb || !matchMedia('(max-width: 760px)').matches)) input.current?.focus(); }}>
       <Icon size={15} strokeWidth={1.6} /><span>{label}</span><em>{counts[id] ?? 0}</em>
     </button>
   );
@@ -168,7 +172,7 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
         <section className="tg-main">
           <div className="tg-search">
             <Search size={15} strokeWidth={1.7} />
-            <input ref={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search 45+ templates: sprint, internship, BOM, lecture…" spellCheck={false} aria-label="Search templates" />
+            <input ref={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search templates" spellCheck={false} aria-label="Search templates" />
             {query && <button className="tg-clear" onClick={() => { setQuery(''); input.current?.focus(); }} aria-label="Clear search"><X size={13} /></button>}
           </div>
           <div className="tg-grid-head"><h2>{heading}</h2><p>{blurb}</p></div>

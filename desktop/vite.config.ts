@@ -1,38 +1,65 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { frontierPreview } from './frontierPreview.ts';
+import pkg from './package.json' with { type: 'json' };
 
 const host = process.env.TAURI_DEV_HOST;
+const webBase = process.env.MONOLITH_WEB_BASE || '/';
 
-/**
- * The web app (`npm run build:webapp`, mode "webapp"): the browser build made installable on a
- * phone's home screen. This writes its service worker (webapp/sw.js) with the names of this
- * build's files in front, so the app starts without a connection and a new build replaces the
- * old one whole. The desktop and iOS builds do not use this mode and get no service worker.
- */
-function webAppShell(): Plugin {
-  return {
-    name: 'monolith-webapp-shell',
-    apply: 'build',
-    // After the files are written: by then the bundle holds exactly what is on disk (Vite drops
-    // the empty scripts of style-only chunks late).
-    writeBundle(options, bundle) {
-      const files = Object.keys(bundle).filter((f) => f !== 'index.html' && !f.endsWith('.map')).sort();
-      const build = createHash('sha256').update(files.join('|')).digest('hex').slice(0, 12);
-      const source = readFileSync(fileURLToPath(new URL('./webapp/sw.js', import.meta.url)), 'utf8');
-      const head = [`const BUILD = ${JSON.stringify(build)};`, `const FILES = ${JSON.stringify(files)};`];
-      writeFileSync(join(options.dir ?? 'dist-webapp', 'sw.js'), [...head, source].join('\n'));
+export default defineConfig(({ mode, command }) => ({
+  base: mode === 'web' ? webBase : '/',
+  plugins: [react(), frontierPreview(), ...(mode === 'web' && command === 'build' ? [{
+    name: 'monolith-offline',
+    enforce: 'post' as const,
+    generateBundle(_options, bundle) {
+      const urls = ['', 'favicon.svg', 'brand/star.png', 'brand/star-256.png', ...Object.keys(bundle).filter((file) => file.startsWith('web-assets/')).sort()].map((file) => webBase + file);
+      const version = createHash('sha256').update(JSON.stringify(urls)).digest('hex').slice(0, 16);
+      this.emitFile({
+        type: 'asset',
+        fileName: 'offline.js',
+        source: `
+const base = ${JSON.stringify(webBase)};
+const cachePrefix = 'monolith-shell:' + base + ':';
+const cacheName = cachePrefix + '${version}';
+const files = new Set(${JSON.stringify(urls)});
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll([...files])));
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(Promise.all([
+    self.clients.claim(),
+    caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith(cachePrefix) && key !== cacheName).map((key) => caches.delete(key)))),
+  ]));
+});
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin || url.search || !files.has(url.pathname)) return;
+  event.respondWith(caches.open(cacheName).then(async (cache) => (await cache.match(url.pathname)) ?? fetch(request)));
+});
+self.addEventListener('notificationclick', (event) => {
+  const detail = event.notification.data;
+  event.notification.close();
+  event.waitUntil(self.clients.matchAll({ type: 'window' }).then(async (clients) => {
+    const client = clients.find((item) => new URL(item.url).pathname.startsWith(base));
+    if (client) {
+      await client.focus();
+      client.postMessage({ type: 'monolith-notification', detail });
+    } else {
+      const page = detail?.target?.pageId;
+      await self.clients.openWindow(base + (page ? '#page/' + encodeURIComponent(page) : '#inbox'));
+    }
+  }));
+});`,
+      });
     },
-  };
-}
-
-export default defineConfig(({ mode }) => ({
-  plugins: mode === 'webapp' ? [react(), webAppShell()] : [react()],
-  // The web app may be served from any folder of a site (a project page, for example).
-  base: mode === 'webapp' ? './' : '/',
+  }] : [])],
+  define: {
+    __MONOLITH_VERSION__: JSON.stringify(pkg.version),
+    ...(mode === 'web' ? { 'import.meta.env.VITE_GOOGLE_CLIENT_SECRET': 'undefined' } : {}),
+  },
   clearScreen: false,
   resolve: {
     alias: {
@@ -49,6 +76,7 @@ export default defineConfig(({ mode }) => ({
   },
   envPrefix: ['VITE_', 'TAURI_ENV_'],
   build: {
+    assetsDir: mode === 'web' ? 'web-assets' : 'assets',
     target: 'es2023',
     minify: 'esbuild',
     // The UI runs in WebView2 (Chromium) on Windows and WKWebView (WebKit) on macOS. With a named
@@ -59,7 +87,5 @@ export default defineConfig(({ mode }) => ({
     cssTarget: ['chrome120', 'safari17'],
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
-    // Its own folder: `dist` is what the desktop and iOS apps bundle.
-    outDir: mode === 'webapp' ? 'dist-webapp' : 'dist',
   },
 }));

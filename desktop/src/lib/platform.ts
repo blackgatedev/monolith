@@ -3,7 +3,8 @@
 //   macOS  1. the window: macOS draws its own close/minimize/zoom buttons at the top left, so the
 //             custom Windows buttons are not rendered and that corner keeps clear of them (MAC_WINDOW);
 //          2. shortcut hints show the Mac modifier symbols (keys());
-//          3. a few words name the Mac equivalent (OS.tray → "menu bar", OS.fileManager → "Finder").
+//          3. a few words name the Mac equivalent (OS.tray → "menu bar", OS.fileManager → "Finder");
+//          4. there is no Discord panel (CAN.discord).
 //   iOS    1. no window at all: the page fills the screen and keeps clear of the notch and the home
 //             indicator (safe areas, styles/mobile.css);
 //          2. touch instead of a pointer: nothing depends on hover, menus open as sheets from the
@@ -12,6 +13,9 @@
 //             tab bar sits at the bottom (PHONE / usePhone(), html[data-phone]);
 //          4. what a phone cannot have is not offered: tray, launch at sign-in, the self-updater,
 //             the Discord panel, OneDrive folders, the local MCP endpoint and AI-tool setup (CAN).
+//   Web    the browser build (`--mode web`, isWeb in lib/bridge.ts) has its own phone layout in
+//          styles/web-mobile.css, so none of the iOS app's touch and phone behaviour applies there,
+//          also not in Safari on an iPhone. CAN leaves out what a browser cannot do.
 // Every shortcut handler already accepts Ctrl or ⌘, so this file is about what is shown, not what works.
 import { useSyncExternalStore } from 'react';
 
@@ -20,14 +24,15 @@ const hasWindow = typeof window !== 'undefined';
 const params = hasWindow && typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
 // (`import.meta.env` is Vite's: under plain Node, where the unit tests run, there is none.)
 const dev = !!import.meta.env?.DEV;
+const web = import.meta.env?.MODE === 'web';
 
 /**
  * The iOS app (iPhone or iPad). An iPad may introduce itself as a Mac, so touch points decide there.
  * Dev only: `?ios` previews it in a desktop browser (with `?safe=59,34` for a notch and home bar).
  */
-export const IS_IOS = /iPhone|iPad|iPod/.test(ua)
+export const IS_IOS = !web && (/iPhone|iPad|iPod/.test(ua)
   || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
-  || (dev && params.has('ios'));
+  || (dev && params.has('ios')));
 
 /** An iPad: the desktop layout fits, with touch. */
 export const IS_IPAD = IS_IOS && !/iPhone|iPod/.test(ua) && (/iPad|Macintosh/.test(ua));
@@ -51,7 +56,7 @@ export const MAC_WINDOW = (IS_MAC && inTauri) || forced;
  * and all: its on-screen keyboard and touch gestures in WebView2 have not been tried with this.
  * Dev only: `?touch` turns it on in a desktop browser.
  */
-export const IS_TOUCH = IS_IOS || (dev && params.has('touch'));
+export const IS_TOUCH = IS_IOS || (!web && dev && params.has('touch'));
 
 /**
  * What this platform can do. A phone has no tray, no launch at sign-in, no second webview and no
@@ -59,19 +64,19 @@ export const IS_TOUCH = IS_IOS || (dev && params.has('touch'));
  */
 export const CAN = {
   /** Tray / menu bar icon, close-to-tray, launch at sign-in, quitting from inside the app. */
-  background: !IS_IOS,
-  /** The self-updater (the App Store updates the iOS app). */
-  selfUpdate: !IS_IOS,
-  /** Always-on-top popup notifications outside the app. */
+  background: !IS_IOS && !web,
+  /** The self-updater (the App Store updates the iOS app, a reload the web app). */
+  selfUpdate: !IS_IOS && !web,
+  /** Notifications outside the app: always-on-top popup cards, on the web the browser's own. */
   desktopPopups: !IS_IOS,
-  /** The Discord panel (Discord's own app in a second webview). */
-  discord: !IS_IOS,
+  /** The Discord panel (Discord's own app in a second webview): the Windows app only. */
+  discord: !IS_IOS && !IS_MAC && !web,
   /** OneDrive and SharePoint folders synced to this computer. */
-  onedrive: !IS_IOS,
+  onedrive: !IS_IOS && !web,
   /** The local MCP endpoint, the skill and the hooks for AI tools on this computer. */
-  localAi: !IS_IOS,
+  localAi: !IS_IOS && !web,
   /** Sign-in through the system browser with a loopback redirect (Google Calendar). */
-  loopbackOAuth: !IS_IOS,
+  loopbackOAuth: !IS_IOS && !web,
   /** Export a page straight to PDF. */
   pdfExport: !IS_IOS,
   /** Import a whole folder (an Obsidian vault). */
@@ -158,7 +163,7 @@ export function installMacWindow(): void {
 /** Below this width (CSS px) the sidebar no longer fits beside the content. */
 export const PHONE_MAX_WIDTH = 760;
 const PHONE_QUERY = `(max-width: ${PHONE_MAX_WIDTH - 1}px), (max-height: 480px) and (pointer: coarse)`;
-const phoneMql = hasWindow && window.matchMedia ? window.matchMedia(PHONE_QUERY) : null;
+const phoneMql = !web && hasWindow && window.matchMedia ? window.matchMedia(PHONE_QUERY) : null;
 
 /** Whether the phone layout applies right now (not reactive: use usePhone() in components). */
 export function isPhone(): boolean {
@@ -183,7 +188,11 @@ export function usePhone(): boolean {
 export function installPlatform(): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  if (IS_IOS) root.dataset.ios = IS_IPAD ? 'ipad' : 'iphone';
+  if (IS_IOS) {
+    root.dataset.ios = IS_IPAD ? 'ipad' : 'iphone';
+    // An app does not zoom: focusing a field or a double tap would otherwise scale the whole interface.
+    document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+  }
   if (IS_TOUCH) root.dataset.touch = '';
   const sync = () => { if (isPhone()) root.dataset.phone = ''; else delete root.dataset.phone; };
   sync();

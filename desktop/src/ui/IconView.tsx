@@ -39,7 +39,7 @@ export function useAssetUrl(id: string | null | undefined): string {
     if (!id) return;
     const h = (e: Event) => { if ((e as CustomEvent).detail === id) force((n) => n + 1); };
     window.addEventListener(ASSET_EVENT, h);
-    if (bridge.kind === 'mock') window.addEventListener('mock-asset', h);
+    if (bridge.kind !== 'tauri') window.addEventListener('mock-asset', h);
     // bytes may reach the server a moment after the record that references them: keep retrying (with backoff)
     // while this is on screen
     let alive = true;

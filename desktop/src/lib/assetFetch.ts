@@ -5,7 +5,7 @@
 // aren't local it fetches them from the server (which checks read access), stores them locally (offline
 // later) and announces `monolith:asset` so views re-render with the now-available URL.
 import type { ID } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { authedFetch } from '@/lib/api';
 import { getState } from '@/store';
 
@@ -14,6 +14,10 @@ export const ASSET_EVENT = 'monolith:asset';
 const present = new Set<ID>();
 const inflight = new Map<ID, Promise<boolean>>();
 const backoff = new Map<ID, { n: number; next: number }>();
+const profileKey = () => {
+  const session = getState().session;
+  return JSON.stringify([session?.serverUrl, session?.user.id]);
+};
 
 /** Tell views showing `id` that its bytes are now local. */
 export function announceAsset(id: ID) {
@@ -36,13 +40,16 @@ export function ensureAsset(id: ID | null | undefined): Promise<boolean> {
   const b = backoff.get(id);
   if (b && Date.now() < b.next) return Promise.resolve(false);
   const p = (async () => {
+    const profile = profileKey();
     try {
       if (await bridge.assets.has(id)) { present.add(id); return false; }
       const s = getState().session;
       if (s?.mode !== 'cloud' || !s.serverUrl) return false;
       const res = await authedFetch(`/assets/${encodeURIComponent(id)}`);
       if (!res.ok) throw new Error(String(res.status));
-      await bridge.assets.putBytes(id, new Uint8Array(await res.arrayBuffer()));
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (isWeb && profile !== profileKey()) return false;
+      await bridge.assets.putBytes(id, bytes);
       backoff.delete(id);
       announceAsset(id);
       return true;

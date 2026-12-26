@@ -4,7 +4,7 @@ The Rust side of Monolith. It owns everything native: the local SQLite store, OS
 content-addressed asset store and `monolith://` protocol, backups, the local MCP endpoint, the
 OAuth loopback receiver and window helpers. The UI reaches all of it through
 `desktop/src/lib/bridge.tauri.ts`, which implements `MonolithBridge` (`packages/shared/src/bridge.ts`)
-with the same semantics as `bridge.mock.ts`.
+with the same semantics as the browser adapter in `bridge.browser.ts`.
 
 ## Run
 
@@ -38,7 +38,8 @@ Rust: `export PATH="$HOME/.cargo/bin:$PATH"` in Git Bash. Logs: `RUST_LOG=monoli
 | `src/aitools.rs` | Skill + MCP config install for Claude Code, Codex, Cursor, Gemini CLI, Claude Desktop |
 | `src/power.rs` | `power://event` (suspend/resume/lock/unlock), `app_device_name` |
 | `src/mac.rs` | macOS only: the native counterpart of the `win` modules (power and lock events, Focus / fullscreen state, popup window behaviour, PDF export, page-to-Rust messages) |
-| `src/mobile.rs` | iOS only: what answers in place of `shell.rs`, `notify.rs` and `discord/`, which a phone does not have (same command names) |
+| `src/mobile.rs` | iOS only: what answers in place of `shell.rs` and `notify.rs`, which a phone does not have (same command names) |
+| `src/discord_none.rs` | macOS and iOS: what answers in place of `discord/` (same command names) |
 | `src/qa.rs` | `qa` feature only: commands for the CI smoke run (never in release builds) |
 | `icons/make_spark.py` | Draws the 1024 px spark; then `npx tauri icon icons/spark-1024.png` |
 | `scripts/mcp-test.sh` | curl smoke test for the running MCP endpoint |
@@ -232,7 +233,7 @@ thread. Animating anything inside the region (the tour camera, titlebar pills) c
 
 The Mac app is the same app as the Windows one. `tauri.macos.conf.json` is merged over
 `tauri.conf.json` on macOS and holds everything that differs in configuration; the code that differs
-sits behind `cfg(target_os = "macos")`, mostly in `src/mac.rs` and `src/discord/mac.rs`.
+sits behind `cfg(target_os = "macos")`, mostly in `src/mac.rs`.
 
 | Windows | macOS |
 |---|---|
@@ -246,8 +247,16 @@ sits behind `cfg(target_os = "macos")`, mostly in `src/mac.rs` and `src/discord/
 | Acrylic popup windows, `WS_EX_NOACTIVATE` | Transparent windows over a HUD material (needs `macOSPrivateApi`), `focusable(false)`, on every Space. A click does not activate Monolith (`mac::style_popup`). WebKit reports hover only to the key window, which a card never is, so the shell mirrors the pointer as `html.mn-hover` |
 | `PrintToPdf` | `NSPrintOperation` of the webview, saved to the file with no panel |
 | OneDrive roots from the registry, placeholder attributes | `~/Library/CloudStorage/OneDrive-*`, the dataless file flag |
-| Discord through the DevTools protocol | The same calls and events, answered by `discord/mac.rs` with a hook inside the page (`discord/hook.js`) |
+| Extra popup windows close after a minute idle | The same; the hover tracker goes away with its window |
 | NSIS installer, `latest.json` | Universal `.dmg` (`dmg/` holds the installer window artwork), `.app.tar.gz` entries in the same `latest.json` |
+
+No counterpart in WebKit: low memory mode (`perf.rs` turns WebView2's GPU process off; Settings leaves
+the row out on a Mac), and WebView2's memory level and `Memory.simulatePressureNotification` (WebKit trims
+itself when macOS reports memory pressure).
+
+Not part of the Mac app: the Discord panel. `discord/` is not compiled in, `src/discord_none.rs` answers its
+commands, and `CAN.discord` keeps it out of the interface. The app therefore asks for neither the camera nor
+the microphone.
 
 Not ported, on purpose: `stack.rs` (stack samples and wait chains of a blocked UI thread) and the
 window-message counters in `trace.rs` are Win32 diagnostics. The watchdog itself runs everywhere.
@@ -262,8 +271,7 @@ after an update; a Developer ID signature does not have that problem.
 `ci.yml` runs on every push to a `contributor/*` branch. Its `macos` jobs run `cargo test`, build a
 debug `Monolith.app` with `--features qa` and a QA identifier, and run `scripts/mac-smoke.sh`: the
 app is launched on the runner and `scripts/mac-smoke.js` walks a new profile through first run, a
-page, search, settings, popups, a PDF export and the Discord sign-in page, exercising the Discord
-backend as far as it goes without an account. Screenshots, the PDF and the trace log are uploaded as
+page, search, settings, popups and a PDF export. Screenshots, the PDF and the trace log are uploaded as
 the `macos-smoke-*` artifacts; `macos-dmg` uploads the unsigned universal installer and a picture of
 its window, and `macos-dmg-launch` installs that `.dmg` on the other kind of Mac (Intel, macOS 15)
 and starts it. The smoke script refuses the production identifier, because it starts from an empty
@@ -280,9 +288,9 @@ is merged over `tauri.conf.json` for iOS (identifier `app.monolith.mobile`, iOS 
 `Info.ios.plist` holds the iOS-only plist keys, and `gen/apple/` is the Xcode project that
 `tauri ios init` generated (its icons and dark launch screen are ours; the rest is as generated).
 
-What a phone does not have is not compiled in: `shell.rs`, `notify.rs` and `discord/` are desktop
-modules, and `src/mobile.rs` answers the same commands in their place, so the page calls one command
-list on every platform. On the page side `desktop/src/lib/platform.ts` decides what is offered (`CAN`)
+What a phone does not have is not compiled in: `shell.rs` and `notify.rs` are desktop modules and
+`discord/` a Windows one. `src/mobile.rs` and `src/discord_none.rs` answer the same commands in their
+place, so the page calls one command list on every platform. On the page side `desktop/src/lib/platform.ts` decides what is offered (`CAN`)
 and when the phone layout applies; `desktop/src/styles/mobile.css` holds that layout.
 
 | Desktop | iOS |
@@ -322,20 +330,12 @@ the iOS app yet: `release.yml` builds Windows and macOS only.
 The phone layout also runs in the browser dev build: `npm run dev`, then a narrow window, or
 `http://localhost:1420/?ios&safe=59,34` for the iOS behaviour with a notch and a home indicator.
 
-### An iPhone without signing: the web app
+### An iPhone without signing: Monolith Web
 
-An iOS app has to be signed, and a signature made with a free Apple ID lasts seven days. The
-browser client needs none. `npm run build:webapp` (in `desktop/`) builds it into
-`desktop/dist-webapp`: the same interface on the browser store (`src/lib/bridge.mock.ts`,
-IndexedDB), syncing with the server like every other client. Serve that folder over HTTPS from
-any path of any static host, open it in Safari on the phone and choose Share > Add to Home Screen:
-it then opens full screen with the phone layout, starts without a connection (a service worker
-keeps the build's files, `webapp/sw.js`), and never expires.
-
-What it is not is the native app: data lives in the browser's storage for that site (cloud spaces
-also on the server), the session is kept in `localStorage` instead of the Keychain, and exports
-are downloads. The desktop and iOS builds are untouched by this mode (no service worker, same
-`dist`).
+An iOS app has to be signed, and a signature made with a free Apple ID lasts seven days. Monolith Web
+(`npm run build:browser`, published by `pages.yml`; see "Web app" in the main README) needs none: open
+it in Safari on the phone and choose Share > Add to Home Screen. It has its own phone layout
+(`styles/web-mobile.css`), so the iOS app's phone and touch code (`lib/platform.ts`) stays off there.
 
 ### Checking a change without a Mac
 

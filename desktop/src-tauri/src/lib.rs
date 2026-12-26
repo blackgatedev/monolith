@@ -4,24 +4,30 @@ pub mod aitools;
 pub mod assets;
 pub mod backup;
 pub mod db;
-#[cfg(desktop)]
+// The Discord panel is part of the Windows app only.
+#[cfg(not(any(mobile, target_os = "macos")))]
+pub mod discord;
+#[cfg(any(mobile, target_os = "macos"))]
+#[path = "discord_none.rs"]
 pub mod discord;
 pub mod files;
 pub mod github;
+pub mod gowild;
 pub mod hook;
 pub mod ics;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod mcp;
-// iOS: stand-ins for the desktop-only modules (shell, notify, discord), same command names.
+// iOS: stand-ins for the desktop-only modules (shell, notify), same command names.
 #[cfg(mobile)]
 mod mobile;
 #[cfg(mobile)]
-pub use mobile::{discord, notify, shell};
+pub use mobile::{notify, shell};
 #[cfg(desktop)]
 pub mod notify;
 pub mod oauth;
 pub mod onedrive;
+pub mod perf;
 pub mod power;
 #[cfg(feature = "qa")]
 pub mod qa;
@@ -60,9 +66,14 @@ fn init_tracing() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_tracing();
+    // Before any webview exists: WebView2 reads its browser arguments once per process.
+    #[cfg(windows)]
+    perf::apply_at_startup();
 
     let builder = tauri::Builder::default();
     // Desktop only (iOS has one instance, no sign-in autostart, and updates through the App Store).
+    #[cfg(all(feature = "qa", target_os = "macos"))]
+    let builder = builder.activate_ignoring_other_apps(!qa::quiet());
     #[cfg(desktop)]
     let builder = builder
         // Must be first: a second launch focuses the existing window instead.
@@ -194,6 +205,8 @@ pub fn run() {
         .invoke_handler({
             let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             db::db_query,
+            perf::perf_low_memory,
+            perf::perf_set_low_memory,
             db::db_get,
             db::db_mutate,
             db::db_apply_remote,
@@ -255,11 +268,13 @@ pub fn run() {
             aitools::ai_hooks_get,
             aitools::ai_hooks_set,
             ics::ics_fetch,
+            gowild::gowild_booking_page,
             github::github_request,
             github::github_download,
             github::github_has_token,
             github::github_set_token,
             github::github_sign_out,
+            github::github_set_workspace,
             github::github_import_gh,
             github::github_gh_available,
             github::github_device_start,
@@ -267,6 +282,7 @@ pub fn run() {
             discord::discord_status,
             discord::discord_start,
             discord::discord_stop,
+            discord::discord_set_workspace,
             discord::discord_show,
             discord::discord_hide,
             discord::discord_snapshot,
@@ -294,10 +310,7 @@ pub fn run() {
             shell::app_quit,
         ]);
             // QA builds only (CI smoke run): see qa.rs.
-            #[cfg(all(feature = "qa", desktop))]
-            let qa_handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
-                Box::new(tauri::generate_handler![qa::qa_print_pdf, qa::qa_discord_cdp, qa::qa_file_head]);
-            #[cfg(all(feature = "qa", mobile))]
+            #[cfg(feature = "qa")]
             let qa_handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
                 Box::new(tauri::generate_handler![qa::qa_print_pdf, qa::qa_file_head]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
@@ -331,6 +344,10 @@ pub fn run() {
         if let RunEvent::Reopen { .. } = event {
             shell::reveal(handle);
             return;
+        }
+        // An exit with no such line before it was asked for by the system (Dock > Quit, log out).
+        if let RunEvent::ExitRequested { code, .. } = &event {
+            tracing::info!("exit requested (code {code:?})");
         }
         if let RunEvent::Exit = event {
             // Agent hooks must not find a dead endpoint (they would just time out faster, but still).

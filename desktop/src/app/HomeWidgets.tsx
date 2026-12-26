@@ -1,5 +1,5 @@
 // Home widgets. Each widget subscribes narrowly; heavy derivations are memoized on the records Map.
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Pin, PinOff, ArrowUpRight, Clock3, CalendarCheck2, Zap, CalendarRange, LayoutGrid, Clock as ClockIcon, BarChart3, CornerDownLeft, Table2, Plus } from 'lucide-react';
 import type { AnyRecord, ID, PageRecord, WidgetType } from '@monolith/shared';
@@ -15,6 +15,10 @@ import { collect, dueLabel, setDone, todayTasks, upcomingTasks, type Task } from
 import { loadDatabase, type DatabaseModule } from './external';
 import { AiActivityWidget } from './ai/AiActivity';
 import { Spark } from '@/ui/Spark';
+import { Gamepad2 } from 'lucide-react';
+
+const RobloxWidgetLazy = lazy(() => import('@/integrations/roblox/Widget').then((m) => ({ default: m.RobloxWidget })));
+function RobloxWidgetBody() { return <Suspense fallback={null}><RobloxWidgetLazy /></Suspense>; }
 
 function SparkIcon({ size = 18 }: { size?: number }) { return <Spark size={size - 2} />; }
 
@@ -31,6 +35,7 @@ export const WIDGETS: Record<WidgetType, { icon: React.ComponentType<{ size?: nu
   clock: { icon: ClockIcon, Body: ClockBody, defaultColumn: 'side' },
   stats: { icon: BarChart3, Body: StatsBody, defaultColumn: 'side' },
   aiActivity: { icon: SparkIcon, Body: AiActivityWidget, defaultColumn: 'side' },
+  roblox: { icon: Gamepad2, Body: RobloxWidgetBody, defaultColumn: 'side' },
 };
 
 function useNow(ms = 60_000) {

@@ -5,6 +5,7 @@ import { BannerArt } from '@/art/BannerArt';
 import { Lockup } from '@/art/Wordmark';
 import { MonolithMark } from '@/art/MonolithMark';
 import { DEFAULT_SERVER_URL, checkServer, createLocalProfile, login, register } from '@/lib/api';
+import { isWeb } from '@/lib/bridge';
 import './auth.css';
 
 export interface AuthScreenProps {
@@ -79,7 +80,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
   const [leaving, setLeaving] = useState(false);
   const [showPw, setShowPw] = useState(false);
 
-  const [serverOpen, setServerOpen] = useState(false);
+  const [serverOpen, setServerOpen] = useState(!DEFAULT_SERVER_URL);
   const [serverUrl, setServerUrl] = useState(() => {
     try {
       return localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER_URL;
@@ -108,6 +109,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
 
   // focus the first field when switching tabs
   useEffect(() => {
+    if (isWeb && matchMedia('(max-width: 760px)').matches) return;
     const id = requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('input')?.focus());
     return () => cancelAnimationFrame(id);
   }, [tab]);
@@ -150,6 +152,12 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     setBusy(true);
     setBanner(null);
     const url = serverUrl.trim().replace(/\/+$/, '');
+    if (tab !== 'offline' && !url) {
+      setServerOpen(true);
+      setBanner({ text: 'Enter your Monolith sync server URL, or choose Offline.' });
+      setBusy(false);
+      return;
+    }
     try {
       if (tab === 'create') await register(url, { username: f.username, email: f.email.trim(), name: f.name.trim(), password: f.password });
       else if (tab === 'signin') await login(url, { login: f.login.trim(), password: f.loginPassword });
@@ -341,7 +349,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                           {...LITERAL}
                           inputMode="url"
                           aria-label="Server URL"
-                          placeholder={DEFAULT_SERVER_URL}
+                          placeholder={DEFAULT_SERVER_URL || 'https://notes.example.com'}
                         />
                         {serverUrl !== DEFAULT_SERVER_URL && (
                           <button type="button" className="mn-auth__link" onClick={() => setServerUrl(DEFAULT_SERVER_URL)}>

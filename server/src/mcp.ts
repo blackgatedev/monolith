@@ -22,6 +22,7 @@ import { applyMutations, getRecord, rowToRecord } from './records.ts';
 import { flushDerived } from './ydocs.ts';
 import { movePages } from './moves.ts';
 import { featureAllows, workspaceOfScope } from './features.ts';
+import { robloxTools, readRoblox } from './roblox/tools.ts';
 
 /** Live scopes readable by ?1 (effective space access + own user scope + workspace scopes). Must appear first in a query. */
 const SCOPES = `(${ACCESSIBLE_SPACES_SQL}
@@ -326,15 +327,24 @@ export function recordSourceFor(userId: string, opts: { clientId?: string; clien
 }
 
 function buildServer(req: FastifyRequest) {
+  const userId = uid(req);
   const server = new Server({ name: 'monolith', version: config.version }, { capabilities: { tools: {} } });
   const source = recordSourceFor(uid(req), { client: clientFor(req), sid: req.principal?.sid ?? null });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: MCP_TOOL_DEFS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema as { type: 'object' } })),
+    tools: [...MCP_TOOL_DEFS, ...robloxTools].map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema as { type: 'object' } })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     try {
-      const result = await runMcpTool(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, source);
-      const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      const result = req.params.name.startsWith('roblox_')
+        ? readRoblox(userId, req.params.name, req.params.arguments ?? {})
+        : await runMcpTool(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, source);
+      let text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      if(req.params.name==='monolith_read' && req.params.arguments?.op==='help'){
+        const which=(req.params.arguments.args as {op?:string}|undefined)?.op;
+        const tool=robloxTools.find(t=>t.name===which);
+        if(tool) text=JSON.stringify(tool,null,2);
+        else if(!which||which==='all') text+='\nStandalone read-only Roblox tools\n'+robloxTools.map(t=>t.name+' - '+t.description).join('\n');
+      }
       return { content: [{ type: 'text', text }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e instanceof Error ? e.message : String(e)}` }], isError: true };

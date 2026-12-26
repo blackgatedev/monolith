@@ -1,6 +1,6 @@
 [package]
 name = "monolith"
-version = "0.2.14"
+version = "0.2.23"
 description = "Monolith: local-first notes and workspace"
 authors = ["Monolith"]
 edition = "2021"
@@ -74,7 +74,6 @@ block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSString", "NSObject", "NSArray", "NSDictionary", "NSNotification", "NSDistributedNotificationCenter", "NSURL", "NSData", "NSError", "NSThread", "NSGeometry", "NSValue", "NSOperation", "NSDate", "NSUserDefaults", "NSProcessInfo", "NSEnumerator", "NSKeyValueCoding", "NSRunLoop"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSWindow", "NSView", "NSResponder", "NSScreen", "NSGraphics", "NSColor", "NSVisualEffectView", "NSPrintInfo", "NSPrintOperation", "NSEvent", "NSImage", "NSPanel"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessageHandler", "WKScriptMessage", "WKUserScript", "WKPreferences", "WKFrameInfo"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -4,6 +4,7 @@ import { ImageIcon, Move, SmilePlus, FileQuestion, Table2 } from 'lucide-react';
 import type { Banner, PageRecord } from '@monolith/shared';
 import { navigate, updatePage, usePage, useStore } from '@/store';
 import { useSyncStore } from '@/lib/sync';
+import { isWeb } from '@/lib/bridge';
 import { IconView } from '@/ui/IconView';
 import { BannerView } from '@/ui/Banner';
 import { IconPickerPopover } from '@/ui/IconPicker';
@@ -114,7 +115,7 @@ function PageHeader({ page, readOnly }: { page: PageRecord; readOnly: boolean })
         </div>
       )}
       <TitleInput page={page} readOnly={readOnly} />
-      {page.external && <Suspense fallback={null}><OneDriveChip page={page} /></Suspense>}
+      {!isWeb && page.external && <Suspense fallback={null}><OneDriveChip page={page} /></Suspense>}
       <IconPickerPopover open={!!iconAnchor} anchor={iconAnchor} onClose={() => setIconAnchor(null)} value={page.icon} spaceId={page.spaceId} onChange={(icon) => void updatePage(page, { icon })} />
       <BannerPickerPopover open={!!bannerAnchor} anchor={bannerAnchor} onClose={() => setBannerAnchor(null)} value={page.banner} spaceId={page.spaceId} onChange={(banner) => void updatePage(page, { banner })} />
     </div>

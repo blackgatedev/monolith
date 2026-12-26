@@ -36,7 +36,6 @@
     "macOS": {
       "minimumSystemVersion": "14.0",
       "signingIdentity": "-",
-      "entitlements": "Entitlements.plist",
       "dmg": {
         "background": "dmg/background.png",
         "windowSize": {

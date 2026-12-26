@@ -2,16 +2,16 @@
 import { useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { isTauri } from '@/lib/bridge';
-import { setUi } from '@/store';
+import { setUi, useActiveWorkspace } from '@/store';
 import { Switch } from '@/ui/Switch';
 import { confirm } from '@/ui/Modal';
 import { useFeature } from '@/lib/features';
 import { DiscordIcon } from './icon';
-import { OS } from '@/lib/platform';
 import { loadDiscordPrefs, openDiscord, setDiscordPref, useDiscord } from './state';
 import './discord.css';
 
 export function DiscordPanel() {
+  const workspace = useActiveWorkspace();
   const prefs = useDiscord((s) => s.prefs);
   const signedIn = useDiscord((s) => s.signedIn);
   const allowed = useFeature('discord');
@@ -39,7 +39,7 @@ export function DiscordPanel() {
         <div className="dsp-logo"><DiscordIcon size={18} /></div>
         <div className="dsp-text">
           <h2>Discord</h2>
-          <p>Monolith shows your Discord in its own interface by reading what the official Discord app loads. You sign in to Discord itself; Monolith never sees your password.</p>
+          <p>Monolith shows your Discord in its own interface by reading what the official Discord app loads. You sign in to Discord itself; Monolith never sees your password. Each workspace has its own Discord sign-in; this is <b>{workspace?.name ?? 'Personal'}</b>’s.</p>
         </div>
         {allowed && prefs.enabled && <button className="dsc-btn sm" onClick={() => { setUi({ settingsOpen: false }); openDiscord(); }}>Open</button>}
       </header>
@@ -50,7 +50,7 @@ export function DiscordPanel() {
       <Row title="Stay connected in the background" sub="Keeps Discord running after you leave the Discord view and after restarts, so mentions, DMs and calls keep working.">
         <Switch checked={prefs.background} onChange={(v) => void setDiscordPref('background', v)} label="Stay connected in the background" />
       </Row>
-      <Row title="Show Discord notifications as Monolith popups" sub={`Discord decides what notifies you (your Discord notification settings); Monolith shows it and respects ${OS.focus}.`}>
+      <Row title="Show Discord notifications as Monolith popups" sub="Discord decides what notifies you (your Discord notification settings); Monolith shows it and respects Focus Assist.">
         <Switch checked={prefs.notify} onChange={(v) => void setDiscordPref('notify', v)} label="Route Discord notifications through Monolith" />
       </Row>
       {isTauri && (

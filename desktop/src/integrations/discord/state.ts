@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { bridge, isTauri } from '@/lib/bridge';
 import { getState, navigate, selectActiveWorkspaceId, type Route } from '@/store';
+import { onWorkspaceChange, scopedKey } from '@/lib/workspaceScope';
 
 export interface DiscordPrefs { enabled: boolean; notify: boolean; background: boolean }
 export interface DiscordTask { text: string; author: string; url: string }
@@ -10,9 +11,10 @@ export interface DiscordTask { text: string; author: string; url: string }
 export interface DiscordIndexItem { kind: 'guild' | 'channel' | 'voice' | 'dm'; id: string; guildId: string; title: string; crumbs: string[] }
 
 export const DEFAULT_PREFS: DiscordPrefs = { enabled: true, notify: true, background: true };
-const KV: Record<keyof DiscordPrefs, string> = { enabled: 'discord.enabled', notify: 'discord.notify', background: 'discord.background' };
-/** Set once the official app reached READY in this profile; cleared on log out / when it shows its login page. */
-export const KV_SIGNED_IN = 'discord.signedIn';
+// Showing Discord and being signed in are per workspace (each has its own Discord profile); notification prefs are per device.
+const KV: Record<keyof DiscordPrefs, () => string> = { enabled: () => scopedKey('discord.enabled'), notify: () => 'discord.notify', background: () => 'discord.background' };
+/** Set once the official app reached READY in this workspace's profile; cleared on log out / when it shows its login page. */
+export const kvSignedIn = () => scopedKey('discord.signedIn');
 
 interface DiscordState {
   prefs: DiscordPrefs;
@@ -37,14 +39,26 @@ export async function dinvoke<T>(cmd: string, args?: Record<string, unknown>): P
 }
 
 let prefsP: Promise<void> | null = null;
+let watching = false;
+/** Another workspace: close this workspace's Discord, forget its state, and load the next one's. */
+async function switchDiscordWorkspace() {
+  if (isTauri) {
+    if (useDiscord.getState().clientLoaded) await (await import('./controller')).resetForWorkspace();
+    else await dinvoke('discord_set_workspace', { workspace: selectActiveWorkspaceId(getState()) }).catch(() => {});
+  }
+  useDiscord.setState({ signedIn: false, badge: { mentions: 0, unread: false }, index: [], crumb: ['Discord'], task: null });
+  prefsP = null;
+  await loadDiscordPrefs();
+}
 /** One kv read per pref (deferred off the startup path by the sidebar). Starts the hidden Discord app in the
  *  background only when it was signed in before and "background notifications" is on. */
 export function loadDiscordPrefs(): Promise<void> {
+  if (!watching) { watching = true; onWorkspaceChange(() => { void switchDiscordWorkspace(); }); }
   prefsP ??= (async () => {
-    const entries = await Promise.all((Object.keys(KV) as (keyof DiscordPrefs)[]).map(async (k) => [k, await bridge.kv.get(KV[k]).catch(() => null)] as const));
+    const entries = await Promise.all((Object.keys(KV) as (keyof DiscordPrefs)[]).map(async (k) => [k, await bridge.kv.get(KV[k]()).catch(() => null)] as const));
     const prefs = { ...DEFAULT_PREFS };
     for (const [k, v] of entries) if (typeof v === 'boolean') prefs[k] = v;
-    const signedIn = (await bridge.kv.get(KV_SIGNED_IN).catch(() => null)) === true;
+    const signedIn = (await bridge.kv.get(kvSignedIn()).catch(() => null)) === true;
     useDiscord.setState({ prefs, prefsLoaded: true, signedIn });
     if (isTauri && prefs.enabled && prefs.background && signedIn) {
       const { featureAllowed } = await import('@/lib/features');
@@ -56,7 +70,7 @@ export function loadDiscordPrefs(): Promise<void> {
 
 export async function setDiscordPref<K extends keyof DiscordPrefs>(k: K, v: DiscordPrefs[K]) {
   useDiscord.setState((s) => ({ prefs: { ...s.prefs, [k]: v } }));
-  await bridge.kv.set(KV[k], v);
+  await bridge.kv.set(KV[k](), v);
   if (k === 'enabled' && !v && getState().route.name === 'discord') leaveDiscord();
   if (isTauri && (k === 'enabled' || k === 'background') && !v && getState().route.name !== 'discord' && useDiscord.getState().clientLoaded) {
     void import('./controller').then((c) => c.stopDiscord());

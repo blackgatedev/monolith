@@ -1,5 +1,5 @@
 //! Local record store: SQLite (WAL) with an FTS5 index over pages.
-//! Semantics mirror `desktop/src/lib/bridge.mock.ts` (see CONTRACT.md "Local store").
+//! Semantics mirror `desktop/src/lib/bridge.browser.ts` (see CONTRACT.md "Local store").
 
 use crate::util::{now_ms, AppResult, S};
 use parking_lot::{Mutex, RwLock};
@@ -55,7 +55,7 @@ const INLINE_REBUILD_MAX: i64 = 500;
 const SCHEMA: &str = r#"
 PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
-PRAGMA cache_size=-32000;
+PRAGMA cache_size=-8000;
 CREATE TABLE IF NOT EXISTS records(
   rid INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,

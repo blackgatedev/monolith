@@ -74,10 +74,29 @@
 | | |
 |---|---|
 | **GitHub** | A native client: dashboard, PRs with a split/unified diff viewer, inline review comments, approve/request changes, merge/squash/rebase, issues, code browsing, commits & compare, Actions logs with re-run, releases and notifications. |
-| **Discord** | Your own Discord account inside Monolith. The sidebar becomes your servers, DMs and channels (with a Back button to your notes), Monolith-themed, with Monolith notifications, an unread badge and **Create task** on any message. Voice and video work. |
+| **Discord** | Your own Discord account inside Monolith. The sidebar becomes your servers, DMs and channels (with a Back button to your notes), Monolith-themed, with Monolith notifications, an unread badge and **Create task** on any message. Voice and video work. Windows app only. |
 | **OneDrive & SharePoint** | Browse your OneDrive and synced SharePoint libraries. Markdown files stay **in sync both ways**, and Word files import. |
 | **Google Calendar** | Two-way sync for dated tasks. |
 | **Calendar URLs** | Subscribe to any ICS/webcal feed (school, work, team calendars). |
+| **GoWild** | A fare finder for Frontier's GoWild! pass. Split-flap airport boards, search one route or **anywhere, any time** (filtered by region), and results on a zoomable US map. Hover a route for departure and arrival times, click to pick a flight, then **Book on Frontier**. Results are shared for an hour across Monolith users, and scans split their work between your connection and the sync server. |
+
+### 🎮 Roblox analytics
+Paste one read-only Open Cloud **User API Key** and Monolith finds every game it can read, yours and your groups', with icons. Tick the ones you want, optionally share them with a workspace, and Monolith reads their official analytics, learns what normal looks like for each game, and tells you what changed, why, and what to do about it.
+
+**The key needs** (Creator Dashboard → Open Cloud → API Keys → *Create User API Key*): `universe-analytics` → read (required), `universe` → `universe.place` → read (release markers), `game-passes` → read and `developer-products` → read (product names and prices). Nothing with write or publish. Group API keys can't read analytics, but a user key covers your groups' games. Restrict it to your server's IP.
+| | |
+|---|---|
+| **One-glance health** | A 0–100 health score built from growth, retention, monetization, stability and acquisition, each against your game's own history, with a one-sentence reason. Vital signs, a main chart with your normal range shaded, and Roblox and GitHub releases on every timeline. |
+| **Top priority** | The single most important thing, told as a story: *v142 shipped → Phone crashes 3× → Phone day-1 retention −6 pts → −R$ 25–37K a week*. Everything else waits in a quiet, ranked list (by players affected, Robux at stake, urgency and confidence). |
+| **Explains why** | Revenue changes are split into more players vs. more buyers vs. bigger spenders. Root-cause search finds which platform, country, age group or traffic source explains a change. |
+| **Correlation ≠ causation** | Findings are tested against a comparison group that got the same week but not the problem (difference-in-differences), re-run on random past dates, checked for a mechanism and for timing, and screened for overlapping events. Each one is labelled **Likely caused**, **Plausibly linked** or **Coincided with**, with a 90% range. |
+| **What's working** | Wins get the same rigour: breakout products, releases that helped, your best traffic source, records, and problems that are getting better, each with the reason. |
+| **Live and ahead** | Today's pacing vs. a normal day of the same weekday, a month-end revenue forecast, a release watch that flags a new version tracking like a past bad one within hours, and leading indicators of next week's player count. |
+| **Price experiments** | Every pass or product price change is read like an A/B test: units and revenue before vs. after, price sensitivity, keep or revert, and a cautious next price to try. |
+| **Into your work** | One click turns an insight into a task with its evidence and a checklist. A daily digest, alerts only for what's urgent, sales pings, a Home widget, and MCP tools so your AI agents can query your games. |
+| **Workspace-wide** | Tick *Share with workspace* when connecting and everyone in it sees the games, insights and alerts. The key stays encrypted on the server; nobody else needs it. |
+| **Honest data** | Unreported, projected and small-sample numbers are shown as such. A missing value is never drawn as zero. |
+| **Showcase** | A short cinematic walkthrough plays after you connect a game, while your history imports. |
 
 ### 📦 Import, export & backups
 | | |
@@ -96,6 +115,17 @@
 | **The intro** | A jaw-dropping opening scene, plus a guided tour on first run. |
 
 ---
+
+## ✦ Web app
+
+Monolith Web uses the same sync server as the desktop app. Use a cloud space to open it on both devices, or create a local space stored in this browser.
+
+- Open [Monolith Web on GitHub Pages](https://blackgatedev.github.io/monolith/). Choose Offline or enter the HTTPS URL of your Monolith sync server. On a fork, set the optional `MONOLITH_SYNC_URL` repository variable to prefill that URL, and allow the Pages origin in the sync server's CORS settings.
+- Run `npm run dev:server` and `npm run dev:web` in separate terminals, then open `http://localhost:1420`.
+- For hosting, run `npm run build:web` and `npm run build:server`. Set `WEB_DIR` to the absolute path of `desktop/dist-web` and start the sync server as usual. Serve it over HTTPS. The frontend connects to the same origin by default. Set `VITE_SERVER_URL` before building if you use a separate API origin, and allow the web origin in the server's `CORS_ORIGINS`.
+- Use one Monolith tab per browser profile and site. The app caches its UI for offline use after the first visit, and browser backups include attachments. Download a backup before clearing site data. Browser backups use `.monolith-web.zip`.
+- Google Calendar accepts a Google OAuth web client ID with the site's origin authorized. Reconnect after reloading or when access expires. Calendar feed servers must allow browser requests. GoWild live searches use the sync server's GoWild worker.
+- OneDrive is available in the desktop app, and Discord in the Windows app. Use server access tokens for cloud MCP connections from the web app.
 
 ## ✦ Install
 
@@ -118,6 +148,8 @@ Cloud spaces, shared workspaces, real-time collaboration and AI presence run thr
 - **Runtime:** Node 24, Fastify and the built-in `node:sqlite`. No native modules, no external database.
 - **Footprint:** comfortably runs on a free **Oracle Cloud Ampere A1** (ARM64) VM.
 - **Includes:** Caddy for automatic HTTPS, systemd units, nightly backups and optional off-site Object Storage.
+- **Roblox analytics:** the server stores each game's Open Cloud key encrypted (AES-256-GCM), syncs analytics in the background (~every 30 minutes) and runs the insight engine after each sync. Keys never leave the server. Back up `DATA_DIR/roblox-secret` with the database (or set `ROBLOX_SECRET`).
+- **GoWild:** the server keeps a shared 1-hour fare cache and checks Frontier itself on its own paced queue. Set `GOWILD_SERVER_FETCH=off` to turn the server-side checks off; the cache keeps working.
 
 ```bash
 # on the VM, after uploading the server build to /opt/monolith

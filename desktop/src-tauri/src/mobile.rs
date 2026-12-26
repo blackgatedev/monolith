@@ -1,7 +1,7 @@
 //! iOS: what answers in place of the desktop-only modules.
 //!
-//! A phone has no tray, no launch at sign-in, no always-on-top popup windows and one webview per
-//! app, so `shell.rs`, `notify.rs` and `discord/` are not compiled there. The page still calls the
+//! A phone has no tray, no launch at sign-in and no always-on-top popup windows, so `shell.rs` and
+//! `notify.rs` are not compiled there (nor is `discord/`, see `discord_none.rs`). The page still calls the
 //! same commands on every platform; these stand-ins answer them the way the page already handles
 //! ("not hidden", "popup not shown", "not available"), so no caller needs a platform check to stay
 //! safe. What the phone interface shows instead is decided in `desktop/src/lib/platform.ts`.
@@ -133,83 +133,5 @@ pub mod notify {
     pub async fn notify_clicked(id: String) -> AppResult<()> {
         let _ = id;
         Ok(())
-    }
-}
-
-/// Stand-in for `discord/`: the Discord panel is Discord's own web app in a second webview inside
-/// the main window, which the mobile runtime does not have. The phone interface hides the
-/// integration; every command says so if it is called anyway.
-pub mod discord {
-    use crate::util::AppResult;
-    use serde_json::Value;
-
-    pub const LABEL: &str = "discord";
-    const UNAVAILABLE: &str = "Discord is not available in the iOS app";
-
-    #[derive(Default)]
-    pub struct DiscordState;
-
-    fn unavailable<T>() -> AppResult<T> {
-        Err(UNAVAILABLE.into())
-    }
-
-    #[tauri::command]
-    pub async fn discord_status() -> AppResult<Value> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_start() -> AppResult<Value> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_stop() -> AppResult<()> {
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub async fn discord_show() -> AppResult<()> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_hide() -> AppResult<()> {
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub async fn discord_snapshot() -> AppResult<Value> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_messages() -> AppResult<Vec<Value>> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_act() -> AppResult<()> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_attach() -> AppResult<()> {
-        unavailable()
-    }
-
-    #[tauri::command]
-    pub async fn discord_logout() -> AppResult<()> {
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub async fn discord_notification_clicked() -> AppResult<()> {
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub async fn discord_devtools() -> AppResult<()> {
-        unavailable()
     }
 }

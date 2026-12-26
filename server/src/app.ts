@@ -1,5 +1,6 @@
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
+import staticFiles from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyError } from 'fastify';
 import { aiRoutes } from './ai.ts';
@@ -7,6 +8,7 @@ import { assetRoutes } from './assets.ts';
 import { authRoutes } from './auth.ts';
 import { config } from './config.ts';
 import { HttpError, sendError } from './http.ts';
+import { goWildRoutes } from './gowild.ts';
 import { mcpRoutes } from './mcp.ts';
 import { moveRoutes } from './moves.ts';
 import { notificationRoutes } from './notify.ts';
@@ -23,7 +25,7 @@ export async function buildApp() {
       serializers: {
         req: (req) => ({
           method: req.method,
-          url: String(req.url).replace(/([?&]token=)[^&]+/, '$1***'),
+          url: String(req.url).replace(/([?&](?:token|apiKey|x-api-key)=)[^&]+/gi, '$1***'),
           remoteAddress: req.ip,
         }),
       },
@@ -62,6 +64,12 @@ export async function buildApp() {
   await app.register(syncRoutes);
   await app.register(moveRoutes);
   await app.register(assetRoutes);
+  await app.register(goWildRoutes);
+  await app.register((await import('./roblox/routes.ts')).robloxRoutes);
   await app.register(mcpRoutes);
+  if (config.webDir) {
+    await app.register(staticFiles, { root: config.webDir, wildcard: false, index: false });
+    app.get('/', async (_req, reply) => reply.header('Cache-Control', 'no-cache').sendFile('index.html'));
+  }
   return app;
 }

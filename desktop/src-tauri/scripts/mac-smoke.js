@@ -2,7 +2,7 @@
 // cargo feature when MONOLITH_QA_SCRIPT points here; release builds never load it.
 //
 // It drives a brand-new profile through first run the way a person would (offline profile, home, a
-// page, search, settings, a desktop notification, the Discord panel) and writes "STEP <name>" lines
+// page, search, settings, a desktop notification) and writes "STEP <name>" lines
 // to the trace log. The shell script takes a screenshot at each one. Checks that fail are logged as
 // SMOKE-FAIL and fail the run.
 (() => {
@@ -182,6 +182,25 @@
     press('Escape', 'Escape');
     await sleep(700);
 
+    // 6b. The integration screens behind "More" in the sidebar.
+    for (const [label, root] of [['GoWild', '.gw-map'], ['Roblox', '[class^="rx-"], [class*=" rx-"]']]) {
+      const more = [...document.querySelectorAll('.sb-more > .sb-item')][0];
+      if (!more) { fail('no "More" group in the sidebar'); break; }
+      more.click();
+      await sleep(500);
+      const item = [...document.querySelectorAll('.sb-more-items .sb-item')].find((b) => (b.textContent || '').trim().startsWith(label));
+      if (!item) { fail(`no "${label}" entry under "More"`); continue; }
+      item.click();
+      const view = await waitFor(() => q(root), 15000, `the ${label} screen`);
+      await sleep(3500);
+      log(`${label} ${rect(view)}`);
+      step(label.toLowerCase());
+      await sleep(1500);
+    }
+    q('.tree-node .sb-row')?.click();
+    await waitFor(() => q('.ProseMirror'), 15000, 'the editor again');
+    await sleep(800);
+
     // 7. Desktop notification cards (frosted popups, bottom right, must not take focus).
     const focusBefore = document.hasFocus();
     for (const n of [
@@ -235,112 +254,34 @@
     if (sec !== 'ok') fail(`keychain round-trip returned ${sec}`);
     await invoke('secrets_delete', { key: 'smoke.test' }).catch(() => {});
 
+    log(`low-memory ${JSON.stringify(await invoke('perf_low_memory').catch((e) => `ERR ${e}`))}`);
+
+    // 8b. Cards that stacked up need windows of their own, which close again after a minute idle. The next
+    // stack must then come up as before (each window is built anew, with its native styling).
+    const stack = async (tag) => {
+      const out = [];
+      for (let i = 0; i < 3; i++) out.push(await invoke('notify_show', { n: { id: `smoke-${tag}-${i}`, title: `Stacked card ${i + 1}`, body: tag, accent: 'default' }, opts: { respectFocus: false } }).then((v) => v.shown).catch((e) => String(e)));
+      await sleep(1500);
+      await invoke('notify_dismiss_all').catch(() => {});
+      return out.join(',');
+    };
+    const first = await stack('first');
+    await sleep(85000);
+    const second = await stack('second');
+    log(`card stacks ${first} | after idle ${second}`);
+    if (first !== 'true,true,true' || second !== 'true,true,true') fail(`stacked cards did not show (${first} | ${second})`);
+
     // 9. Export the open page as PDF with no dialog (QA command; the file is checked by the shell script).
     const pdf = await invoke('qa_print_pdf', { path: '/tmp/monolith-smoke.pdf' }).then((n) => `ok ${n} bytes`).catch((e) => `ERR ${e}`);
     const head = await invoke('qa_file_head', { path: '/tmp/monolith-smoke.pdf' }).catch((e) => `ERR ${e}`);
     log(`pdf export ${pdf} head=${JSON.stringify(head)}`);
     if (!String(head).startsWith('%PDF')) fail(`PDF export did not produce a PDF (${pdf})`);
 
-    // 10. The Discord panel: the real web app's sign-in page inside Monolith, and the macOS backend
-    // (page hook, script calls, input, file attach, gateway tap, notifications) as far as it goes
-    // without an account.
-    const cdp = (method, params = {}) => invoke('qa_discord_cdp', { method, params });
-    const evalIn = async (expression) => {
-      const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-      if (r.exceptionDetails) throw new Error('page script threw');
-      return r.result ? r.result.value : undefined;
-    };
-    const check = async (name, fn) => {
-      try { const v = await fn(); log(`discord ${name}: ${typeof v === 'string' ? v : JSON.stringify(v)}`); return v; }
-      catch (e) { fail(`discord ${name}: ${e && (e.message || e)}`); return undefined; }
-    };
-    const notes = [];
-    try {
-      const handler = internals.transformCallback((e) => notes.push(e.payload));
-      await invoke('plugin:event|listen', { event: 'discord://notification', target: { kind: 'Any' }, handler });
-    } catch (e) { log(`could not listen for discord notifications: ${e}`); }
-
-    const main = q('.main') || document.body;
-    const r = main.getBoundingClientRect();
-    const d = devicePixelRatio;
-    const shown = await invoke('discord_show', { bounds: { x: r.left * d, y: (r.top + 40) * d, width: r.width * d, height: (r.height - 40) * d } }).then(() => 'ok').catch((e) => `ERR ${e}`);
-    log(`discord_show ${shown}`);
-    // The sign-in page is up once the hook has reported the /login route.
-    let status = null;
-    for (const end = Date.now() + 40000; Date.now() < end; await sleep(500)) {
-      status = await invoke('discord_status').catch(() => null);
-      if (status && status.needsLogin) break;
-    }
-    log(`discord status ${JSON.stringify(status)}`);
-    if (!status || !status.needsLogin) fail('the Discord page never reported its sign-in route (page hook → Rust)');
-    await sleep(3000);
-    step('discord');
-
-    if (platform === 'macos' && status && status.created) {
-      await check('page', () => evalIn("[typeof window.__mnl, typeof window.Notification, String(document.hidden), String(document.hasFocus()), location.pathname, navigator.userAgent].join(' | ')"));
-      await check('email field', async () => {
-        const has = await evalIn("(()=>{const e=document.querySelector('input[name=\"email\"]');if(!e)return false;e.focus();return document.activeElement===e})()");
-        if (!has) throw new Error('no email field to type in');
-        await cdp('Input.insertText', { text: 'smoke@example.com' });
-        const typed = await evalIn("document.querySelector('input[name=\"email\"]').value");
-        if (typed !== 'smoke@example.com') throw new Error(`typed text reads back as ${JSON.stringify(typed)}`);
-        // The key plan actions.rs uses to clear a field: select all, then backspace.
-        for (const ev of [
-          { type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2, commands: ['selectAll'] },
-          { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2 },
-          { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8, modifiers: 0, commands: ['deleteBackward'] },
-          { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8, modifiers: 0 },
-        ]) await cdp('Input.dispatchKeyEvent', ev);
-        const cleared = await evalIn("document.querySelector('input[name=\"email\"]').value");
-        if (cleared !== '') throw new Error(`select-all + backspace left ${JSON.stringify(cleared)}`);
-        return 'typed, read back, cleared';
-      });
-      await check('pointer', async () => {
-        await evalIn("(()=>{const d=document.createElement('div');d.id='__qa_pad';d.style.cssText='position:fixed;left:0;top:0;width:40px;height:40px;z-index:2147483647';window.__qaEvents=[];for(const t of ['pointerover','mouseover','pointermove','mousemove','pointerdown','mousedown','pointerup','mouseup','click','contextmenu'])d.addEventListener(t,(e)=>window.__qaEvents.push(t+':'+e.button));document.body.appendChild(d);return true})()");
-        for (const [type, button] of [['mouseMoved', 'left'], ['mousePressed', 'left'], ['mouseReleased', 'left'], ['mousePressed', 'right'], ['mouseReleased', 'right']]) {
-          await cdp('Input.dispatchMouseEvent', { type, x: 20, y: 20, button, buttons: 1, clickCount: 1 });
-        }
-        const seen = await evalIn("(()=>{const v=window.__qaEvents.join(' ');document.getElementById('__qa_pad').remove();return v})()");
-        for (const want of ['mouseover:0', 'mousemove:0', 'mousedown:0', 'mouseup:0', 'click:0', 'mousedown:2', 'contextmenu:2']) {
-          if (!String(seen).includes(want)) throw new Error(`missing ${want} in ${seen}`);
-        }
-        return seen;
-      });
-      await check('file attach', async () => {
-        await evalIn("(()=>{const i=document.createElement('input');i.type='file';i.id='__qa_file';i.multiple=true;i.style.display='none';i.addEventListener('change',()=>{window.__qaChanged=true});document.body.appendChild(i);return true})()");
-        const obj = await cdp('Runtime.evaluate', { expression: "document.getElementById('__qa_file')", returnByValue: false });
-        const objectId = obj.result && obj.result.objectId;
-        if (!objectId) throw new Error('no object handle for the file input');
-        await cdp('DOM.setFileInputFiles', { files: ['/tmp/monolith-smoke.pdf'], objectId });
-        await cdp('Runtime.releaseObject', { objectId });
-        const got = await evalIn("(()=>{const i=document.getElementById('__qa_file');const v=[...i.files].map((f)=>f.name+':'+f.size+':'+f.type).join(',')+' changed='+!!window.__qaChanged;i.remove();return v})()");
-        if (!/monolith-smoke\.pdf:[1-9]\d*:application\/pdf changed=true/.test(String(got))) throw new Error(`file input holds ${got}`);
-        return got;
-      });
-      await check('gateway tap', async () => {
-        // Any connection to the gateway gets a hello frame, signed in or not. The Rust observer logs its opcode.
-        // Written without a path on purpose, the way an app may build it: the hook must still recognise it.
-        await evalIn("(()=>{window.__qaWs=new WebSocket('wss://gateway.discord.gg?encoding=json&v=9&compress=zlib-stream');window.__qaWs.binaryType='arraybuffer';window.__qaFrames=0;window.__qaWs.addEventListener('message',()=>{window.__qaFrames++});return true})()");
-        await sleep(5000);
-        const frames = await evalIn("(()=>{const n=window.__qaFrames;try{window.__qaWs.close()}catch(_){}return n})()");
-        if (!frames) throw new Error('the page received no gateway frame (network?)');
-        return `page saw ${frames} frame(s); the observer line is checked in the log`;
-      });
-      await check('notification', async () => {
-        await evalIn("(()=>{window.__qaNote=new Notification('Smoke test',{body:'From the Discord page',icon:'https://cdn.discordapp.com/embed/avatars/0.png'});window.__qaNote.onclick=()=>{window.__qaClicked=true};return Notification.permission})()");
-        await sleep(1200);
-        const n = notes[notes.length - 1];
-        if (!n || n.title !== 'Smoke test') throw new Error(`no discord://notification event (${JSON.stringify(notes)})`);
-        await invoke('discord_notification_clicked', { id: n.id });
-        await sleep(600);
-        const clicked = await evalIn('!!window.__qaClicked');
-        if (!clicked) throw new Error('the click never reached the page notification');
-        return `event ${JSON.stringify(n)}; click delivered`;
-      });
-    }
-    await sleep(800);
-    await invoke('discord_stop').catch(() => {});
-    await sleep(800);
+    // 10. Discord is not part of the Mac app: nothing in the sidebar offers it, and its commands refuse.
+    const offered = [...document.querySelectorAll('.sidebar button, .sidebar a, .sidebar [role="button"]')].some((e) => /^discord\b/i.test((e.textContent || '').trim()));
+    const status = await invoke('discord_status').then((v) => `answered ${JSON.stringify(v)}`, (e) => `refused: ${e}`);
+    log(`discord offered=${offered} status ${status}`);
+    if (offered || !status.startsWith('refused')) fail(`Discord is still there (offered=${offered}, status ${status})`);
 
     step('done');
   }

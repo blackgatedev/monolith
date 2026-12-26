@@ -201,7 +201,16 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
     }
     if (it.kind === 'space') { navigate({ name: 'space', id: it.hit?.id ?? it.key.split(':')[1]! }); return; }
     if (it.kind === 'workspace') { navigate({ name: 'workspace', id: it.hit!.id }); return; }
-    if (it.kind === 'file' && it.hit) { void bridge.win.openExternal(bridge.assets.url(it.hit.id)); return; }
+    if (it.kind === 'file' && it.hit) {
+      const { id, title } = it.hit;
+      if (bridge.kind === 'tauri') void bridge.win.openExternal(bridge.assets.url(id));
+      else void import('@/lib/assetFetch').then(async ({ ensureAsset }) => {
+        await ensureAsset(id);
+        const bytes = await bridge.assets.read(id);
+        if (bytes) await bridge.win.saveFile({ name: title, bytes });
+      });
+      return;
+    }
     const pageId = it.pageId ?? it.hit?.id;
     if (!pageId) return;
     if (peek) {
@@ -270,6 +279,7 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
         {/* Phone: search fills the screen, and this is the way out of it. */}
         {phone ? <button className="us-cancel" onClick={closeSearch}>Cancel</button> : <Kbd>Esc</Kbd>}
         <div className={`us-progress ${s.loading ? 'on' : ''}`} />
+        <button className="mono-iconbtn web-search-close" onClick={closeSearch} aria-label="Close search"><X size={18} /></button>
       </div>
 
       {/* ── operator suggestions ── */}

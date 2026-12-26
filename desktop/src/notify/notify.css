@@ -1,7 +1,7 @@
-/* Desktop popup card: see-through glass. Each card is its own window: the window carries real
-   acrylic blur of the desktop with a barely-there white tint (set in Rust), DWM rounds its corners
-   and draws the drop shadow. This sheet adds the 4-11% diagonal fill, the gradient hairline edge
-   (brighter top-left) and the top light catch, matching `.mono-notice` in ui/ai.css. */
+/* Desktop popup card: dark glass. Each card is its own window: the window carries acrylic blur
+   with a dark tint (set in Rust), DWM rounds its corners and draws the drop shadow. This sheet adds
+   a ~90% dark fill (so text stays legible even if acrylic falls back to plain blur), the gradient
+   hairline edge and the top light catch, matching `.mono-notice` in ui/ai.css. */
 html.mn-notify, html.mn-notify body, html.mn-notify #root {
   background: transparent !important;
   overflow: hidden;
@@ -12,7 +12,10 @@ html.mn-notify, html.mn-notify body, html.mn-notify #root {
   position: relative;
   width: 100vw;
   border-radius: 8px; /* matches the Windows 11 window corner */
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.07) 100%);
+  /* Dark, mostly solid fill so white text reads over any desktop (light wallpapers, white apps). */
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 55%, rgba(255, 255, 255, 0.04) 100%),
+    rgba(22, 22, 26, 0.9);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     inset 0 -18px 40px -24px rgba(255, 255, 255, 0.06);
@@ -37,7 +40,9 @@ html.mn-notify, html.mn-notify body, html.mn-notify #root {
 }
 /* `html.mn-hover` is set by the macOS shell: WebKit reports hover only in the key window, and a card never is. */
 .mn-ncard:hover, html.mn-hover .mn-ncard {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.06) 55%, rgba(255, 255, 255, 0.09) 100%);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.06) 100%),
+    rgba(22, 22, 26, 0.92);
 }
 @keyframes mn-nin { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
 .mn-ncard.is-leaving { animation: mn-nout 160ms cubic-bezier(0.22, 1, 0.36, 1) both; }

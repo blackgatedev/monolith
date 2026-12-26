@@ -12,7 +12,7 @@ export const STAR_CENTER = [641, 622] as const;
 /** Source px per emblem unit. */
 export const STAR_UNIT = 466;
 /** star.png size (texture). */
-export const STAR_IMAGE = { width: 1224, height: 1237, url: '/brand/star.png' } as const;
+export const STAR_IMAGE = { width: 1224, height: 1237, url: import.meta.env.BASE_URL + 'brand/star.png' } as const;
 
 /** Tip positions in emblem units (intersection of the two axes is the origin). */
 export const SPARK_TIPS = {

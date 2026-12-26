@@ -2,7 +2,11 @@
 
 use crate::util::{AppResult, S};
 
+#[cfg(not(feature = "qa"))]
 pub const SERVICE: &str = "app.monolith.desktop";
+/// A QA build starts from an empty profile: it must not read or replace the sign-ins of a real one.
+#[cfg(feature = "qa")]
+pub const SERVICE: &str = "app.monolith.qa";
 
 fn entry(key: &str) -> AppResult<keyring::Entry> {
     keyring::Entry::new(SERVICE, key).s()

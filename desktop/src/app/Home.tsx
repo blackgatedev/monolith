@@ -67,7 +67,7 @@ async function importMarkdown() {
 
 export const WIDGET_LABEL: Record<WidgetType, string> = {
   pinned: 'Pinned', recent: 'Recent', today: 'Today', quickCapture: 'Quick Capture', upcoming: 'Upcoming', spaces: 'Spaces', clock: 'Clock', stats: 'Stats',
-  aiActivity: 'AI activity',
+  aiActivity: 'AI activity', roblox: 'Roblox game',
 };
 
 export function Home() {

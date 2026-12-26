@@ -7,9 +7,10 @@ import { create } from 'zustand';
 import type { DatabaseSchema, DateValue, ID, PageRecord, PropertyDef, PropertyValue } from '@monolith/shared';
 import { buildDatabaseTemplate, getRoleProperty, isDateValue, keyBetween, newPage, SYSTEM_PROP_PREFIX } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
-import { FEATURE_DISABLED_HINT, featureAllowedIn } from '@/lib/features';
+import { FEATURE_DISABLED_HINT, featureAllowedIn, workspaceOfScope } from '@/lib/features';
+import { activeWorkspace, onWorkspaceChange } from '@/lib/workspaceScope';
 import { mutateMany, selectChildren, selectSettings, updateSettings, useStore, type PatchInput } from '@/store';
-import { AuthError, isConnected, K } from './auth';
+import { AuthError, isConnected, K, resetAccess } from './auth';
 import { deleteEvent, GoneError, insertEvent, listCalendars, listEvents, patchEvent, type GCalendar, type GEvent } from './api';
 
 export const P = {
@@ -44,7 +45,7 @@ export async function setGoogleState(patch: Partial<PersistedState>) { useGoogle
 
 export async function loadGoogleState() {
   const saved = await bridge.kv.get<Partial<PersistedState>>(K.state).catch(() => null);
-  const connected = bridge.kind === 'tauri' ? await isConnected().catch(() => false) : false;
+  const connected = bridge.kind !== 'mock' ? await isConnected().catch(() => false) : false;
   useGoogle.setState({ ...initial, ...(saved ?? {}), loaded: true, connected });
 }
 
@@ -86,8 +87,15 @@ const st = () => useStore.getState();
 const latest = (id: ID) => st().records.get(id) as PageRecord | undefined;
 const dateProp = (s: DatabaseSchema | null | undefined): PropertyDef | undefined => getRoleProperty(s, 'due') ?? s?.properties.find((p) => p.type === 'date');
 
-function settingsGoogle() {
-  return selectSettings(st())?.google ?? { calendarDatabaseId: null, calendarIds: ['primary'] };
+const EMPTY_GOOGLE = { calendarDatabaseId: null, calendarIds: ['primary'] };
+/** This workspace's Google Calendar setup (Personal uses `settings.google`). */
+export function settingsGoogle(): { calendarDatabaseId: ID | null; calendarIds: string[] } {
+  const s = selectSettings(st()), ws = activeWorkspace();
+  return (ws ? s?.workspaceGoogle?.[ws] : s?.google) ?? EMPTY_GOOGLE;
+}
+export function updateSettingsGoogle(patch: Partial<{ calendarDatabaseId: ID | null; calendarIds: string[] }>) {
+  const next = { ...settingsGoogle(), ...patch }, ws = activeWorkspace();
+  return ws ? updateSettings({ workspaceGoogle: { ...(selectSettings(st())?.workspaceGoogle ?? {}), [ws]: next } }) : updateSettings({ google: next });
 }
 
 export function targetDatabase(): PageRecord | undefined {
@@ -103,7 +111,7 @@ export async function createTargetDatabase(spaceId: string): Promise<PageRecord>
   const { database } = buildDatabaseTemplate('calendar', { spaceId, userId: uid, title: 'Google Calendar', sortKey: keyBetween(sibs[sibs.length - 1]?.sortKey ?? null, null) });
   database.icon = { type: 'lucide', name: 'CalendarSync' };
   await mutateMany([{ type: 'page', id: database.id, spaceId, patch: database }]);
-  await updateSettings({ google: { ...settingsGoogle(), calendarDatabaseId: database.id } });
+  await updateSettingsGoogle({ calendarDatabaseId: database.id });
   return database;
 }
 
@@ -180,6 +188,7 @@ async function exportRows(target: PageRecord | undefined, counters: { pushed: nu
   const dbs = [...st().records.values()].filter((r): r is PageRecord => r.type === 'page' && !r.deleted && r.kind === 'database' && !!r.database);
   for (const db of dbs) {
     if (!featureAllowedIn('calendarFeeds', db.spaceId)) continue; // workspace admin turned calendar sync off there
+    if (workspaceOfScope(db.spaceId) !== activeWorkspace()) continue; // another workspace's calendar account handles it
     const isTarget = db.id === target?.id;
     if (!isTarget && !pushTasks) continue;
     const dp = isTarget ? dateProp(db.database) : getRoleProperty(db.database, 'due');
@@ -242,7 +251,7 @@ export async function refreshCalendars() {
 
 let running: Promise<void> | null = null;
 export function runSync(): Promise<void> {
-  if (bridge.kind !== 'tauri') return Promise.resolve();
+  if (bridge.kind === 'mock') return Promise.resolve();
   return (running ??= (async () => {
     const g = useGoogle.getState();
     if (!g.connected || !selectSettings(st())) return;
@@ -267,9 +276,10 @@ export function runSync(): Promise<void> {
 
 let started = false;
 let changeTimer: ReturnType<typeof setTimeout> | null = null;
-/** Called by the shell after login. Desktop only; polls every 60 s, on focus, and shortly after local edits. */
+/** Called by the shell after login. Polls every 60 s, on focus, and shortly after local edits. */
 export async function startGoogleSync(): Promise<void> {
-  if (bridge.kind !== 'tauri' || started) return;
+  if (bridge.kind === 'mock') return;
+  if (started) { await loadGoogleState(); return; }
   started = true;
   await loadGoogleState();
   setInterval(() => { void runSync(); }, 60_000);
@@ -282,6 +292,15 @@ export async function startGoogleSync(): Promise<void> {
     if (!e.records.some((r) => r.type === 'page')) return;
     if (changeTimer) clearTimeout(changeTimer);
     changeTimer = setTimeout(() => { void runSync(); }, 5_000);
+  });
+  // A different workspace means a different Google account and setup.
+  onWorkspaceChange(() => {
+    void (async () => {
+      await running?.catch(() => {});
+      resetAccess();
+      await loadGoogleState();
+      void runSync();
+    })();
   });
   void runSync();
 }

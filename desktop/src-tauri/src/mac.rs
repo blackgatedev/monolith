@@ -1,16 +1,15 @@
-//! Native macOS pieces of Monolith: the counterpart of the `win` modules in notify.rs, power.rs,
-//! files.rs and discord/. AppKit and WebKit are reached through objc2, the bindings Tauri itself uses.
+//! Native macOS pieces of Monolith: the counterpart of the `win` modules in notify.rs, power.rs and
+//! files.rs. AppKit and WebKit are reached through objc2, the bindings Tauri itself uses.
 //!
 //! Most calls are plain `msg_send!` on untyped objects. That keeps this file independent of the
 //! per-class cargo features of the objc2 framework crates, and debug builds still check every
 //! selector's argument and return types against the Objective-C runtime.
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject};
 use objc2::{class, define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSPrintHeaderAndFooter, NSPrintJobSavingURL, NSPrintSaveJob, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification};
-use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKUserContentController};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -337,8 +336,15 @@ pub unsafe fn style_popup(ns_window: *mut c_void, webview: *mut c_void, on_hover
         if let Some(area) = area {
             let _: () = msg_send![webview, addTrackingArea: &*area];
         }
-        // The card windows live as long as the app, and a tracking area does not own its owner.
-        std::mem::forget(tracker);
+        // A tracking area does not own its owner. Extra card windows close when idle (notify.rs), so the
+        // tracker belongs to its webview: it goes away with it, not before and not never.
+        static TRACKER_KEY: u8 = 0;
+        objc2::ffi::objc_setAssociatedObject(
+            webview,
+            (&raw const TRACKER_KEY).cast(),
+            Retained::as_ptr(&tracker) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
     }
 }
 
@@ -483,54 +489,6 @@ pub unsafe fn print_pdf(webview: *mut c_void, path: &str, page: PdfPage, done: B
         didRunSelector: sel!(printOperationDidRun:success:contextInfo:),
         contextInfo: std::ptr::null_mut::<c_void>()
     ];
-}
-
-// ── Messages from a page to Rust (used by the Discord backend) ─────────────
-
-struct ScriptSinkIvars {
-    on_message: Box<dyn Fn(String)>,
-}
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements; WebKit calls the handler on the main thread.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MonolithScriptSink"]
-    #[ivars = ScriptSinkIvars]
-    struct ScriptSink;
-
-    unsafe impl NSObjectProtocol for ScriptSink {}
-
-    unsafe impl WKScriptMessageHandler for ScriptSink {
-        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
-            // Only strings are accepted: the page posts JSON text.
-            let body = unsafe { message.body() };
-            if let Ok(text) = body.downcast::<NSString>() {
-                (self.ivars().on_message)(text.to_string());
-            }
-        }
-    }
-);
-
-/// Register `window.webkit.messageHandlers.<name>.postMessage(string)` on a webview's content
-/// controller. The handler object is owned by the controller and goes away with the webview.
-///
-/// # Safety
-/// `controller` must be the live WKUserContentController of a webview. Main thread only.
-pub unsafe fn add_script_sink(controller: *mut c_void, name: &str, on_message: Box<dyn Fn(String)>) -> Result<(), String> {
-    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
-    if controller.is_null() {
-        return Err("no content controller".into());
-    }
-    let controller: &WKUserContentController = &*(controller as *const WKUserContentController);
-    let sink = mtm.alloc::<ScriptSink>().set_ivars(ScriptSinkIvars { on_message });
-    let sink: Retained<ScriptSink> = msg_send![super(sink), init];
-    let name = nsstr(name);
-    // Replace a handler left from an earlier webview with the same controller.
-    controller.removeScriptMessageHandlerForName(&name);
-    controller.addScriptMessageHandler_name(ProtocolObject::from_ref(&*sink), &name);
-    Ok(())
 }
 
 // ── Small things ───────────────────────────────────────────────────────────

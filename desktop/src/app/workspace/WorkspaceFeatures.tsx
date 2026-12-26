@@ -3,7 +3,7 @@
 import { memo } from 'react';
 import { motion } from 'motion/react';
 import {
-  Activity, PenLine, MousePointer2, LayoutGrid, Database, LayoutTemplate, KeyRound, UserPlus, FileDown, Cloud, MessagesSquare, CalendarSync, ShieldCheck, Lock,
+  Activity, PenLine, MousePointer2, LayoutGrid, Database, LayoutTemplate, KeyRound, UserPlus, FileDown, Cloud, MessagesSquare, CalendarSync, ShieldCheck, Lock, Gamepad2,
 } from 'lucide-react';
 import type { WorkspaceFeature, WorkspaceRecord, WorkspaceRole } from '@monolith/shared';
 import { WORKSPACE_FEATURES, workspaceFeatureOn } from '@monolith/shared';
@@ -13,6 +13,7 @@ import { Tooltip } from '@/ui/Tooltip';
 import { confirm } from '@/ui/Modal';
 import { toast } from '@/ui/Toast';
 import { GithubIcon } from '@/integrations/github/icon';
+import { CAN } from '@/lib/platform';
 
 type IconC = React.ComponentType<{ size?: number; strokeWidth?: number }>;
 interface Meta { title: string; body: string; icon: IconC; risky?: { title: string; body: string; confirm: string } }
@@ -40,6 +41,7 @@ const META: Record<WorkspaceFeature, Meta> = {
   onedrive: { title: 'OneDrive & SharePoint', body: 'Open and sync files from OneDrive and SharePoint.', icon: Cloud },
   discord: { title: 'Discord', body: 'The Discord panel while this workspace is open.', icon: MessagesSquare },
   calendarFeeds: { title: 'Calendar feeds', body: 'Google Calendar and ICS subscriptions can sync into this workspace’s databases.', icon: CalendarSync },
+  roblox: { title: 'Roblox analytics', body: 'Members can see analytics, insights and alerts for Roblox games shared with this workspace.', icon: Gamepad2 },
 };
 
 const GROUPS: { title: string; ids: WorkspaceFeature[] }[] = [
@@ -47,7 +49,7 @@ const GROUPS: { title: string; ids: WorkspaceFeature[] }[] = [
   { title: 'Collaboration', ids: ['liveCursors', 'memberSpaces', 'memberDatabases', 'memberTemplates'] },
   { title: 'People', ids: ['inviteCode', 'memberInvites'] },
   { title: 'Data', ids: ['export'] },
-  { title: 'Integrations', ids: ['github', 'onedrive', 'discord', 'calendarFeeds'] },
+  { title: 'Integrations', ids: ['github', 'onedrive', 'discord', 'calendarFeeds', 'roblox'] },
 ];
 
 const EXEMPT = new Set<WorkspaceFeature>(WORKSPACE_FEATURES.filter((f) => f.admins).map((f) => f.id));
@@ -78,7 +80,7 @@ export function WorkspaceFeatures({ ws, role }: { ws: WorkspaceRecord; role: Wor
         <motion.section key={g.title} className="wsf-group" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.32, ease: EASE, delay: gi * 0.04 }}>
           <div className="wsf-group-title">{g.title}</div>
           <div className="wsf-list">
-            {g.ids.map((f) => <FeatureRow key={f} f={f} on={workspaceFeatureOn(ws, f)} admin={admin} onChange={(v) => void toggle(f, v)} />)}
+            {g.ids.filter((f) => (CAN.discord || f !== 'discord') && (CAN.onedrive || f !== 'onedrive')).map((f) => <FeatureRow key={f} f={f} on={workspaceFeatureOn(ws, f)} admin={admin} onChange={(v) => void toggle(f, v)} />)}
           </div>
         </motion.section>
       ))}

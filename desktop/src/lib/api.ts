@@ -1,12 +1,13 @@
 // Server REST client + session lifecycle (shell agent). Signatures per CONTRACT.md.
 import type { AuthRes, DeviceActivity, DeviceInfo, JoinRequest, LoginReq, RegisterReq, Session, SpaceRecord, User, WorkspaceInvite, WorkspaceMember, WorkspaceRecord, WorkspaceRole } from '@monolith/shared';
 import { newId } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { getState, setSession } from '@/store';
 import { IS_IPAD } from './platform';
 
 export const DEFAULT_SERVER_URL: string =
-  (import.meta.env.VITE_SERVER_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8787';
+  (import.meta.env?.VITE_SERVER_URL as string | undefined)?.replace(/\/$/, '') ||
+  (isWeb && import.meta.env.PROD ? (import.meta.env.BASE_URL === '/' ? location.origin : '') : 'http://localhost:8787');
 
 const REFRESH_KEY = 'refreshToken';
 /** Refresh this long before the access token expires. */
@@ -99,8 +100,12 @@ export async function logout(): Promise<void> {
   const s = getState().session;
   if (refreshTimer) clearTimeout(refreshTimer);
   try {
-    const { stopSync } = await import('@/lib/sync');
-    stopSync();
+    const sync = await import('@/lib/sync');
+    if (isWeb) {
+      await sync.stopWebSync();
+      const { clearWebGoogleAccess } = await import('@/integrations/google/auth');
+      clearWebGoogleAccess();
+    } else sync.stopSync();
   } catch { /* sync not loaded */ }
   if (s?.mode === 'cloud' && s.serverUrl) {
     const rt = await bridge.secrets.get(REFRESH_KEY);
@@ -213,6 +218,11 @@ export async function checkServer(url: string): Promise<boolean> {
 export async function setServerUrl(url: string) {
   const s = getState().session;
   if (!s) return;
+  if (isWeb && s.serverUrl !== trim(url)) {
+    localStorage.setItem('monolith.serverUrl', trim(url));
+    await logout();
+    return;
+  }
   await setSession({ ...s, serverUrl: trim(url) });
 }
 

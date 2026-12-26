@@ -79,7 +79,8 @@ export async function loadNotifications() {
 }
 
 // ── Delivery ────────────────────────────────────────────────────────────────
-export const KIND_GROUP: Record<NotificationKind, 'ai' | 'tasks' | 'mentions' | 'requests'> = {
+export const KIND_GROUP: Record<NotificationKind, 'ai' | 'tasks' | 'mentions' | 'requests' | 'games'> = {
+  'roblox.insight': 'games', 'roblox.digest': 'games', 'roblox.sales': 'games', 'roblox.milestone': 'games',
   'ai.started': 'ai', 'ai.finished': 'ai', 'ai.needsInput': 'ai',
   'task.assigned': 'tasks', 'task.statusChanged': 'tasks', 'task.dueSoon': 'tasks',
   mention: 'mentions',
@@ -96,7 +97,8 @@ export function inQuietHours(q: NotificationPrefs['quietHours'], d = new Date())
 
 function accentFor(kind: NotificationKind): 'default' | 'ai' | 'success' | 'warning' | 'danger' {
   if (kind.startsWith('ai.')) return 'ai';
-  if (kind.endsWith('approved')) return 'success';
+  if (kind.endsWith('approved') || kind === 'roblox.milestone' || kind === 'roblox.sales') return 'success';
+  if (kind === 'roblox.insight') return 'warning';
   return 'default';
 }
 
@@ -109,9 +111,11 @@ async function deliver(n: AppNotification) {
   if (n.kind.startsWith('ai.') && p.aiActivity === 'off' && n.kind !== 'ai.needsInput') return;
   // The desktop popup shows whether or not Monolith is focused. The in-app toast is only the fallback
   // when desktop popups are off, in quiet hours, or in the browser mock.
-  const popup = bridge.kind !== 'mock' && CAN.desktopPopups && p.desktop && !inQuietHours(p.quietHours);
+  const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
+  const browserPopup = bridge.kind === 'web' && typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' && !!navigator.serviceWorker?.controller && !(focused && p.respectFocusAssist);
+  const popup = ((bridge.kind === 'tauri' && CAN.desktopPopups) || browserPopup) && p.desktop && !inQuietHours(p.quietHours);
   if (!popup) {
-    const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
     if (!p.inApp || !focused) return;
     const { toast } = await import('@/ui/Toast');
     toast.notice({
@@ -130,7 +134,7 @@ async function deliver(n: AppNotification) {
   const avatarUrl = await popupAvatar(n.actor);
   await bridge.notify.show({
     id: n.id, title: n.title, body: n.body, avatarUrl, agentLabel: n.actor?.agent ? agentLabelOf(n.actor.agent) : null,
-    accent: accentFor(n.kind), actionLabel: n.target?.pageId ? 'Open' : null, target: n.target, sound: p.sound, durationMs: 30_000,
+    accent: accentFor(n.kind), actionLabel: n.target?.pageId || n.target?.robloxGameId ? 'Open' : null, target: n.target, sound: p.sound, durationMs: 30_000,
   }, { respectFocus: p.respectFocusAssist }).catch(() => null);
 }
 
@@ -180,6 +184,16 @@ export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'ta
   void markRead([n.id]);
   const t = n.target;
   if (!t) { navigate({ name: 'inbox' }); return; }
+  if (t.robloxGameId) {
+    const { useRoblox } = await import('@/integrations/roblox/store');
+    // Open the game in the workspace it belongs to.
+    const [{ rbx }, { workspaceOfScope }] = await Promise.all([import('@/integrations/roblox/api'), import('@/lib/features')]);
+    const g = (await rbx.games().catch(() => null))?.games.find((x) => x.id === t.robloxGameId);
+    if (g) switchWorkspace(workspaceOfScope(g.scope), { silent: true });
+    useRoblox.setState({ gameId: t.robloxGameId, focusInsight: t.robloxInsightId ?? null, overview: null });
+    navigate({ name: 'roblox', insight: t.robloxInsightId });
+    return;
+  }
   if (t.workspaceId && n.kind.startsWith('workspace.')) { navigate({ name: 'workspace', id: t.workspaceId, tab: n.kind === 'workspace.joinRequest' ? 'requests' : 'overview' }); return; }
   if (t.pageId) {
     const rec = getState().records.get(t.pageId);
@@ -195,25 +209,34 @@ export async function openNotificationTarget(n: Pick<AppNotification, 'id' | 'ta
 /** Wire desktop popup clicks to navigation. Call once from the shell. */
 export function listenNotifyClicks() {
   return bridge.notify.onClick((e) => {
-    if (e.id.startsWith('discord-')) { void import('@/integrations/discord/controller').then((m) => m.openNotification(e.id)); return; }
+    if (e.id.startsWith('discord-')) {
+      if (bridge.kind !== 'web') void import('@/integrations/discord/controller').then((m) => m.openNotification(e.id));
+      return;
+    }
     void openNotificationTarget({ id: e.id, target: e.target, kind: 'mention' });
   });
 }
 
-export async function sendTestNotification() {
+export type TestSample = 'ai' | 'task' | 'roblox';
+
+/** Send a sample through the same channel real notifications use: the desktop popup, or the in-app notice
+ *  when the popup can't show. `roblox` uses the given game's name and icon when there is one. */
+export async function sendTestNotification(sample: TestSample = 'ai', game?: { name: string; iconUrl?: string | null }) {
   const s = getState().session;
-  const n: AppNotification = {
-    id: `local-test-${Date.now()}`, userId: s?.user.id ?? 'local', kind: 'ai.finished',
-    title: `${(s?.user.name ?? 'Your').split(' ')[0]}’s Claude Code finished`, body: 'Fix login loop → Implemented · untested · 14m',
-    icon: null, actor: { userId: s?.user.id ?? null, name: s?.user.name ?? 'You', avatarAssetId: s?.user.avatarAssetId ?? null, agent: 'claude-code' },
-    target: null, createdAt: Date.now(), readAt: null,
-  };
+  const first = (s?.user.name ?? 'Your').split(' ')[0];
+  const spec = {
+    ai: { title: `${first}’s Claude Code finished`, body: 'Fix login loop → Implemented · untested · 14m', agentLabel: 'Claude Code', accent: 'ai' as const, iconUrl: null },
+    task: { title: 'Fix login loop was assigned to you', body: 'Bugs · due tomorrow · high priority', agentLabel: null, accent: 'default' as const, iconUrl: null },
+    roblox: { title: `${game?.name ?? 'Your game'}: players are up 115% this week`, body: 'But they’re not staying as long. Open Monolith to see why and what to do.', agentLabel: null, accent: 'warning' as const, iconUrl: game?.iconUrl ?? null },
+  }[sample];
+  const id = `local-test-${Date.now()}`;
   const p = notificationPrefs();
-  // test both channels explicitly
   const { toast } = await import('@/ui/Toast');
-  if (bridge.kind === 'tauri' && CAN.desktopPopups && p.desktop) {
-    const r = await bridge.notify.show({ id: n.id, title: n.title, body: n.body, agentLabel: 'Claude Code', accent: 'ai', sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
-    if (!r.shown) toast('The desktop popup was suppressed');
+  if (bridge.kind !== 'mock' && CAN.desktopPopups && p.desktop) {
+    const r = await bridge.notify.show({ id, title: spec.title, body: spec.body, agentLabel: spec.agentLabel, iconUrl: spec.iconUrl, accent: spec.accent, sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
+    if (r.shown) return;
+    toast('The desktop popup was suppressed');
   }
-  toast.notice({ title: n.title, body: n.body, actorName: n.actor!.name, actorId: n.actor!.userId, avatarAssetId: n.actor!.avatarAssetId, agentLabel: 'Claude Code', accent: 'ai' });
+  toast.notice({ title: spec.title, body: spec.body, actorName: sample === 'ai' ? s?.user.name ?? 'You' : null, actorId: sample === 'ai' ? s?.user.id ?? null : null,
+    avatarAssetId: sample === 'ai' ? s?.user.avatarAssetId ?? null : null, agentLabel: spec.agentLabel, accent: spec.accent });
 }

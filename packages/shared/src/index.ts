@@ -13,3 +13,4 @@ export * from './collab';        // Yjs page bodies: PM JSON ⇄ Y, deterministi
 export * from './ics';            // ICS/iCal parser + feed URL redaction (calendar subscriptions)
 export * from './page-moves';     // cross-space page moves/copies: subtree, reference remapping (sync)
 export * from './merge';          // 3-way merge of structured record fields (props, database, settings)
+export * from './roblox';         // Roblox analytics: server ⇄ desktop contract (roblox integration)

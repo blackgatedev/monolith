@@ -9,6 +9,12 @@
 #   npx tauri build --debug --bundles app --features qa --config '{"identifier":"app.monolith.qa"}'
 # The script refuses the production identifier, so it can never touch a real Monolith profile.
 #
+# On your own Mac, set SMOKE_LOCAL=1: only Monolith's window is photographed (not the whole screen), and the
+# probes that move the pointer and announce a screen lock to every running app are left out. The app then
+# also starts without taking focus and keeps rendering while your own windows cover it (qa.rs). Utilities
+# that quit an app when its last window closes end the run at the "close to the menu bar" step: exclude
+# Monolith in them first.
+#
 # The QA script writes "STEP <name>" markers to the trace log; this script takes a picture at each.
 set -u
 
@@ -57,6 +63,7 @@ fi
 export MONOLITH_TRACE="$LOG"
 export RUST_LOG="monolith_lib=debug,warn"
 export MONOLITH_QA_SCRIPT="$HERE/mac-smoke.js"
+[ -z "${SMOKE_LOCAL:-}" ] || export MONOLITH_QA_QUIET=1
 # "Save as" dialogs are skipped in QA builds: exports land here.
 export MONOLITH_QA_SAVE_DIR="$OUT/exports"
 mkdir -p "$MONOLITH_QA_SAVE_DIR"
@@ -75,7 +82,7 @@ windows() {
 # shot <name>: the whole screen, plus the largest Monolith window on its own.
 shot() {
   local name="$1"
-  screencapture -x "$OUT/$name.png" 2>>"$OUT/screencapture.err" || echo "screencapture failed for $name" | tee -a "$OUT/problems.txt"
+  [ -n "${SMOKE_LOCAL:-}" ] || screencapture -x "$OUT/$name.png" 2>>"$OUT/screencapture.err" || echo "screencapture failed for $name" | tee -a "$OUT/problems.txt"
   local list id
   list="$(windows)"
   echo "$name $list" >> "$OUT/windows.txt"
@@ -152,10 +159,10 @@ echo "launched $BIN (pid $PID)"
 sleep 4
 shot 00-early
 
-# Follow the QA script: one picture per "STEP <name>" line, until "STEP done" (or 6 minutes).
+# Follow the QA script: one picture per "STEP <name>" line, until "STEP done" (or 9 minutes).
 SEEN=0
 N=0
-END=$((SECONDS + 360))
+END=$((SECONDS + 540))
 DONE=0
 while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
   if ! kill -0 "$PID" 2>/dev/null; then echo "the app exited before the script finished" | tee -a "$OUT/problems.txt"; FAILED=1; break; fi
@@ -168,7 +175,7 @@ while [ $SECONDS -lt $END ] && [ $DONE -eq 0 ]; do
     N=$((N + 1))
     sleep 0.5
     shot "$(printf '%02d' "$N")-$STEP"
-    if [ "$STEP" = "notify" ]; then probe_cards; shot "$(printf '%02d' "$N")-notify-after-probe"; fi
+    if [ "$STEP" = "notify" ] && [ -z "${SMOKE_LOCAL:-}" ]; then probe_cards; shot "$(printf '%02d' "$N")-notify-after-probe"; fi
   done
   sleep 0.3
 done
@@ -203,10 +210,8 @@ if [ -n "$FIRST" ] && [ -n "$SECOND" ]; then
 else
   echo "the second PDF export (after reopening) is missing" | tee -a "$OUT/problems.txt"; FAILED=1
 fi
-# The Rust observer must have decoded the gateway's hello frame that the QA script provoked.
-if grep -q 'platform macos' "$LOG" 2>/dev/null && ! grep -q 'discord: gateway op 10' "$LOG" 2>/dev/null; then
-  echo "the gateway hello frame never reached the Rust observer" | tee -a "$OUT/problems.txt"; FAILED=1
-fi
+# Extra card windows must have closed after their idle minute.
+grep -q 'notify window [1-3] closed (idle)' "$LOG" 2>/dev/null || { echo "idle notification windows were never closed" | tee -a "$OUT/problems.txt"; FAILED=1; }
 grep -q 'power event' "$LOG" 2>/dev/null && echo "(power events were seen)" >> "$OUT/final.txt"
 
 echo "--- smoke lines"

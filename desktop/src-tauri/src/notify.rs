@@ -230,8 +230,8 @@ mod win {
     /// inactive, and popups are never activated. Acrylic, then plain blur as the fallback.
     pub fn frosted(hwnd: HWND) -> &'static str {
         const WCA_ACCENT_POLICY: u32 = 19;
-        // Barely-there white tint (AABBGGRR, alpha ~20/255): the desktop stays clearly visible, blurred.
-        let tint: u32 = 0x14FFFFFF;
+        // Dark tint (AABBGGRR, alpha ~220/255): white text must read over light wallpapers and apps.
+        let tint: u32 = 0xDC1A1616;
         let Some(set) = set_wca() else { return "none" };
         for (state, name) in [(4u32, "acrylic"), (3u32, "blur")] {
             let mut policy = AccentPolicy { state, flags: 0, gradient: tint, animation: 0 };
@@ -354,6 +354,8 @@ struct Slot {
     leaving: bool,
     seq: u64,
     pos: Option<Rect>,
+    /// When this slot last gave its card up (extra windows close after a minute idle).
+    freed_at: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -496,9 +498,10 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, slot: usize) -> tauri::Result<Webv
     Ok(w)
 }
 
-/// Create the popup pool a few seconds after launch, one window at a time, so WebView2 setup
-/// never competes with first paint or the user's first interactions. `MONOLITH_NO_POPUPS=1`
-/// disables popup windows entirely (diagnostics).
+/// Keep ONE popup window warm (created a few seconds after launch, off the critical path) so a single
+/// notification still appears instantly. Each popup is a full WebView2 page (~25 MB of RAM plus its
+/// surface), so further windows are created only when cards stack up, and close again after a minute
+/// idle. `MONOLITH_NO_POPUPS=1` disables popup windows entirely (diagnostics).
 pub fn precreate_pool<R: Runtime>(app: &AppHandle<R>) {
     if std::env::var_os("MONOLITH_NO_POPUPS").is_some() {
         return;
@@ -506,15 +509,36 @@ pub fn precreate_pool<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(6)).await;
-        for slot in 0..POOL {
-            if app.get_webview_window(&label(slot)).is_none() {
-                let t0 = std::time::Instant::now();
-                if let Err(e) = create(&app, slot) {
-                    tracing::error!("notify window {slot}: {e}");
-                }
-                tracing::info!("notify window {slot} created in {} ms", t0.elapsed().as_millis());
+        if app.get_webview_window(&label(0)).is_none() {
+            let t0 = std::time::Instant::now();
+            if let Err(e) = create(&app, 0) {
+                tracing::error!("notify window 0: {e}");
             }
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            tracing::info!("notify window 0 created in {} ms", t0.elapsed().as_millis());
+        }
+        // Close extra windows that have been idle for a minute.
+        loop {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            let idle: Vec<usize> = {
+                let st = app.state::<Arc<NotifyState>>();
+                let slots = st.slots();
+                (1..slots.len())
+                    .filter(|&i| slots[i].notice.is_none() && !slots[i].leaving && slots[i].freed_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(60)))
+                    .collect()
+            };
+            for i in idle {
+                if let Some(w) = app.get_webview_window(&label(i)) {
+                    let _ = w.destroy();
+                    tracing::info!("notify window {i} closed (idle)");
+                }
+                let st = app.state::<Arc<NotifyState>>();
+                let mut slots = st.slots();
+                if let Some(sl) = slots.get_mut(i) {
+                    if sl.notice.is_none() {
+                        sl.freed_at = None;
+                    }
+                }
+            }
         }
     });
 }
@@ -542,7 +566,7 @@ fn relayout<R: Runtime>(app: &AppHandle<R>) {
         for (i, sl) in slots.iter_mut().enumerate() {
             if sl.leaving {
                 ops.push(Op::Hide { slot: i });
-                *sl = Slot::default();
+                *sl = Slot { freed_at: Some(std::time::Instant::now()), ..Slot::default() };
             }
         }
         let mut order: Vec<usize> = (0..slots.len()).filter(|&i| slots[i].laid_out && slots[i].notice.is_some()).collect();

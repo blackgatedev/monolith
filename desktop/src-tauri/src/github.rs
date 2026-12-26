@@ -22,6 +22,32 @@ use crate::secrets;
 use crate::util::{AppResult, S};
 
 pub const TOKEN_KEY: &str = "github.token";
+
+/// Each Monolith workspace has its own GitHub sign-in. Personal (None) keeps [`TOKEN_KEY`]; a workspace uses
+/// `github.token@ws:<id>`. JS sets this whenever the active workspace changes.
+static WORKSPACE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+fn token_key() -> String {
+    match WORKSPACE.read().ok().and_then(|w| w.clone()) {
+        Some(ws) => format!("{TOKEN_KEY}@ws:{ws}"),
+        None => TOKEN_KEY.to_string(),
+    }
+}
+
+pub fn valid_workspace(ws: &str) -> bool {
+    (1..=128).contains(&ws.len()) && ws.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[tauri::command]
+pub fn github_set_workspace(workspace: Option<String>) -> AppResult<()> {
+    if let Some(ws) = &workspace {
+        if !valid_workspace(ws) {
+            return Err("Invalid workspace id.".into());
+        }
+    }
+    *WORKSPACE.write().map_err(|_| "Workspace lock poisoned.".to_string())? = workspace;
+    Ok(())
+}
 const API: &str = "https://api.github.com";
 const MAX_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DOWNLOAD: usize = 200 * 1024 * 1024;
@@ -100,12 +126,12 @@ pub fn valid_token(t: &str) -> bool {
 }
 
 async fn token() -> AppResult<String> {
-    let t = tauri::async_runtime::spawn_blocking(|| secrets::get(TOKEN_KEY)).await.s()??;
+    let t = tauri::async_runtime::spawn_blocking(|| secrets::get(&token_key())).await.s()??;
     t.ok_or_else(|| "Not signed in to GitHub.".to_string())
 }
 
 async fn store_token(t: String) -> AppResult<()> {
-    tauri::async_runtime::spawn_blocking(move || secrets::set(TOKEN_KEY, t.trim())).await.s()?
+    tauri::async_runtime::spawn_blocking(move || secrets::set(&token_key(), t.trim())).await.s()?
 }
 
 fn friendly(e: reqwest::Error) -> String {
@@ -238,7 +264,7 @@ pub async fn github_set_token(token: String) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn github_sign_out() -> AppResult<()> {
-    tauri::async_runtime::spawn_blocking(|| secrets::delete(TOKEN_KEY)).await.s()?
+    tauri::async_runtime::spawn_blocking(|| secrets::delete(&token_key())).await.s()?
 }
 
 // ── GitHub CLI import ──────────────────────────────────────────────────────

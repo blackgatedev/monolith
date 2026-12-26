@@ -119,6 +119,22 @@ html[data-mac-window='normal'] .mn-auth__top { height: 40px; padding-left: 88px;
 .sb-item:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--line-focus); }
 .sb-item:active { transform: scale(0.97); }
 .sb-item-label { flex: 1; }
+.sb-more > .sb-item, .sb-more-items > .sb-item { width: 100%; }
+.sb-more-chevron { transition: transform var(--dur-2) var(--ease-out); }
+.sb-more[data-open="true"] .sb-more-chevron { transform: rotate(180deg); }
+.sb-more-panel {
+  display: grid; grid-template-rows: 0fr; opacity: 0;
+  transition: grid-template-rows var(--dur-3) var(--ease-out), opacity var(--dur-2) var(--ease-out);
+}
+.sb-more[data-open="true"] .sb-more-panel { grid-template-rows: 1fr; opacity: 1; }
+.sb-more-items {
+  min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 2px;
+  margin-inline-start: 22px; padding-inline-start: 8px; border-inline-start: 1px solid var(--line);
+}
+.sb-more-items .sb-item { flex: 0 0 34px; font-size: var(--fs-sm); }
+@media (prefers-reduced-motion: reduce) {
+  .sb-more-panel, .sb-more-chevron { transition: none; }
+}
 .sb-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: 6px; background: var(--surface-3); color: var(--text-2); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .sb-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 16px; }
 .sb-section { margin-top: 14px; }
@@ -580,3 +596,8 @@ button.tree-chev:hover { background: var(--surface-active); color: var(--text); 
 .sb-inner { position: relative; }
 .sb-mode { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .sb-discord-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text); margin-right: 8px; flex-shrink: 0; }
+
+.test-notify { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+
+/* Window not focused: pause every looping animation (spinners, pulses, shimmers). They resume on focus. */
+html[data-blurred] *, html[data-blurred] *::before, html[data-blurred] *::after { animation-play-state: paused !important; }

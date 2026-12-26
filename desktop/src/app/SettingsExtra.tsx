@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BellRing, ChevronRight, Pencil, Check, LogOut, Download, RotateCw, Trash2, Terminal, Code2, MousePointer2, Monitor, Bot } from 'lucide-react';
 import type { AiAgentKind, AiHookSettings, AiToolStatus, DeviceInfo, NotificationKind, NotificationPrefs } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { devicesApi } from '@/lib/api';
 import { updateSettings, useSession, useSettings } from '@/store';
 import { DEFAULT_NOTIFICATION_PREFS, sendTestNotification } from '@/store/notifications';
@@ -28,6 +28,10 @@ const KIND_GROUPS: { title: string; items: { kind: NotificationKind; label: stri
     { kind: 'task.assigned', label: 'Assigned to you' }, { kind: 'task.statusChanged', label: 'Status changes on tasks you created, reported or are assigned' }, { kind: 'task.dueSoon', label: 'Due soon' },
   ] },
   { title: 'Mentions', items: [{ kind: 'mention', label: 'Someone mentions you' }] },
+  { title: 'Games', items: [
+    { kind: 'roblox.insight', label: 'Something important changed in a Roblox game' }, { kind: 'roblox.digest', label: 'Daily Roblox game digest' },
+    { kind: 'roblox.sales', label: 'Hourly Roblox sales above your threshold' }, { kind: 'roblox.milestone', label: 'Roblox records and milestones' },
+  ] },
   { title: 'Requests', items: [
     { kind: 'space.joinRequest', label: 'Requests to join your spaces' }, { kind: 'workspace.joinRequest', label: 'Requests to join your workspaces' },
     { kind: 'workspace.invite', label: 'Workspace invitations' }, { kind: 'space.approved', label: 'You were approved' },
@@ -41,22 +45,35 @@ export function NotificationsTab() {
   const [open, setOpen] = useState<string | null>('AI');
   return (
     <div className="settings-rows">
+      <Row title="Test notifications" body="Send a sample to check how notifications look and that they reach you.">
+        <div className="test-notify">
+          {(['ai', 'task', 'roblox'] as const).map((k) => (
+            <Button key={k} size="sm" variant="secondary" icon={k === 'ai' ? BellRing : undefined} onClick={() => void sendTestNotification(k)}>{{ ai: 'AI agent', task: 'Task', roblox: 'Roblox' }[k]}</Button>
+          ))}
+        </div>
+      </Row>
       {/* A phone shows notices inside the app while it is open: no popups, so nothing to chime with or to hold back. */}
       {CAN.desktopPopups && (
-        <Row title="Desktop popups" body="Monolith-styled popups in the corner of your screen, even while you’re in the app.">
-          <Switch checked={p.desktop} onChange={(desktop) => set({ desktop })} />
+        <Row title={isWeb ? 'Browser notifications' : 'Desktop popups'} body={isWeb ? 'Show system notifications while Monolith is open.' : 'Monolith-styled popups in the corner of your screen, even while you’re in the app.'}>
+          <Switch checked={p.desktop && (!isWeb || (typeof Notification !== 'undefined' && Notification.permission === 'granted'))} onChange={async (desktop) => {
+            if (desktop && isWeb && (typeof Notification === 'undefined' || await Notification.requestPermission() !== 'granted')) {
+              toast.error('Allow notifications for this site in your browser settings.');
+              return;
+            }
+            set({ desktop });
+          }} />
         </Row>
       )}
       <Row title="In-app notifications" body={CAN.desktopPopups ? 'A notice inside Monolith when desktop popups are off or muted by quiet hours.' : 'A notice inside Monolith while the app is open. Everything also waits in your Inbox.'}>
         <Switch checked={p.inApp} onChange={(inApp) => set({ inApp })} />
       </Row>
-      {CAN.desktopPopups && (
+      {CAN.desktopPopups && !isWeb && (
         <Row title="Sound" body="A soft chime with desktop popups.">
           <Switch checked={p.sound} onChange={(sound) => set({ sound })} />
         </Row>
       )}
       {CAN.desktopPopups && (
-        <Row title="Respect Focus and fullscreen" body={IS_MAC ? 'Stay quiet while a Focus (Do Not Disturb) is on, or an app is fullscreen or presenting.' : 'Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.'}>
+        <Row title={isWeb ? 'Show notifications in the app when focused' : 'Respect Focus and fullscreen'} body={isWeb ? 'Use an in-app notice while this tab is active.' : IS_MAC ? 'Stay quiet while a Focus (Do Not Disturb) is on, or an app is fullscreen or presenting.' : 'Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.'}>
           <Switch checked={p.respectFocusAssist} onChange={(respectFocusAssist) => set({ respectFocusAssist })} />
         </Row>
       )}
@@ -103,7 +120,6 @@ export function NotificationsTab() {
           </div>
         );
       })}
-      <div className="row-end"><Button size="sm" variant="secondary" icon={BellRing} onClick={() => void sendTestNotification()}>Send test notification</Button></div>
     </div>
   );
 }

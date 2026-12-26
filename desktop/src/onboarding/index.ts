@@ -1,6 +1,6 @@
 // Onboarding demo tour. Mount <DemoTour/> once; call startDemoTour() to replay,
 // maybeAutoPlayTour() once after the first sign-in (kv `onboarding.tourSeen`).
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { IS_TOUCH, isPhone } from '@/lib/platform';
 import { startDemoTour, endDemoTour, goToScene, TOUR_SEEN_KEY } from './tour';
 
@@ -18,6 +18,10 @@ export async function maybeAutoPlayTour() {
   const t0 = Date.now();
   while (!document.querySelector('.shell') && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 120));
   if (!document.querySelector('.shell')) return;
+  if (isWeb && matchMedia('(max-width: 760px)').matches) {
+    await bridge.kv.set(TOUR_SEEN_KEY, true).catch(() => {});
+    return;
+  }
   await new Promise((r) => setTimeout(r, 1100)); // let the shell's entrance settle
   // The tour is a scripted mouse pointer moving through the desktop layout: with a finger, or in the
   // phone layout, there is nothing for it to point at.
@@ -25,7 +29,7 @@ export async function maybeAutoPlayTour() {
     try { await bridge.kv.set(TOUR_SEEN_KEY, true); } catch { /* ignore */ }
     return;
   }
-  if (innerWidth < MIN_W || innerHeight < MIN_H) {
+  if (isWeb || innerWidth < MIN_W || innerHeight < MIN_H) {
     try { await bridge.kv.set(TOUR_SEEN_KEY, true); } catch { /* ignore */ }
     const { toast } = await import('@/ui/Toast');
     toast('A one-minute tour of Monolith is ready', { action: { label: 'Watch the tour', onClick: () => void startDemoTour() }, duration: 12_000 });

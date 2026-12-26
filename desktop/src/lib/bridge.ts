@@ -1,8 +1,9 @@
 import type { MonolithBridge } from '@monolith/shared';
-import { initMock } from './bridge.mock';
 
 /** True when running inside the Tauri webview. */
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+// (`import.meta.env` is Vite's: under plain Node, where the unit tests run, there is none.)
+export const isWeb = import.meta.env?.MODE === 'web';
 
 let impl: MonolithBridge;
 if (isTauri) {
@@ -10,7 +11,8 @@ if (isTauri) {
   const mod = await import('./bridge.tauri');
   impl = mod.createTauriBridge();
 } else {
-  impl = initMock();
+  const { createBrowserBridge } = await import('./bridge.browser');
+  impl = createBrowserBridge(isWeb);
 }
 
 export const bridge: MonolithBridge = impl;

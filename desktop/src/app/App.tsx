@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { initStore, useSession, useSettings, useStore } from '@/store';
 import { resumeSession } from '@/lib/api';
-import { bridge, isTauri } from '@/lib/bridge';
+import { bridge, isTauri, isWeb } from '@/lib/bridge';
 import { CAN } from '@/lib/platform';
 import { lazyExport, Lazy, loadIntro, type IntroModule } from './external';
 import { FallbackAuth, FallbackIntro } from './Boot';
@@ -45,6 +45,7 @@ export function App() {
   const [introGone, setIntroGone] = useState(false);
   const [short] = useState(() => !readIntroPref());
   const [needAuth, setNeedAuth] = useState(false);
+  const [bootError, setBootError] = useState(false);
   const reduce = useSettings()?.theme.reduceMotion;
 
   // Updates are checked from launch on every screen (intro, sign-in, app), not only once signed in.
@@ -52,7 +53,10 @@ export function App() {
   useEffect(() => { if (CAN.selfUpdate) return startUpdater(); }, []);
 
   useEffect(() => {
-    void initStore().then(() => resumeSession()).catch((e) => console.error('[monolith] store init failed', e));
+    void initStore().then(() => resumeSession()).catch((e) => {
+      console.error('[monolith] store init failed', e);
+      setBootError(true);
+    });
   }, []);
 
   useEffect(() => {
@@ -76,6 +80,8 @@ export function App() {
   const showAuth = introDone && ready && needAuth;
   const showShell = introDone && ready && !!session && !needAuth;
 
+  if (bootError) return <main role="alert">Monolith couldn’t open its local storage. Reload and check that browser storage is available.</main>;
+
   return (
     <MotionConfig reducedMotion={reduce ? 'always' : 'user'} transition={{ ease: [0.22, 1, 0.36, 1] }}>
       <ThemeSync />
@@ -86,7 +92,7 @@ export function App() {
             <AuthScreen onDone={async () => {
               try { await seedIfEmpty(); } catch (e) { console.error(e); } finally {
                 setNeedAuth(false);
-                void defaultAutostartOn();
+                if (!isWeb) void defaultAutostartOn();
                 void import('@/onboarding').then((m) => m.maybeAutoPlayTour());
               }
             }} />

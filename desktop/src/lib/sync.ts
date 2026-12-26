@@ -138,6 +138,14 @@ export function stopSync() {
   setS({ state: 'local', presence: {} });
 }
 
+/** Stop applying in-flight changes before the browser switches to a different local replica. */
+export async function stopWebSync() {
+  stopSync();
+  await cycling?.catch(() => {});
+  await applyChain;
+  setS({ state: 'local', error: null, pending: 0, lastSyncAt: null });
+}
+
 /** Run a full cycle now (Settings → "Sync now"). */
 export function forceSync() {
   attempt = 0;
@@ -486,6 +494,7 @@ async function downloadMissingAssets(): Promise<void> {
   if (downloading) { downloadAgain = true; return; }
   downloading = true;
   downloadAgain = false;
+  const session = getStore().session;
   try {
     const ids = await bridge.assets.missing();
     for (const id of ids) {
@@ -497,7 +506,10 @@ async function downloadMissingAssets(): Promise<void> {
         dlBackoff.set(id, { n, next: Date.now() + Math.min(3_600_000, 5_000 * 2 ** n) });
         continue;
       }
-      await bridge.assets.putBytes(id, new Uint8Array(await res.arrayBuffer()));
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const current = getStore().session;
+      if (current?.user.id !== session?.user.id || current?.serverUrl !== session?.serverUrl) return;
+      await bridge.assets.putBytes(id, bytes);
       dlBackoff.delete(id);
       announceAsset(id);
       window.dispatchEvent(new CustomEvent('mock-asset', { detail: id }));
@@ -604,6 +616,7 @@ async function onWsMessage(msg: ServerWsMsg) {
       break;
     }
     case 'profile': applyProfile(msg.user); break;
+    case 'roblox': void import('@/integrations/roblox/store').then((m) => m.onRobloxPush(msg)); break;
     case 'welcome':
       onCollabWelcome(Array.isArray(msg.features) ? msg.features : []);
       void refreshProfiles();

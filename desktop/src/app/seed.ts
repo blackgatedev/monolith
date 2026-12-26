@@ -1,7 +1,7 @@
 // First-run content so the app is never empty: a "Personal" space with a rich "Getting started" page
 // and a Tasks database wired up as the Quick Capture inbox.
 import { keyBetween, newPage } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { IS_TOUCH, isPhone, keys } from '@/lib/platform';
 import { defaultHomeWithAi, getState, mutateMany, selectSettings, selectSpaces, updateSettings } from '@/store';
 import { createDatabase, createSpace } from './actions';
@@ -95,7 +95,7 @@ async function seedNow() {
   await bridge.kv.set(key, true);
 
   const space = await createSpace({
-    name: 'Personal', storage: 'local', icon: { type: 'lucide', name: 'House' }, banner: { type: 'preset', name: 'dune' },
+    name: 'Personal', storage: isWeb && s.session.mode === 'cloud' ? 'cloud' : 'local', icon: { type: 'lucide', name: 'House' }, banner: { type: 'preset', name: 'dune' },
     description: 'Notes, plans and everything in between.',
   });
   const k1 = keyBetween(null, null);

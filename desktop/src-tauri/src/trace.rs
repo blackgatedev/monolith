@@ -171,6 +171,11 @@ pub fn qa_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     if !script.is_empty() {
         b = b.js_init_script(script);
     }
+    // A QA run on someone's own Mac must not stall because another app covers the window.
+    #[cfg(all(feature = "qa", target_os = "macos"))]
+    if crate::qa::quiet() {
+        b = b.on_webview_ready(|webview| crate::qa::render_while_covered(&webview));
+    }
     b.build()
 }
 

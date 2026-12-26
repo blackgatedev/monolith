@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { BackupInfo, McpStatus, QuickAction, WidgetType } from '@monolith/shared';
 import { defaultHome, newId } from '@monolith/shared';
-import { bridge } from '@/lib/bridge';
+import { bridge, isWeb } from '@/lib/bridge';
 import { apiJson, changePassword, checkServer, logout, setServerUrl, updateProfile, DEFAULT_SERVER_URL } from '@/lib/api';
 import { forceSync, useSyncStatus, useSyncStore } from '@/lib/sync';
 import { setUi, updateSettings, useSession, useSettings, useUi } from '@/store';
@@ -40,8 +40,8 @@ const TABS = [
   { id: 'about', label: 'About', icon: Info },
 ] as const;
 
-/** The tabs this platform has: a phone has no local AI tools to set up and no keyboard shortcuts to list. */
-const tabsHere = () => TABS.filter((t) => (t.id !== 'mcp' || CAN.localAi) && (t.id !== 'shortcuts' || CAN.shortcuts));
+/** The tabs this platform has: a phone has no local AI tools to set up and no keyboard shortcuts to list. (On the web, AI & MCP holds the server access tokens.) */
+const tabsHere = () => TABS.filter((t) => (t.id !== 'mcp' || CAN.localAi || isWeb) && (t.id !== 'shortcuts' || CAN.shortcuts));
 
 export function SettingsModal() {
   const open = useUi((u) => u.settingsOpen);
@@ -51,7 +51,7 @@ export function SettingsModal() {
   const tabs = tabsHere();
   const cur = tabs.find((t) => t.id === tab) ?? tabs[0]!;
   return (
-    <Modal open={open} onClose={close} width={880} padded={false} className="settings-modal">
+    <Modal open={open} onClose={close} width={880} padded={false} className={`settings-modal${isWeb ? ' web-settings' : ''}`}>
       <div className="settings">
         {/* Phone: the title and the way out sit above the sections, which scroll sideways as chips. */}
         {phone && <div className="settings-head"><span>Settings</span><button className="settings-done" onClick={close}>Done</button></div>}
@@ -175,8 +175,35 @@ function AppearanceTab() {
       <Row title="Launch animation" body="Play the full intro when Monolith opens. When off, a short version plays.">
         <Switch checked={theme.introEnabled} onChange={(introEnabled) => set({ introEnabled })} />
       </Row>
+      <LowMemoryRow />
       <BackgroundRows />
     </div>
+  );
+}
+
+/** Windows only (null elsewhere): software rendering, which frees the graphics memory WebView2 keeps in RAM. Applies on restart. */
+function LowMemoryRow() {
+  const [state, setState] = useState<{ enabled: boolean; active: boolean } | null>(null);
+  useEffect(() => {
+    if (bridge.kind !== 'tauri') return;
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<{ enabled: boolean; active: boolean } | null>('perf_low_memory')).then(setState).catch(() => {});
+  }, []);
+  if (!state) return null;
+  const pending = state.enabled !== state.active;
+  const toggle = async (enabled: boolean) => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('perf_set_low_memory', { enabled });
+      setState({ ...state, enabled });
+    } catch { toast.error('Couldn’t save that setting'); }
+  };
+  return (
+    <Row title="Low memory mode" body={pending
+      ? 'Restart Monolith to apply.'
+      : 'Draws without the graphics card, using about 350 MB less memory on laptops with built-in graphics. Animated banners become still gradients and scrolling is slightly less smooth.'}>
+      {pending && <Button size="sm" variant="secondary" onClick={() => void import('@tauri-apps/plugin-process').then((m) => m.relaunch())}>Restart now</Button>}
+      <Switch checked={state.enabled} onChange={(v) => void toggle(v)} />
+    </Row>
   );
 }
 
@@ -283,7 +310,7 @@ function SyncTab() {
         <Server size={15} />
         <input className="mono-input" value={url} onChange={(e) => { setUrl(e.target.value); setCheck('idle'); }} placeholder="https://monolith.example.com" spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" />
         <Button size="sm" variant="secondary" loading={check === 'checking'} onClick={() => void test()}>{check === 'ok' ? 'Reachable' : check === 'fail' ? 'Unreachable' : 'Test'}</Button>
-        {cloud && <Button size="sm" variant="primary" disabled={url === session?.serverUrl} onClick={async () => { await setServerUrl(url); toast.success('Server updated'); void forceSync(); }}>Save</Button>}
+        {cloud && <Button size="sm" variant="primary" disabled={url === session?.serverUrl} onClick={async () => { await setServerUrl(url); if (!isWeb) { toast.success('Server updated'); void forceSync(); } }}>{isWeb ? 'Switch server' : 'Save'}</Button>}
       </div>
       {check === 'fail' && <div className="form-err">Couldn’t reach {url}/health. Check the address and that the server is running.</div>}
       {!cloud && <div className="form-note">To use a server, sign out and choose “Sign in” or “Create account”. Your local spaces stay put.</div>}
@@ -301,16 +328,16 @@ function BackupsTab() {
   const run = async (key: string, fn: () => Promise<unknown>) => { setBusy(key); try { await fn(); } catch (e) { toast.error(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); void load(); } };
   return (
     <div className="settings-rows">
-      <p className="settings-p">Monolith backs up every space every 30 minutes when something changed, and when you quit. Assets are stored once and shared between backups.</p>
+      <p className="settings-p">{isWeb ? 'Monolith backs up browser data every 30 minutes when records change. Export a copy to keep it outside this browser.' : 'Monolith backs up every space every 30 minutes when something changed, and when you quit. Assets are stored once and shared between backups.'}</p>
       <div className="backup-actions">
         <Button size="sm" variant="primary" icon={Plus} loading={busy === 'create'} onClick={() => void run('create', async () => { await bridge.backup.create('manual'); toast.success('Backup created'); })}>Back up now</Button>
-        <Button size="sm" variant="secondary" icon={Download} loading={busy === 'export'} onClick={() => void run('export', async () => { const p = await bridge.backup.exportFile(); if (p) toast.success(`Exported to ${p}`); })}>Export .monolith</Button>
+        <Button size="sm" variant="secondary" icon={Download} loading={busy === 'export'} onClick={() => void run('export', async () => { const p = await bridge.backup.exportFile(); if (p) toast.success(`Exported to ${p}`); })}>{isWeb ? 'Download backup' : 'Export .monolith'}</Button>
         <Button size="sm" variant="secondary" icon={Upload} loading={busy === 'import'} onClick={() => void run('import', async () => {
-          if (!(await confirm({ title: 'Import a .monolith file?', body: 'Records in the file replace matching records here. A backup is made first.', confirm: 'Choose file' }))) return;
+          if (!(await confirm({ title: isWeb ? 'Import a Monolith web backup?' : 'Import a .monolith file?', body: 'Records in the file replace matching records here. A backup is made first.', confirm: 'Choose file' }))) return;
           const r = await bridge.backup.importFile(); if (r) toast.success(`Imported ${r.records} records and ${r.assets} files`);
         })}>Import</Button>
-        {/* iOS keeps an app's files to itself: there is no folder to open, exports go through "Export". */}
-        {!IS_IOS && <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>}
+        {/* iOS and browsers keep an app's files to themselves: there is no folder to open, exports go through "Export". */}
+        {!IS_IOS && !isWeb && <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>}
       </div>
       <div className="backup-list">
         {list === null && <div className="form-note">Loading…</div>}
@@ -346,18 +373,24 @@ const DiscordPanel = lazyExport<object>(() => import('@/integrations/discord/Pan
 function IntegrationsTab() {
   return (
     <div className="settings-rows">
-      {CAN.loopbackOAuth && <Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy>}
+      {(CAN.loopbackOAuth || isWeb) && <Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy>}
       <Lazy fallback={null}><CalendarFeedsPanel /></Lazy>
       {CAN.onedrive && <Lazy fallback={null}><OneDrivePanel /></Lazy>}
       <Lazy fallback={null}><GitHubPanel /></Lazy>
       {CAN.discord && <Lazy fallback={null}><DiscordPanel /></Lazy>}
-      {IS_IOS && <p className="form-note">Google Calendar, OneDrive and Discord are connected from Monolith on a Mac or a Windows PC.</p>}
+      {IS_IOS && <p className="form-note">Google Calendar and OneDrive are connected from Monolith on a Mac or a Windows PC.</p>}
     </div>
   );
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────
 function McpTab() {
+  const session = useSession();
+  if (isWeb) return <div className="settings-rows">{session?.mode === 'cloud' ? <ServerTokens /> : <p className="settings-p">Sign in to connect AI tools to your cloud spaces.</p>}</div>;
+  return <DesktopMcpTab />;
+}
+
+function DesktopMcpTab() {
   const [st, setSt] = useState<McpStatus | null>(null);
   const [toolCount, setToolCount] = useState<number | null>(null);
   const [test, setTest] = useState<{ state: 'idle' | 'running' | 'ok' | 'fail'; msg?: string }>({ state: 'idle' });
@@ -498,8 +531,8 @@ function AboutTab() {
     <div className="about">
       <div className="about-lockup"><Mark size={34} glow /><span className="about-slash" /><WordmarkText size={32} /></div>
       <p>A quiet, local-first workspace.</p>
-      <div className="about-meta">Version {v} · {plat} · {bridge.kind !== 'tauri' ? (import.meta.env.MODE === 'webapp' ? 'Web app' : 'Browser preview') : IS_IOS ? 'iOS app' : 'Desktop'}</div>
-      {CAN.selfUpdate ? <AboutUpdates /> : bridge.kind === 'tauri' && <div className="about-meta">Updates arrive through the App Store.</div>}
+      <div className="about-meta">Version {v} · {isWeb ? 'Web app' : IS_IOS ? `${plat} · iOS app` : plat + (bridge.kind === 'tauri' ? ' · Desktop' : ' · Browser preview')}</div>
+      {CAN.selfUpdate ? <AboutUpdates /> : IS_IOS && <div className="about-meta">Updates arrive through the App Store.</div>}
     </div>
   );
 }

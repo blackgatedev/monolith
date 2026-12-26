@@ -124,7 +124,7 @@ export function merge3(base: unknown, cur: unknown, next: unknown, preferNext: b
 export const MERGE_FIELDS: Readonly<Record<string, readonly string[]>> = {
   page: ['props', 'database'],
   workspace: ['features'],
-  settings: ['home', 'workspaceHomes', 'pinned', 'recent', 'theme', 'notifications', 'google', 'calendarFeeds'],
+  settings: ['home', 'workspaceHomes', 'pinned', 'recent', 'theme', 'notifications', 'google', 'workspaceGoogle', 'calendarFeeds'],
 };
 
 /** `Mutation.base` for a patch of an existing record (undefined when nothing in it merges). */

@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "monolith"
-version = "0.2.14"
+version = "0.2.23"
 dependencies = [
  "axum",
  "block2",
@@ -2427,7 +2427,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "objc2-web-kit",
  "parking_lot",
  "percent-encoding",
  "rand",

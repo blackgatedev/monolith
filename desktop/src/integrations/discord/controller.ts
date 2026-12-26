@@ -7,7 +7,8 @@
 // moves it back offscreen until the overlay closes.
 import { isTauri, bridge } from '@/lib/bridge';
 import { getState, navigate, useStore } from '@/store';
-import { dinvoke, KV_SIGNED_IN, useDiscord } from './state';
+import { dinvoke, kvSignedIn, useDiscord } from './state';
+import { activeWorkspace } from '@/lib/workspaceScope';
 import { apply, hydrate, refreshSnapshot, scheduleDerived, useDc } from './client/store';
 import type { DiscordStatus } from './client/types';
 
@@ -29,6 +30,7 @@ export function startDiscord(): Promise<void> {
       return;
     }
     wire();
+    await dinvoke('discord_set_workspace', { workspace: activeWorkspace() }).catch((e) => console.warn('[discord] workspace', e));
     const st = await dinvoke<DiscordStatus>('discord_start').catch((e) => { console.warn('[discord] start', e); return null; });
     if (st) onStatus(st);
     if (st?.loggedIn) await refreshSnapshot();
@@ -48,13 +50,13 @@ function onStatus(st: DiscordStatus) {
   useDc.setState({ status: st });
   if (st.loggedIn && !prev.loggedIn) {
     void refreshSnapshot();
-    if (!useDiscord.getState().signedIn) { useDiscord.setState({ signedIn: true }); void bridge.kv.set(KV_SIGNED_IN, true); }
+    if (!useDiscord.getState().signedIn) { useDiscord.setState({ signedIn: true }); void bridge.kv.set(kvSignedIn(), true); }
     const r = useDc.getState().reveal;
     if (r === 'login') useDc.setState({ reveal: null });
   }
   if (st.needsLogin && !prev.needsLogin) {
     useDc.setState({ reveal: 'login', ready: false });
-    if (useDiscord.getState().signedIn) { useDiscord.setState({ signedIn: false, badge: { mentions: 0, unread: false } }); void bridge.kv.set(KV_SIGNED_IN, false); }
+    if (useDiscord.getState().signedIn) { useDiscord.setState({ signedIn: false, badge: { mentions: 0, unread: false } }); void bridge.kv.set(kvSignedIn(), false); }
   }
   // Before READY the title is the only unread signal.
   if (!useDc.getState().ready) useDiscord.setState({ badge: { mentions: st.mentions, unread: st.unread } });
@@ -206,8 +208,15 @@ export function attachStage(el: HTMLElement | null) {
 export async function discordLogout() {
   if (isTauri) await dinvoke('discord_logout');
   started = null;
-  await bridge.kv.set(KV_SIGNED_IN, false);
+  await bridge.kv.set(kvSignedIn(), false);
   useDiscord.setState({ signedIn: false, badge: { mentions: 0, unread: false }, index: [], crumb: ['Discord'] });
+  useDc.setState({ ready: false, me: null, guilds: {}, guildOrder: [], privates: {}, msgs: {}, reads: {}, reveal: null, pane: { kind: 'home' }, sel: { guildId: '@me', channelId: null } });
+}
+
+/** The active workspace changed: its Discord profile is a different account, so drop everything from this one. */
+export async function resetForWorkspace() {
+  started = null;
+  if (isTauri) await dinvoke('discord_set_workspace', { workspace: activeWorkspace() }).catch(() => {});
   useDc.setState({ ready: false, me: null, guilds: {}, guildOrder: [], privates: {}, msgs: {}, reads: {}, reveal: null, pane: { kind: 'home' }, sel: { guildId: '@me', channelId: null } });
 }
 

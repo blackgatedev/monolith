@@ -1,7 +1,7 @@
 // Inbox: the notification center (AI, mentions, requests, tasks) plus due tasks and join requests.
 import { memo, useMemo, useState } from 'react';
 import { AnimatePresence, motion, type PanInfo } from 'motion/react';
-import { Inbox as InboxIcon, Check, CheckCheck, X, Bell, AtSign, UserPlus, ListTodo, CircleDot } from 'lucide-react';
+import { Inbox as InboxIcon, Check, CheckCheck, X, Bell, AtSign, UserPlus, ListTodo, CircleDot, Gamepad2 } from 'lucide-react';
 import type { AppNotification, SpaceRecord } from '@monolith/shared';
 import { navigate, useSpaces, useStore } from '@/store';
 import { apiJson } from '@/lib/api';
@@ -18,13 +18,14 @@ import { TaskRow, capture } from './HomeWidgets';
 import { dropRequest, fetchMembers, useRequests } from './members';
 import { relTime } from './format';
 
-type Filter = 'all' | 'ai' | 'mentions' | 'requests' | 'tasks';
+type Filter = 'all' | 'ai' | 'mentions' | 'requests' | 'tasks' | 'games';
 const FILTERS: { id: Filter; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
   { id: 'all', label: 'All', icon: Bell },
   { id: 'ai', label: 'AI', icon: ({ size }) => <Spark size={(size ?? 14) - 2} /> },
   { id: 'mentions', label: 'Mentions', icon: AtSign },
   { id: 'requests', label: 'Requests', icon: UserPlus },
   { id: 'tasks', label: 'Tasks', icon: ListTodo },
+  { id: 'games', label: 'Games', icon: Gamepad2 },
 ];
 const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -43,7 +44,7 @@ export function Inbox() {
   const today = shown.filter((n) => n.createdAt >= start);
   const earlier = shown.filter((n) => n.createdAt < start);
   const counts = useMemo(() => {
-    const c: Record<Filter, number> = { all: 0, ai: 0, mentions: 0, requests: 0, tasks: 0 };
+    const c: Record<Filter, number> = { all: 0, ai: 0, mentions: 0, requests: 0, tasks: 0, games: 0 };
     for (const n of items) if (!n.readAt) { c.all++; c[KIND_GROUP[n.kind] as Filter]++; }
     return c;
   }, [items]);
