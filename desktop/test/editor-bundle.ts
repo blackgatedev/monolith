@@ -25,7 +25,7 @@ const nodeView = () => (props) => {
 };
 const stub = function () { return nodeView(); };
 export default stub;
-${uniq.map((n) => `export const ${n} = stub;`).join('\n')}
+${uniq.map((n) => `export const ${n} = ${n === 'isWeb' || n === 'isTauri' ? 'false' : 'stub'};`).join('\n')}
 `;
 }
 /** Export names of a real source file (good enough for our own modules). */

@@ -24,6 +24,7 @@ import { QUICK_ACTIONS, WIDGET_LABEL } from './Home';
 import { WIDGETS } from './HomeWidgets';
 import { AiToolsSection, DevicesTab, NotificationsTab } from './SettingsExtra';
 import { AboutUpdates } from './UpdateChip';
+import { CAN, IS_IOS, IS_MAC, keyCaps, OS, usePhone } from '@/lib/platform';
 
 const TABS = [
   { id: 'account', label: 'Account', icon: User },
@@ -39,23 +40,33 @@ const TABS = [
   { id: 'about', label: 'About', icon: Info },
 ] as const;
 
+/** The tabs this platform has: a phone has no local AI tools to set up and no keyboard shortcuts to list. (On the web, AI & MCP holds the server access tokens.) */
+const tabsHere = () => TABS.filter((t) => (t.id !== 'mcp' || CAN.localAi || isWeb) && (t.id !== 'shortcuts' || CAN.shortcuts));
+
 export function SettingsModal() {
   const open = useUi((u) => u.settingsOpen);
   const tab = useUi((u) => u.settingsTab);
   const close = () => setUi({ settingsOpen: false });
-  const cur = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const phone = usePhone();
+  const tabs = tabsHere();
+  const cur = tabs.find((t) => t.id === tab) ?? tabs[0]!;
   return (
     <Modal open={open} onClose={close} width={880} padded={false} className={`settings-modal${isWeb ? ' web-settings' : ''}`}>
       <div className="settings">
+        {/* Phone: the title and the way out sit above the sections, which scroll sideways as chips. */}
+        {phone && <div className="settings-head"><span>Settings</span><button className="settings-done" onClick={close}>Done</button></div>}
         <nav className="settings-nav">
-          <div className="settings-nav-title">Settings</div>
-          {TABS.map((t) => (
+          {!phone && <div className="settings-nav-title">Settings</div>}
+          {tabs.map((t) => (
             <button key={t.id} className={`settings-tab ${cur.id === t.id ? 'active' : ''}`} onClick={() => setUi({ settingsTab: t.id })}>
               <t.icon size={15} strokeWidth={1.6} />{t.label}
             </button>
           ))}
         </nav>
-        <div className="settings-main">
+        {/* Phone: each section gets a scroller of its own (the key), so it starts at the top, and
+            nothing of the section before can stay on screen. iOS WebKit kept the old section's
+            pixels below a shorter new one when both faded inside one scroller. */}
+        <div className="settings-main" key={phone ? cur.id : 'main'}>
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={cur.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}>
               <h2 className="settings-h">{cur.label}</h2>
@@ -170,12 +181,12 @@ function AppearanceTab() {
   );
 }
 
-/** Desktop only: software rendering, which frees the graphics memory WebView2 keeps in RAM. Applies on restart. */
+/** Windows only (null elsewhere): software rendering, which frees the graphics memory WebView2 keeps in RAM. Applies on restart. */
 function LowMemoryRow() {
   const [state, setState] = useState<{ enabled: boolean; active: boolean } | null>(null);
   useEffect(() => {
     if (bridge.kind !== 'tauri') return;
-    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<{ enabled: boolean; active: boolean }>('perf_low_memory')).then(setState).catch(() => {});
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke<{ enabled: boolean; active: boolean } | null>('perf_low_memory')).then(setState).catch(() => {});
   }, []);
   if (!state) return null;
   const pending = state.enabled !== state.active;
@@ -201,17 +212,17 @@ function BackgroundRows() {
   const [auto, setAuto] = useState<boolean | null>(null);
   const [tray, setTray] = useState<boolean | null>(null);
   useEffect(() => {
-    if (bridge.kind !== 'tauri') return;
+    if (bridge.kind !== 'tauri' || !CAN.background) return;
     void bridge.app.autostart.get().then(setAuto).catch(() => setAuto(false));
     void bridge.app.tray.get().then(setTray).catch(() => setTray(true));
   }, []);
-  if (bridge.kind !== 'tauri') return null;
+  if (bridge.kind !== 'tauri' || !CAN.background) return null;
   return (
     <>
       <Row title="Launch at startup (in the background)" body="Starts hidden when you sign in to your computer, so sync, notifications and AI tools are ready.">
         <Switch checked={!!auto} disabled={auto === null} onChange={(on) => { setAuto(on); void bridge.app.autostart.set(on).catch((e) => { setAuto(!on); toast.error(`Couldn’t change startup: ${e}`); }); }} />
       </Row>
-      <Row title="Keep running in the tray when closed" body="Closing the window hides Monolith to the tray. Quit from the tray icon.">
+      <Row title={`Keep running in the ${OS.tray} when closed`} body={IS_MAC ? 'Closing the window keeps Monolith running in the menu bar. Quit from its menu bar icon or with ⌘Q.' : 'Closing the window hides Monolith to the tray. Quit from the tray icon.'}>
         <Switch checked={tray !== false} disabled={tray === null} onChange={(on) => { setTray(on); void bridge.app.tray.set(on); }} />
       </Row>
     </>
@@ -297,7 +308,7 @@ function SyncTab() {
       <div className="settings-sub">Server</div>
       <div className="server-row">
         <Server size={15} />
-        <input className="mono-input" value={url} onChange={(e) => { setUrl(e.target.value); setCheck('idle'); }} placeholder="https://monolith.example.com" />
+        <input className="mono-input" value={url} onChange={(e) => { setUrl(e.target.value); setCheck('idle'); }} placeholder="https://monolith.example.com" spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" />
         <Button size="sm" variant="secondary" loading={check === 'checking'} onClick={() => void test()}>{check === 'ok' ? 'Reachable' : check === 'fail' ? 'Unreachable' : 'Test'}</Button>
         {cloud && <Button size="sm" variant="primary" disabled={url === session?.serverUrl} onClick={async () => { await setServerUrl(url); if (!isWeb) { toast.success('Server updated'); void forceSync(); } }}>{isWeb ? 'Switch server' : 'Save'}</Button>}
       </div>
@@ -325,7 +336,8 @@ function BackupsTab() {
           if (!(await confirm({ title: isWeb ? 'Import a Monolith web backup?' : 'Import a .monolith file?', body: 'Records in the file replace matching records here. A backup is made first.', confirm: 'Choose file' }))) return;
           const r = await bridge.backup.importFile(); if (r) toast.success(`Imported ${r.records} records and ${r.assets} files`);
         })}>Import</Button>
-        {!isWeb && <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>}
+        {/* iOS and browsers keep an app's files to themselves: there is no folder to open, exports go through "Export". */}
+        {!IS_IOS && !isWeb && <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void bridge.win.openExternal(dir.startsWith('/') || /^[A-Z]:/i.test(dir) ? `file:///${dir.replace(/\\/g, '/')}` : dir)}>Open folder</Button>}
       </div>
       <div className="backup-list">
         {list === null && <div className="form-note">Loading…</div>}
@@ -359,7 +371,16 @@ const CalendarFeedsPanel = lazyExport<object>(() => import('@/integrations/ics')
 const GitHubPanel = lazyExport<object>(() => import('@/integrations/github/Panel'), (m: { GitHubPanel?: React.ComponentType }) => m.GitHubPanel as never, () => null);
 const DiscordPanel = lazyExport<object>(() => import('@/integrations/discord/Panel'), (m: { DiscordPanel?: React.ComponentType }) => m.DiscordPanel as never, () => null);
 function IntegrationsTab() {
-  return <div className="settings-rows"><Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy><Lazy fallback={null}><CalendarFeedsPanel /></Lazy>{!isWeb && <Lazy fallback={null}><OneDrivePanel /></Lazy>}<Lazy fallback={null}><GitHubPanel /></Lazy>{!isWeb && <Lazy fallback={null}><DiscordPanel /></Lazy>}</div>;
+  return (
+    <div className="settings-rows">
+      {(CAN.loopbackOAuth || isWeb) && <Lazy fallback={<div className="form-note">Loading…</div>}><GooglePanel /></Lazy>}
+      <Lazy fallback={null}><CalendarFeedsPanel /></Lazy>
+      {CAN.onedrive && <Lazy fallback={null}><OneDrivePanel /></Lazy>}
+      <Lazy fallback={null}><GitHubPanel /></Lazy>
+      {CAN.discord && <Lazy fallback={null}><DiscordPanel /></Lazy>}
+      {IS_IOS && <p className="form-note">Google Calendar and OneDrive are connected from Monolith on a Mac or a Windows PC.</p>}
+    </div>
+  );
 }
 
 // ── MCP ─────────────────────────────────────────────────────────────────────
@@ -495,7 +516,7 @@ function ShortcutsTab() {
   return (
     <div className="shortcut-list">
       {SHORTCUTS.map((s) => (
-        <div key={s.keys} className="shortcut"><span>{s.label}</span><span className="shortcut-keys">{s.keys.split(' ').map((k, i) => <Kbd key={i}>{k}</Kbd>)}</span></div>
+        <div key={s.keys} className="shortcut"><span>{s.label}</span><span className="shortcut-keys">{keyCaps(s.keys).map((k, i) => <Kbd key={i}>{k}</Kbd>)}</span></div>
       ))}
       <div className="shortcut"><span>Slash commands in the editor</span><span className="shortcut-keys"><Kbd>/</Kbd></span></div>
     </div>
@@ -510,8 +531,8 @@ function AboutTab() {
     <div className="about">
       <div className="about-lockup"><Mark size={34} glow /><span className="about-slash" /><WordmarkText size={32} /></div>
       <p>A quiet, local-first workspace.</p>
-      <div className="about-meta">Version {v} · {isWeb ? 'Web app' : plat + (bridge.kind === 'tauri' ? ' · Desktop' : ' · Browser preview')}</div>
-      {!isWeb && <AboutUpdates />}
+      <div className="about-meta">Version {v} · {isWeb ? 'Web app' : IS_IOS ? `${plat} · iOS app` : plat + (bridge.kind === 'tauri' ? ' · Desktop' : ' · Browser preview')}</div>
+      {CAN.selfUpdate ? <AboutUpdates /> : IS_IOS && <div className="about-meta">Updates arrive through the App Store.</div>}
     </div>
   );
 }

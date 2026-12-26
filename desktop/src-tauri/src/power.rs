@@ -1,6 +1,7 @@
 //! Power / session events (`power://event` with 'suspend' | 'resume' | 'lock' | 'unlock') and the
 //! device name. On Windows the main window is subclassed for WM_POWERBROADCAST and
-//! WM_WTSSESSION_CHANGE (after WTSRegisterSessionNotification).
+//! WM_WTSSESSION_CHANGE (after WTSRegisterSessionNotification). On macOS the same four events come
+//! from NSWorkspace (sleep / wake) and the distributed notification centre (screen lock / unlock).
 
 use tauri::{AppHandle, Runtime, WebviewWindow};
 
@@ -62,7 +63,17 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, main: &WebviewWindow<R>) {
             win::install(h.0 as _);
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Emitter;
+        let _ = main;
+        let handle = app.clone();
+        crate::mac::observe_power(move |ev| {
+            tracing::info!("power event: {ev}");
+            let _ = handle.emit("power://event", ev);
+        });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, main);
     }
@@ -103,6 +114,7 @@ pub fn prettify_hostname(raw: &str) -> String {
         .join(" ")
 }
 
+#[cfg(not(target_os = "ios"))]
 fn raw_hostname() -> String {
     for k in ["COMPUTERNAME", "HOSTNAME"] {
         if let Ok(v) = std::env::var(k) {
@@ -121,7 +133,24 @@ fn raw_hostname() -> String {
 /// non-Windows fallback spawns `hostname`).
 #[tauri::command]
 pub async fn app_device_name() -> String {
-    tauri::async_runtime::spawn_blocking(|| prettify_hostname(&raw_hostname())).await.unwrap_or_else(|_| "This computer".into())
+    tauri::async_runtime::spawn_blocking(device_name).await.unwrap_or_else(|_| "This computer".into())
+}
+
+fn device_name() -> String {
+    // A Mac already has a name written for people ("Ada’s MacBook Pro"): use it as it is.
+    #[cfg(target_os = "macos")]
+    if let Some(name) = crate::mac::computer_name() {
+        return name.chars().take(80).collect();
+    }
+    // iOS no longer tells apps the name its owner gave the device, and there is no hostname to
+    // read: name the kind of device (the page refines this to "iPad" from what the webview reports).
+    #[cfg(target_os = "ios")]
+    {
+        let sim = std::env::var("SIMULATOR_MODEL_IDENTIFIER").unwrap_or_default();
+        return if sim.starts_with("iPad") { "iPad".into() } else { "iPhone".into() };
+    }
+    #[cfg(not(target_os = "ios"))]
+    prettify_hostname(&raw_hostname())
 }
 
 #[cfg(test)]

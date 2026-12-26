@@ -12,6 +12,7 @@ import { reorder, useReorder } from './dnd';
 import { Avatar, EASE, Lucide, PropIcon, Tag, useDb } from './primitives';
 import { Switch } from './editors';
 import { newPropertyItems } from './PropertyEditor';
+import { keys } from '@/lib/platform';
 
 export interface ToolbarProps { search: string; onSearch: (s: string) => void; onNew: (templateId?: ID) => void }
 
@@ -36,7 +37,7 @@ export const Toolbar = memo(function Toolbar({ search, onSearch, onNew }: Toolba
       {canGroup && <ToolBtn icon="Group" label={groupProp ? `Group: ${groupProp.name}` : 'Group'} active={!!groupProp} onClick={toggle('group')} />}
       <ToolBtn icon="SlidersHorizontal" label="Properties" onClick={toggle('props')} />
       <div className={`db-search ${searchOpen ? 'open' : ''}`}>
-        <button className="db-iconbtn" title="Search (Ctrl+F)" onClick={() => setSearchOpen((s) => !s || !!search)}><Lucide name="Search" size={15} /></button>
+        <button className="db-iconbtn" title={keys('Search (Ctrl+F)')} onClick={() => setSearchOpen((s) => !s || !!search)}><Lucide name="Search" size={15} /></button>
         <input ref={searchRef} className="db-search-input" placeholder="Search…" value={search} tabIndex={searchOpen ? 0 : -1}
           onChange={(e) => onSearch(e.target.value)} onBlur={() => !search && setSearchOpen(false)}
           onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') { onSearch(''); setSearchOpen(false); } }} />

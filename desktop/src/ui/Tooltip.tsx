@@ -1,6 +1,7 @@
 import { cloneElement, isValidElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import './ui.css';
+import { keys } from '@/lib/platform';
 
 // Shared warm-up: once one tooltip has shown, neighbours open instantly (no delay, no animation).
 let warmUntil = 0;
@@ -40,7 +41,8 @@ export function Tooltip({ content, shortcut, children, side = 'bottom', delay = 
       const r = (children as unknown as { props: { ref?: unknown } }).props.ref;
       if (typeof r === 'function') r(n); else if (r && typeof r === 'object') (r as { current: unknown }).current = n;
     },
-    onPointerEnter: (e: React.PointerEvent) => { (props.onPointerEnter as Handler)?.(e); show(); },
+    // A hint is for a pointer that can hover: under a finger it would stick after the tap.
+    onPointerEnter: (e: React.PointerEvent) => { (props.onPointerEnter as Handler)?.(e); if (e.pointerType !== 'touch') show(); },
     onPointerLeave: (e: React.PointerEvent) => { (props.onPointerLeave as Handler)?.(e); hide(); },
     onPointerDown: (e: React.PointerEvent) => { (props.onPointerDown as Handler)?.(e); hide(); },
   });
@@ -50,7 +52,7 @@ export function Tooltip({ content, shortcut, children, side = 'bottom', delay = 
       {tip && createPortal(
         <div className={`mono-tooltip side-${side} ${tip.instant ? 'instant' : ''}`} style={{ left: tip.x, top: tip.y }} role="tooltip">
           <span>{content}</span>
-          {shortcut && <span className="mono-tooltip-kbd">{shortcut}</span>}
+          {shortcut && <span className="mono-tooltip-kbd">{keys(shortcut)}</span>}
         </div>,
         document.body,
       )}

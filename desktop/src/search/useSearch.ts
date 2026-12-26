@@ -14,7 +14,7 @@ import {
 import * as devices from '@/store/devices';
 import { useGitHubSearch } from '@/integrations/github/search';
 import { useDiscordSearch } from '@/integrations/discord/search';
-import { isWeb } from '@/lib/bridge';
+import { CAN, keys } from '@/lib/platform';
 
 export type TabKey = 'all' | 'pages' | 'tasks' | 'databases' | 'people' | 'files' | 'commands';
 export const TABS: { key: TabKey; label: string }[] = [
@@ -113,7 +113,7 @@ export function useSearch(text: string, chipRaws: string[], tab: TabKey, open: b
   const aiSessions = useAiStore((s) => s.sessions);
   // GitHub PRs / issues / repos (only when signed in; debounced, cached) and pasted github.com links
   const gh = useGitHubSearch(chipRaws.length ? '' : text, open && (tab === 'all' || tab === 'commands'));
-  const dc = useDiscordSearch(chipRaws.length ? '' : text, !isWeb && open && (tab === 'all' || tab === 'commands'));
+  const dc = useDiscordSearch(chipRaws.length ? '' : text, CAN.discord && open && (tab === 'all' || tab === 'commands'));
 
   const result = useMemo(() => {
     const s = getState();
@@ -266,7 +266,7 @@ function partialTitleRanges(h: SearchHit, parsed: ParsedQuery): HitRange[] {
 }
 
 function cmdItem(c: CommandDef, titleRanges: HitRange[]): Item {
-  return { key: `cmd:${c.id}`, kind: c.group, title: c.label, titleRanges, command: c, crumbs: c.hint ? [c.hint] : [] };
+  return { key: `cmd:${c.id}`, kind: c.group, title: c.label, titleRanges, command: c, crumbs: c.hint ? [keys(c.hint)] : [] };
 }
 function emptyCounts(): Record<TabKey, number> {
   return { all: 0, pages: 0, tasks: 0, databases: 0, people: 0, files: 0, commands: 0 };

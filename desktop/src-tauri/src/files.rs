@@ -1,12 +1,21 @@
 //! File import/export helpers for the UI: folder picker (Markdown folder import), native "save as"
 //! for exports (bytes arrive as the raw IPC body, so no fs scope is exposed to JS), and a direct
-//! "save as PDF" of the calling webview through WebView2's PrintToPdf (no print dialog).
+//! "save as PDF" of the calling webview with no print dialog: WebView2's PrintToPdf on Windows,
+//! WKWebView's print operation on macOS.
+//!
+//! iOS has no "choose a path, then write to it": its sheet copies a file that already exists to the
+//! place the user picks (Files, iCloud Drive, another app's folder). Exports are therefore written
+//! into the app's Documents folder first and handed to that sheet (`export_staged`). Picking a whole
+//! folder and printing straight to a PDF are not offered there.
 
-use crate::util::{new_id, AppResult, S};
-use crate::window::PickedFiles;
+use crate::util::{AppResult, S};
+#[cfg(desktop)]
+use crate::{util::new_id, window::PickedFiles};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Runtime, State};
+#[cfg(desktop)]
+use tauri::State;
+use tauri::{AppHandle, Runtime};
 
 /// Folder import caps: enough for a large Obsidian vault, small enough to never wedge the UI.
 const MAX_FILES: usize = 5000;
@@ -82,6 +91,14 @@ pub fn walk_folder(root: &Path, exts: &[String]) -> (Vec<(String, PathBuf, u64)>
 
 /// Native folder picker; files with the given extensions (".md", "png"…) are read into one-shot
 /// tokens (taken with `win_take_file`, like `win_pick_file`).
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn win_pick_folder(accept: Vec<String>) -> AppResult<Option<PickedFolder>> {
+    let _ = accept;
+    Err("Importing a whole folder is not available on iOS. Import the files instead.".into())
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn win_pick_folder<R: Runtime>(
     app: AppHandle<R>,
@@ -127,7 +144,54 @@ fn header(req: &tauri::ipc::Request<'_>, key: &str) -> Option<String> {
     Some(percent_encoding::percent_decode_str(v).decode_utf8_lossy().to_string())
 }
 
+/// QA builds only (CI smoke run): no dialog, exports go straight into the given folder.
+#[cfg(feature = "qa")]
+fn qa_save_target(name: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("MONOLITH_QA_SAVE_DIR")?);
+    // Never overwrite an earlier export of the run: "name.pdf", "name 2.pdf", …
+    let file = sanitize_file_name(name);
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
+        None => (file.clone(), String::new()),
+    };
+    let free = (1..100).map(|n| dir.join(if n == 1 { file.clone() } else { format!("{stem} {n}{ext}") })).find(|p| !p.exists());
+    Some(free.unwrap_or_else(|| dir.join(&file)))
+}
+
+#[cfg(not(feature = "qa"))]
+fn qa_save_target(_name: &str) -> Option<PathBuf> {
+    None
+}
+
+/// iOS "save as": `write` puts the finished file into the app's Documents folder under `name`, the
+/// system sheet copies it to wherever the user chooses, and the staged copy is removed again.
+/// The dialog plugin looks for exactly `Documents/<name>` and only creates an empty file when there
+/// is none, which is why the bytes have to be there before the sheet opens.
+/// Returns where the copy went, or None when the user cancelled.
+#[cfg(target_os = "ios")]
+pub(crate) fn export_staged<R: Runtime>(
+    app: &AppHandle<R>,
+    name: &str,
+    write: impl FnOnce(&Path) -> AppResult<()>,
+) -> AppResult<Option<String>> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let name = sanitize_file_name(name);
+    let dir = app.path().document_dir().s()?;
+    std::fs::create_dir_all(&dir).s()?;
+    let staged = dir.join(&name);
+    let _ = std::fs::remove_file(&staged);
+    write(&staged)?;
+    let picked = app.dialog().file().set_file_name(&name).blocking_save_file();
+    let _ = std::fs::remove_file(&staged);
+    Ok(picked.map(|p| p.to_string()))
+}
+
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn save_dialog<R: Runtime>(app: &AppHandle<R>, title: &str, name: &str, filters: &[SaveFilter]) -> Option<PathBuf> {
+    if let Some(target) = qa_save_target(name) {
+        return Some(target);
+    }
     use tauri_plugin_dialog::DialogExt;
     let mut d = app.dialog().file().set_title(title).set_file_name(sanitize_file_name(name));
     for f in filters {
@@ -149,6 +213,13 @@ pub async fn win_save_file<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::R
     let name = header(&request, "x-name").unwrap_or_else(|| "export".into());
     let title = header(&request, "x-title").unwrap_or_else(|| "Export".into());
     let filters: Vec<SaveFilter> = header(&request, "x-filters").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    #[cfg(target_os = "ios")]
+    if qa_save_target(&name).is_none() {
+        let _ = (&title, &filters);
+        return tauri::async_runtime::spawn_blocking(move || export_staged(&app, &name, |staged| std::fs::write(staged, &bytes).s()))
+            .await
+            .s()?;
+    }
     let path = tauri::async_runtime::spawn_blocking(move || save_dialog(&app, &title, &name, &filters)).await.s()?;
     let Some(path) = path else { return Ok(None) };
     tokio::fs::write(&path, bytes).await.s()?;
@@ -172,7 +243,7 @@ impl Default for PdfPage {
 }
 
 /// Asks for a path, then prints the calling webview (its `@media print` rendering) straight to a PDF
-/// with WebView2's PrintToPdf: no print dialog. Null when the user cancels. Errors (e.g. a WebView2
+/// (WebView2's PrintToPdf, or WKWebView's print operation on macOS): no print dialog. Null when the user cancels. Errors (e.g. a WebView2
 /// runtime without PrintToPdf) let the UI fall back to `window.print()`.
 #[tauri::command]
 pub async fn win_print_pdf<R: Runtime>(
@@ -181,6 +252,10 @@ pub async fn win_print_pdf<R: Runtime>(
     name: String,
     page: Option<PdfPage>,
 ) -> AppResult<Option<String>> {
+    // Asked before the save sheet opens: there is no direct PDF printing here, so no file to offer.
+    if cfg!(mobile) {
+        return Err("PDF export is not available in the iOS app yet. Export as Word or Markdown instead.".into());
+    }
     let page = page.unwrap_or_default();
     let filters = [SaveFilter { name: "PDF document".into(), extensions: vec!["pdf".into()] }];
     let path = tauri::async_runtime::spawn_blocking(move || save_dialog(&app, "Export as PDF", &name, &filters)).await.s()?;
@@ -190,7 +265,7 @@ pub async fn win_print_pdf<R: Runtime>(
 }
 
 #[cfg(windows)]
-async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
+pub(crate) async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
     use std::sync::Arc;
     type Tx = tokio::sync::oneshot::Sender<Result<bool, String>>;
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<bool, String>>();
@@ -249,9 +324,33 @@ async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfP
     }
 }
 
-#[cfg(not(windows))]
-async fn print_to_pdf<R: Runtime>(_w: &tauri::Webview<R>, _path: &Path, _page: PdfPage) -> AppResult<()> {
-    Err("Direct PDF export is only available on Windows".into())
+/// macOS: WKWebView's print operation, saved to the file with no print or progress panel.
+#[cfg(target_os = "macos")]
+pub(crate) async fn print_to_pdf<R: Runtime>(w: &tauri::Webview<R>, path: &Path, page: PdfPage) -> AppResult<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let target = path.to_string_lossy().to_string();
+    let page = crate::mac::PdfPage { width: page.width, height: page.height, margin_x: page.margin_x, margin_y: page.margin_y };
+    w.with_webview(move |pw| unsafe {
+        crate::mac::print_pdf(
+            pw.inner(),
+            &target,
+            page,
+            Box::new(move |result| {
+                let _ = tx.send(result);
+            }),
+        );
+    })
+    .s()?;
+    match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("PDF printing was cancelled".into()),
+        Err(_) => Err("PDF printing timed out".into()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) async fn print_to_pdf<R: Runtime>(_w: &tauri::Webview<R>, _path: &Path, _page: PdfPage) -> AppResult<()> {
+    Err("Direct PDF export is only available on Windows and macOS".into())
 }
 
 #[cfg(test)]

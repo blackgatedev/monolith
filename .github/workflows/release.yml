@@ -1,5 +1,18 @@
 # Builds, signs and publishes a Monolith desktop release when a version tag (v*) is pushed.
 # The app's auto-updater reads latest.json from the latest GitHub release.
+#
+# windows  the NSIS installer and its updater entry
+# macos    a universal (Apple silicon + Intel) Monolith.app, the .dmg installer and the updater
+#          entries for both Mac architectures, added to the same release and the same latest.json
+#          (release-macos.yml). It runs after the Windows job, with an Intel runner as the fallback.
+#
+# macOS code signing is optional. With no Apple secrets the app is ad-hoc signed: it installs and
+# updates fine, but Gatekeeper asks the user to confirm the first launch. To ship a notarized app,
+# add these repository secrets (Settings > Secrets and variables > Actions):
+#   APPLE_CERTIFICATE            base64 of the "Developer ID Application" .p12
+#   APPLE_CERTIFICATE_PASSWORD   its export password
+#   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_PASSWORD (an app-specific password), APPLE_TEAM_ID   for notarization
 name: Release
 
 on:
@@ -58,3 +71,21 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: --bundles nsis
+
+  # The Mac build runs after the Windows job, so the two never write latest.json at the same time.
+  macos:
+    needs: windows
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: macos-latest
+    secrets: inherit
+
+  # Apple silicon runners are sometimes not available ("job was not acquired by Runner"). An Intel
+  # runner always is, but takes about three times as long, so it is only the fallback.
+  macos-intel:
+    needs: [windows, macos]
+    if: ${{ always() && needs.windows.result == 'success' && needs.macos.result != 'success' }}
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: macos-15-intel
+    secrets: inherit

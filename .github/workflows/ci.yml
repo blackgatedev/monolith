@@ -1,0 +1,332 @@
+# Checks a branch on Windows, macOS and iOS. Never publishes anything (release.yml does that, on a v* tag).
+#   web        typecheck, UI tests and the production web build
+#   windows    cargo test of the Rust core on Windows
+#   macos      cargo test on macOS, then a debug Monolith.app launched on the runner: screenshots
+#              and logs are uploaded (one job, because macOS arm64 runners are often scarce)
+#   macos-dmg  the universal release build and installer, unsigned, uploaded as an artifact
+#   macos-dmg-launch  that installer copied to Applications and started on the other kind of Mac
+#   release-workflow  GitHub reads release-macos.yml, so a mistake in it shows here and not on release day
+#   ios        the iPhone app built for the simulator, started there and photographed step by step
+#   ios-ipa    the iPhone app built for devices, unsigned, uploaded as an artifact
+name: CI
+
+on:
+  push:
+    branches: ['contributor/**']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: UI and shared tests
+        shell: bash
+        run: |
+          set -e
+          # One retry: a few scripts assert on timings (search: "10k query under 40ms") and sit near the limit.
+          for f in $(git ls-files | grep -E '\.test\.ts$'); do
+            echo "::group::$f"
+            npx tsx --tsconfig desktop/tsconfig.json "$f" || { echo "retrying $f"; npx tsx --tsconfig desktop/tsconfig.json "$f"; }
+            echo "::endgroup::"
+          done
+      - name: Web build
+        run: npm run build:web -w desktop
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: test
+      - run: npm ci
+      - name: Web build (the Rust build reads ../dist)
+        run: npm run build:web -w desktop
+      - name: Cargo.lock is up to date
+        shell: bash
+        run: cargo metadata --locked --format-version 1 --manifest-path desktop/src-tauri/Cargo.toml > /dev/null
+      - name: Test the Rust core
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon on the newest macOS, and Intel on macOS 15 (that runner pool is rarely the busy one).
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: test-app
+      - run: npm ci
+      - name: Web build (the Rust build reads ../dist)
+        run: npm run build:web -w desktop
+      - name: Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 --manifest-path desktop/src-tauri/Cargo.toml > /dev/null
+      - name: Test the Rust core
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Build Monolith.app (debug, with the QA hooks)
+        working-directory: desktop
+        # A QA identifier: its own empty profile, and no writes to real AI-tool configs or autostart.
+        run: npx tauri build --debug --bundles app --features qa --config '{"identifier":"app.monolith.qa","bundle":{"createUpdaterArtifacts":false}}'
+      - name: Launch it and take screenshots
+        run: bash desktop/src-tauri/scripts/mac-smoke.sh desktop/src-tauri/target/debug/bundle/macos/Monolith.app smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-smoke-${{ matrix.os }}
+          path: smoke
+          if-no-files-found: warn
+
+  macos-dmg:
+    # As release.yml builds it (an Intel runner takes about three times as long for this).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: dmg
+      - run: npm ci
+      - name: Installer artwork for Retina displays
+        run: tiffutil -cathidpicheck desktop/src-tauri/dmg/background.png desktop/src-tauri/dmg/background@2x.png -out desktop/src-tauri/dmg/background.tiff
+      - name: Build the universal app and installer (unsigned)
+        working-directory: desktop
+        env:
+          # Lay out the installer window (background, icon positions) on CI too, as release.yml does.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: |
+          ARGS=(--target universal-apple-darwin --bundles app,dmg --config src-tauri/dmg/retina.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}')
+          if ! npx tauri build "${ARGS[@]}"; then
+            echo "::warning::The designed installer window could not be laid out on this runner (Finder scripting); building a plain DMG instead."
+            TAURI_BUNDLER_DMG_IGNORE_CI=false npx tauri build "${ARGS[@]}"
+          fi
+      - name: Open the installer and take a picture of its window
+        shell: bash
+        run: |
+          mkdir -p dmg-shots
+          DMG="$(ls desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          hdiutil attach "$DMG" -noautoopen | tee dmg-shots/attach.txt
+          VOL="$(grep -o '/Volumes/.*' dmg-shots/attach.txt | head -1)"
+          ls -la "$VOL" "$VOL/.background" 2>&1 | tee dmg-shots/contents.txt
+          open "$VOL"
+          sleep 6
+          screencapture -x dmg-shots/installer-window.png || true
+          hdiutil detach "$VOL" -force || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-installer-window
+          path: dmg-shots
+          if-no-files-found: warn
+      - name: Describe the bundle
+        shell: bash
+        run: |
+          B=desktop/src-tauri/target/universal-apple-darwin/release/bundle
+          ls -la "$B/dmg" "$B/macos"
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$B/macos/Monolith.app/Contents/Info.plist")"
+          lipo -archs "$B/macos/Monolith.app/Contents/MacOS/$EXE"
+          codesign -dv --verbose=2 "$B/macos/Monolith.app" 2>&1 | head -20
+          codesign --verify --deep --strict --verbose=2 "$B/macos/Monolith.app"
+          codesign -d --entitlements - "$B/macos/Monolith.app" 2>&1 | head -20
+          # Expected to say "rejected" for an ad-hoc signature: this is what Gatekeeper tells the user.
+          spctl -a -vv "$B/macos/Monolith.app" 2>&1 || true
+          /usr/libexec/PlistBuddy -c Print "$B/macos/Monolith.app/Contents/Info.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Monolith-macOS-unsigned
+          path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  # Builds and publishes nothing: with check_only the one job in that file is skipped. What this buys
+  # is GitHub validating the file, which otherwise first happens when a release tag is pushed.
+  release-workflow:
+    uses: ./.github/workflows/release-macos.yml
+    with:
+      runner: ubuntu-latest
+      check_only: true
+
+  # The installer as a user gets it, on the other kind of Mac: built on Apple silicon with the newest
+  # SDK above, installed and started here on Intel and macOS 15.
+  macos-dmg-launch:
+    needs: macos-dmg
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Monolith-macOS-unsigned
+          path: dmg
+      - name: Install from the disk image and launch
+        shell: bash
+        run: |
+          set -u
+          mkdir -p shots
+          DMG="$(ls dmg/*.dmg | head -1)"
+          # A download from a browser carries the quarantine flag: this is what Gatekeeper looks at.
+          xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$DMG" || true
+          hdiutil attach "$DMG" -nobrowse -noautoopen | tee shots/attach.txt
+          VOL="$(grep -o '/Volumes/.*' shots/attach.txt | head -1)"
+          mkdir -p "$HOME/Applications"
+          cp -R "$VOL/Monolith.app" "$HOME/Applications/"
+          hdiutil detach "$VOL" -force || true
+          APP="$HOME/Applications/Monolith.app"
+          { echo "--- gatekeeper (an ad-hoc signature is expected to be rejected until the user confirms)"; spctl -a -vv "$APP" 2>&1 || true
+            echo "--- signature"; codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 || echo "SIGNATURE INVALID"
+            echo "--- quarantine on the copied app"; xattr -l "$APP" 2>&1 | head -5; } | tee shots/gatekeeper.txt
+          # What "Open Anyway" in System Settings amounts to.
+          xattr -dr com.apple.quarantine "$APP" || true
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+          file "$APP/Contents/MacOS/$EXE" | tee shots/binary.txt
+          MONOLITH_TRACE="$PWD/shots/trace.log" "$APP/Contents/MacOS/$EXE" > shots/stdout.log 2>&1 &
+          PID=$!
+          sleep 7; screencapture -x shots/01-after-7s.png || true
+          sleep 9; screencapture -x shots/02-after-16s.png || true
+          if ! kill -0 "$PID" 2>/dev/null; then echo "the installed app is not running"; cat shots/stdout.log; exit 1; fi
+          ps -o pid,rss,%cpu,etime,command -p "$PID" | tee -a shots/binary.txt
+          grep -q 'SIGNATURE INVALID' shots/gatekeeper.txt && { echo "the app's signature does not verify"; exit 1; }
+          kill "$PID" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-installed-app
+          path: shots
+          if-no-files-found: warn
+
+  # The iPhone app. There is no Mac behind this repository, so this job is where the iOS build is
+  # compiled, started and looked at: a simulator is booted, the app runs its first-run walk-through
+  # (scripts/ios-smoke.js) and every step is photographed.
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: ios
+      - run: npm ci
+      - name: Xcode, simulators and project tools on this runner
+        shell: bash
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | grep -E 'iOS|iPhone' | head -40
+          xcodegen --version || echo "xcodegen is not installed yet (tauri ios init installs it)"
+      - name: Create the Xcode project when the branch does not carry one
+        working-directory: desktop
+        shell: bash
+        run: |
+          if [ -d src-tauri/gen/apple ]; then
+            echo "using the committed project in src-tauri/gen/apple"
+          else
+            npm run tauri -- ios init --skip-targets-install
+          fi
+      - name: Build Monolith.app for the simulator (debug, with the QA hooks)
+        working-directory: desktop
+        run: npm run tauri -- ios build --debug --target aarch64-sim --features qa
+      - name: Start it in a simulator and take pictures
+        shell: bash
+        # A whole run takes six to ten minutes. Every wait inside the script has its own limit;
+        # this one is for a runner that stops answering altogether. The script's video and real
+        # taps (IOS_SMOKE_VIDEO, IOS_SMOKE_TAPS) stay off here: these Macs cannot afford them.
+        timeout-minutes: 28
+        run: |
+          APP="$(ls -d desktop/src-tauri/gen/apple/build/arm64-sim/*.app | head -1)"
+          bash desktop/src-tauri/scripts/ios-smoke.sh "$APP" ios-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-smoke
+          path: ios-smoke
+          if-no-files-found: warn
+
+  # The app as an iPhone gets it (arm64, release), without a signature: there is no Apple developer
+  # account behind this repository yet. An unsigned .ipa cannot be installed as it is; it is what a
+  # signing step (or a sideloading tool that signs with a personal Apple ID) starts from, and building
+  # it here proves the device build links. See desktop/src-tauri/README.md, "iOS".
+  ios-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop/src-tauri -> target'
+          key: ios-ipa
+      - run: npm ci
+      - name: Build the unsigned .ipa
+        working-directory: desktop
+        run: npm run tauri -- ios build --no-sign
+      - name: Describe it
+        shell: bash
+        run: |
+          IPA="$(ls desktop/src-tauri/gen/apple/build/arm64/*.ipa | head -1)"
+          ls -la "$IPA"
+          mkdir -p ipa-check && unzip -q "$IPA" -d ipa-check
+          APP="$(ls -d ipa-check/Payload/*.app | head -1)"
+          du -sh "$APP"
+          /usr/libexec/PlistBuddy -c Print "$APP/Info.plist"
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          file "$APP/$EXE"
+          lipo -archs "$APP/$EXE"
+          ls "$APP" | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Monolith-iOS-unsigned
+          path: desktop/src-tauri/gen/apple/build/arm64/*.ipa
+          if-no-files-found: error

@@ -13,7 +13,7 @@ import { Tooltip } from '@/ui/Tooltip';
 import { confirm } from '@/ui/Modal';
 import { toast } from '@/ui/Toast';
 import { GithubIcon } from '@/integrations/github/icon';
-import { isWeb } from '@/lib/bridge';
+import { CAN } from '@/lib/platform';
 
 type IconC = React.ComponentType<{ size?: number; strokeWidth?: number }>;
 interface Meta { title: string; body: string; icon: IconC; risky?: { title: string; body: string; confirm: string } }
@@ -80,7 +80,7 @@ export function WorkspaceFeatures({ ws, role }: { ws: WorkspaceRecord; role: Wor
         <motion.section key={g.title} className="wsf-group" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.32, ease: EASE, delay: gi * 0.04 }}>
           <div className="wsf-group-title">{g.title}</div>
           <div className="wsf-list">
-            {g.ids.filter((f) => !isWeb || (f !== 'discord' && f !== 'onedrive')).map((f) => <FeatureRow key={f} f={f} on={workspaceFeatureOn(ws, f)} admin={admin} onChange={(v) => void toggle(f, v)} />)}
+            {g.ids.filter((f) => (CAN.discord || f !== 'discord') && (CAN.onedrive || f !== 'onedrive')).map((f) => <FeatureRow key={f} f={f} on={workspaceFeatureOn(ws, f)} admin={admin} onChange={(v) => void toggle(f, v)} />)}
           </div>
         </motion.section>
       ))}

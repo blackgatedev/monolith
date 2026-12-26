@@ -1,11 +1,17 @@
 import { createRoot } from 'react-dom/client';
 import './styles/global.css';
 import './styles/web-mobile.css';
+import { installMacWindow, installPlatform } from './lib/platform';
+import { installTouch } from './lib/touch';
 
 // Everything loads dynamically so one broken module shows an error instead of a white screen.
 const q = new URLSearchParams(location.search);
 const web = import.meta.env.MODE === 'web';
 if (web) document.documentElement.dataset.monolithWeb = '';
+
+// macOS: keep the top-left corner clear of the native window buttons (not in the popup cards).
+// iOS and narrow windows: mark <html> for the phone layout and touch (styles/mobile.css).
+if (!q.has('notify')) { installMacWindow(); installPlatform(); installTouch(); }
 
 function showError(where: string, e: unknown) {
   console.error(`[monolith] failed to load ${where}`, e);

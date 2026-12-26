@@ -1,5 +1,5 @@
 // Space management: overview, members, join requests, settings (invite code, approval, convert, delete).
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ImageIcon, Copy, RefreshCw, Cloud, HardDrive, Trash2, Plus, Table2, Check, X, UserMinus, LogOut, Users, Inbox as InboxIcon, Settings2, LayoutDashboard } from 'lucide-react';
 import type { ID, Role, SpaceRecord } from '@monolith/shared';
@@ -79,10 +79,22 @@ export function SpaceView({ id, tab = 'overview' }: { id: ID; tab?: Tab }) {
   );
 }
 
+/** `field-sizing: content` grows a textarea with its text. WebKit before Safari 26 lacks it, so there the height is set by hand. */
+const FIELD_SIZING = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content');
+
 function EditableText({ value, onSave, className, placeholder, readOnly, multiline }: { value: string; onSave: (v: string) => void; className?: string; placeholder?: string; readOnly?: boolean; multiline?: boolean }) {
   const [v, setV] = useState(value);
   const focused = useRef(false);
+  const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (!focused.current) setV(value); }, [value]);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (FIELD_SIZING || !multiline || !el) return;
+    const fit = () => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [v, multiline]);
   const props = {
     className: `editable ${className ?? ''}`, value: v, placeholder, readOnly, spellCheck: false,
     onFocus: () => { focused.current = true; },
@@ -90,7 +102,7 @@ function EditableText({ value, onSave, className, placeholder, readOnly, multili
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setV(e.target.value),
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); (e.target as HTMLElement).blur(); } },
   };
-  return multiline ? <textarea rows={1} {...props} /> : <input {...props} />;
+  return multiline ? <textarea ref={area} rows={1} {...props} /> : <input {...props} />;
 }
 
 function Overview({ space }: { space: SpaceRecord }) {

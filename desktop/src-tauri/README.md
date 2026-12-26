@@ -14,7 +14,7 @@ npm run app:dev            # = tauri dev (starts Vite on :1420 via beforeDevComm
 # Vite already running on :1420? Reuse it:
 npx tauri dev --config '{"build":{"beforeDevCommand":""}}'
 npx tauri build --debug    # debug installer/exe in src-tauri/target/debug
-npm run app:build          # release (NSIS + MSI) in src-tauri/target/release/bundle
+npm run app:build          # release in src-tauri/target/release/bundle (NSIS + MSI on Windows, .app + .dmg on macOS)
 cd src-tauri && cargo test # store, backup round-trip, MCP and OAuth tests
 ```
 
@@ -37,10 +37,15 @@ Rust: `export PATH="$HOME/.cargo/bin:$PATH"` in Git Bash. Logs: `RUST_LOG=monoli
 | `src/notify.rs` | Custom popup window `notify`, focus detection (Focus Assist / DND / fullscreen) |
 | `src/aitools.rs` | Skill + MCP config install for Claude Code, Codex, Cursor, Gemini CLI, Claude Desktop |
 | `src/power.rs` | `power://event` (suspend/resume/lock/unlock), `app_device_name` |
+| `src/mac.rs` | macOS only: the native counterpart of the `win` modules (power and lock events, Focus / fullscreen state, popup window behaviour, PDF export, page-to-Rust messages) |
+| `src/mobile.rs` | iOS only: what answers in place of `shell.rs` and `notify.rs`, which a phone does not have (same command names) |
+| `src/discord_none.rs` | macOS and iOS: what answers in place of `discord/` (same command names) |
+| `src/qa.rs` | `qa` feature only: commands for the CI smoke run (never in release builds) |
 | `icons/make_spark.py` | Draws the 1024 px spark; then `npx tauri icon icons/spark-1024.png` |
 | `scripts/mcp-test.sh` | curl smoke test for the running MCP endpoint |
 
-Data lives in `app_data_dir` (`%APPDATA%\app.monolith.desktop` on Windows):
+Data lives in `app_data_dir` (`%APPDATA%\app.monolith.desktop` on Windows,
+`~/Library/Application Support/app.monolith.desktop` on macOS):
 `monolith.db` (WAL), `assets/<sha[0..2]>/<sha256>`, `backups/`.
 
 ## Store
@@ -92,7 +97,8 @@ plain text from walking the ProseMirror JSON `text` nodes. Only non-deleted page
 | `oauth_loopback_start` | – | port |
 | `win_show` | – | – |
 | `win_pick_file` / `win_take_file` | `accept, multiple` / `token` | `{token,name,mime,size}[]` / raw bytes |
-| `app_platform` | – | `'windows'\|'macos'\|'linux'` |
+| `app_platform` | – | `'windows'\|'macos'\|'ios'\|'linux'` |
+| `backup_auto` | – | `BackupInfo` or `null` (a backup now, if anything changed: the iOS app calls it when it goes to the background) |
 
 Minimize, maximize, close, drag and resize use `@tauri-apps/api/window` directly; external URLs use
 the opener plugin.
@@ -222,6 +228,146 @@ v0.2.1/0.2.2 hang root cause: `-webkit-app-region: drag/no-drag` CSS. wry enable
 non-client region support, which turns every drag rectangle into a native child HWND on the UI
 thread. Animating anything inside the region (the tour camera, titlebar pills) caused up to
 12k `WM_WINDOWPOSCHANGING`/s. Don't use `app-region`; use `data-tauri-drag-region`.
+
+## macOS
+
+The Mac app is the same app as the Windows one. `tauri.macos.conf.json` is merged over
+`tauri.conf.json` on macOS and holds everything that differs in configuration; the code that differs
+sits behind `cfg(target_os = "macos")`, mostly in `src/mac.rs`.
+
+| Windows | macOS |
+|---|---|
+| Frameless window, caption buttons drawn by the page | Native window with the title bar overlaid (`titleBarStyle: Overlay`): macOS draws the traffic lights, and the page keeps its top-left corner clear of them (`lib/platform.ts`, `data-mac-window`) |
+| WebView2 (Chromium) | WKWebView (WebKit), macOS 14+. The CSS build targets both engines (`vite.config.ts`) |
+| Tray icon | Menu bar icon (`icons/tray-mac.png`, a template image). Left click toggles the window and right click opens the menu, as on Windows |
+| A second launch reveals the window | So does the Dock icon (`RunEvent::Reopen`) |
+| Tray > Quit flushes, then exits | So does ⌘Q: the app menu's Quit calls the same `shell::quit` |
+| `WM_POWERBROADCAST`, `WM_WTSSESSION_CHANGE` | NSWorkspace sleep / wake, `com.apple.screenIsLocked` / `Unlocked` |
+| Focus Assist (WNF state), `SHQueryUserNotificationState` | `mac::attention`: fullscreen and presenting are exact; Focus is best effort, because macOS has no public API for it (see `focus_on`) |
+| Acrylic popup windows, `WS_EX_NOACTIVATE` | Transparent windows over a HUD material (needs `macOSPrivateApi`), `focusable(false)`, on every Space. A click does not activate Monolith (`mac::style_popup`). WebKit reports hover only to the key window, which a card never is, so the shell mirrors the pointer as `html.mn-hover` |
+| `PrintToPdf` | `NSPrintOperation` of the webview, saved to the file with no panel |
+| OneDrive roots from the registry, placeholder attributes | `~/Library/CloudStorage/OneDrive-*`, the dataless file flag |
+| Extra popup windows close after a minute idle | The same; the hover tracker goes away with its window |
+| NSIS installer, `latest.json` | Universal `.dmg` (`dmg/` holds the installer window artwork), `.app.tar.gz` entries in the same `latest.json` |
+
+No counterpart in WebKit: low memory mode (`perf.rs` turns WebView2's GPU process off; Settings leaves
+the row out on a Mac), and WebView2's memory level and `Memory.simulatePressureNotification` (WebKit trims
+itself when macOS reports memory pressure).
+
+Not part of the Mac app: the Discord panel. `discord/` is not compiled in, `src/discord_none.rs` answers its
+commands, and `CAN.discord` keeps it out of the interface. The app therefore asks for neither the camera nor
+the microphone.
+
+Not ported, on purpose: `stack.rs` (stack samples and wait chains of a blocked UI thread) and the
+window-message counters in `trace.rs` are Win32 diagnostics. The watchdog itself runs everywhere.
+
+Signing: `signingIdentity: "-"` signs ad hoc. The release workflow switches to a Developer ID
+certificate and notarizes when the `APPLE_*` secrets exist (see `.github/workflows/release.yml`).
+An ad-hoc signature changes with every build, so the Keychain may ask again for the stored secrets
+after an update; a Developer ID signature does not have that problem.
+
+### Checking a change without a Mac
+
+`ci.yml` runs on every push to a `contributor/*` branch. Its `macos` jobs run `cargo test`, build a
+debug `Monolith.app` with `--features qa` and a QA identifier, and run `scripts/mac-smoke.sh`: the
+app is launched on the runner and `scripts/mac-smoke.js` walks a new profile through first run, a
+page, search, settings, popups and a PDF export. Screenshots, the PDF and the trace log are uploaded as
+the `macos-smoke-*` artifacts; `macos-dmg` uploads the unsigned universal installer and a picture of
+its window, and `macos-dmg-launch` installs that `.dmg` on the other kind of Mac (Intel, macOS 15)
+and starts it. The smoke script refuses the production identifier, because it starts from an empty
+profile.
+
+`release.yml` and `release-macos.yml` only run on a `v*` tag, and a run publishes to every user, so
+they cannot be tried out. The `release-workflow` job has GitHub read `release-macos.yml` with
+`check_only`, which builds nothing; a mistake in that file fails CI instead of the next release.
+
+## iOS
+
+The iPhone and iPad app is the same app again: the same Rust core, the same page. `tauri.ios.conf.json`
+is merged over `tauri.conf.json` for iOS (identifier `app.monolith.mobile`, iOS 17 and later),
+`Info.ios.plist` holds the iOS-only plist keys, and `gen/apple/` is the Xcode project that
+`tauri ios init` generated (its icons and dark launch screen are ours; the rest is as generated).
+
+What a phone does not have is not compiled in: `shell.rs` and `notify.rs` are desktop modules and
+`discord/` a Windows one. `src/mobile.rs` and `src/discord_none.rs` answer the same commands in their
+place, so the page calls one command list on every platform. On the page side `desktop/src/lib/platform.ts` decides what is offered (`CAN`)
+and when the phone layout applies; `desktop/src/styles/mobile.css` holds that layout.
+
+| Desktop | iOS |
+|---|---|
+| A window with a sidebar and a titlebar | The whole screen. On a phone-sized screen the sidebar is a drawer (Browse, or a swipe from the left edge), the titlebar a navigation bar, and a tab bar carries Home, Search, New, Inbox and Browse. An iPad in full width keeps the desktop layout |
+| Menus, pickers and dialogs float beside what opened them | They rise as sheets from the bottom edge (`ui/Sheet.tsx`, used by every `Popover` and `Modal`) |
+| Right click | Long press: WebKit on iOS sends no `contextmenu` event, `lib/touch.ts` dispatches one |
+| Hover shows the block handle; a bubble appears over a selection | A formatting bar above the keyboard (`editor/menus/TouchBar.tsx`) |
+| Drag to reorder pages, rows and cards | Not with a finger (a moving finger scrolls): "Move to", "Move up" and "Move down" in the menus |
+| Tray, launch at sign-in, close-to-tray, Quit | None: iOS starts, suspends and ends the app |
+| Exit backup | A backup when the app goes to the background (`backup_auto`, at most one per half hour) |
+| Self-updater | The App Store or TestFlight |
+| Desktop popups (`notify.rs`) | The in-app notice while the app is open. There are no push notifications yet: they need Apple's push service and a server part |
+| Save dialogs write to a chosen path | The system sheet copies a file the app wrote first (`files.rs` `export_staged`) |
+| PDF export, folder import | Not available yet (Word and Markdown export work; files are imported one by one) |
+| Discord panel, OneDrive folders, local MCP endpoint and AI-tool setup, Google Calendar sign-in | Not on iOS: a second webview, a synced folder, tools on the same computer and a loopback redirect are things a phone does not have. GitHub and calendar URLs work |
+
+### Building it
+
+On a Mac with Xcode (the iOS commands of the Tauri CLI only exist on macOS):
+
+```sh
+cd desktop
+npm run tauri -- ios dev                     # a simulator, or a connected iPhone, with hot reload
+npm run tauri -- ios build --target aarch64-sim --debug   # Monolith.app for the simulator
+npm run tauri -- ios build --no-sign         # gen/apple/build/arm64/Monolith.ipa, unsigned
+```
+
+A device will only run a signed app. With an Apple developer account, set the team once
+(`bundle > iOS > developmentTeam` in `tauri.ios.conf.json`, or `APPLE_DEVELOPMENT_TEAM`) and build
+`npm run tauri -- ios build --export-method app-store-connect` for TestFlight and the App Store. On a
+build machine without Xcode's account, the CLI signs from `IOS_CERTIFICATE`,
+`IOS_CERTIFICATE_PASSWORD` and `IOS_MOBILE_PROVISION`, or provisions through App Store Connect with
+`APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH`. Nothing in this repository publishes
+the iOS app yet: `release.yml` builds Windows and macOS only.
+
+The phone layout also runs in the browser dev build: `npm run dev`, then a narrow window, or
+`http://localhost:1420/?ios&safe=59,34` for the iOS behaviour with a notch and a home indicator.
+
+### An iPhone without signing: Monolith Web
+
+An iOS app has to be signed, and a signature made with a free Apple ID lasts seven days. Monolith Web
+(`npm run build:browser`, published by `pages.yml`; see "Web app" in the main README) needs none: open
+it in Safari on the phone and choose Share > Add to Home Screen. It has its own phone layout
+(`styles/web-mobile.css`), so the iOS app's phone and touch code (`lib/platform.ts`) stays off there.
+
+### Checking a change without a Mac
+
+`ci.yml` has two iOS jobs. `ios` builds the app for the simulator with `--features qa`, boots an
+iPhone simulator and runs `scripts/ios-smoke.sh`: `scripts/ios-smoke.js` walks a new profile through
+first run, Home, the drawer, a page and its keyboard bar, search, New, settings, a database and the
+inbox. A picture of the simulator is taken at every step, and the walk-through waits for each one
+before it goes on (artifact `ios-smoke`: the stills, `shots.txt` with the time each took,
+`runner.log` and the trace log). `ios-ipa` builds the unsigned device `.ipa` (artifact
+`Monolith-iOS-unsigned`).
+
+On a Mac of your own the same script does two things more, each behind a switch because GitHub's
+three-core Macs without a GPU cannot afford them (with both on, two runs froze the runner):
+`IOS_SMOKE_TAPS=1` opens the Simulator window and clicks the taps the walk-through asks for
+(`TAP x y` in the log), so the app gets real touches and its real keyboard; `IOS_SMOKE_VIDEO=1`
+records the run as `run.mp4`, which shows what moves or lasts only a moment. Without real taps
+the walk-through dispatches the same pointer events itself and says so, and the on-screen keyboard
+is not exercised: that is how CI runs, so the keyboard has not been seen by this job.
+
+Some of GitHub's Macs are several times slower than others (same image; the simulator boots in
+40 s on one and in two minutes or more on the next). On a slow one a capture takes a minute and the
+walk-through cannot finish, so a run that fails after a slow boot ends with the warning "iOS
+walk-through not judged" instead of failing the job: run it again. `runner.log` in the artifact
+has the boot time and what the machine was busy with. A failure on a machine that booted normally
+fails the job. `IOS_SMOKE_STRICT=1` turns the leniency off.
+
+`ios-smoke.js` also runs against the browser dev build (set `window.__MN_SMOKE_LOCAL__` before it
+loads): a quick way to try a change to the walk-through itself. It says nothing about WebKit.
+
+From Windows the Rust side can at least be type-checked for iOS: `cargo check --target
+aarch64-apple-ios` needs no Apple SDK when the C compiler and archiver are stand-ins that only
+create their output files (checking never links).
 
 ## Background mode (tray, autostart, close-to-tray)
 

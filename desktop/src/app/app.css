@@ -85,6 +85,20 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .focus-mode .titlebar { opacity: 0; transition: opacity var(--dur-3) var(--ease-out); }
 .focus-mode .titlebar:hover { opacity: 1; }
 
+/* ── macOS window ────────────────────────────────────────────────────────────
+   macOS draws its close / minimize / zoom buttons over the top-left corner of the page (about
+   70 × 28 px, centred on the 40 px titlebar line). Everything else is the same as on Windows; these
+   rules only keep that corner clear. `data-mac-window` is set by lib/platform.ts: "normal" while the
+   buttons show, "fullscreen" while macOS hides them (then the Windows layout applies as is). */
+html[data-mac-window='normal'] .sb-top,
+html[data-mac-window='normal'] .dsb-top { height: 86px; padding-top: 24px; }
+html[data-mac-window='normal'] .sidebar:not([data-open]) + .main .titlebar { padding-left: 88px; }
+html[data-mac-window] .titlebar {
+  transition: padding-left 320ms var(--ease-out), background-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2);
+}
+html[data-mac-window] .focus-mode .titlebar { transition: opacity var(--dur-3) var(--ease-out); }
+html[data-mac-window='normal'] .mn-auth__top { height: 40px; padding-left: 88px; }
+
 /* ── Sidebar ─────────────────────────────────────────────────────────────── */
 .sidebar { position: relative; flex-shrink: 0; height: 100%; overflow: hidden; background: var(--bg-sidebar); box-shadow: 1px 0 0 var(--line); z-index: 60; }
 .sb-inner { height: 100%; display: flex; flex-direction: column; overflow: hidden; }

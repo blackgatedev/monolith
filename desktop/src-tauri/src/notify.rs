@@ -2,6 +2,10 @@
 //! card, each with real acrylic blur of the desktop behind it, rounded corners and no activation.
 //! Rust owns the stack: the card pages (`desktop/src/notify/`) report their height, and Rust pins
 //! the stack to the bottom-right of the work area of the main window's monitor and animates moves.
+//!
+//! Windows: acrylic through the accent policy, DWM corners, WS_EX_NOACTIVATE. macOS: a transparent
+//! window over an always-active HUD material (NSVisualEffectView) with the same 8 px corners, never
+//! key, on every Space; Focus and fullscreen come from `mac::attention`.
 
 use crate::store::Store;
 use crate::util::AppResult;
@@ -272,7 +276,21 @@ pub fn sys_focus() -> SysFocus {
     {
         win::sys_focus()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let a = crate::mac::attention();
+        SysFocus {
+            focus_assist: match a.focus {
+                Some(true) => "priority",
+                Some(false) => "off",
+                None => "unknown",
+            },
+            fullscreen: a.fullscreen,
+            presentation: a.presenting,
+            quiet: false,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         SysFocus { focus_assist: "unknown", ..Default::default() }
     }
@@ -306,6 +324,11 @@ fn main_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
 // ── Popup pool: one small acrylic window per card ─────────────────────────
 
 pub const POOL: usize = 4;
+/// macOS: the card page's stand-in for `:hover` (notify.css has both forms).
+#[cfg(target_os = "macos")]
+const HOVER_ON: &str = "document.documentElement.classList.add('mn-hover')";
+#[cfg(target_os = "macos")]
+const HOVER_OFF: &str = "document.documentElement.classList.remove('mn-hover')";
 const CARD_W: f64 = 360.0;
 const MARGIN: f64 = 16.0;
 const GAP: f64 = 10.0;
@@ -360,21 +383,40 @@ fn work_area<R: Runtime>(app: &AppHandle<R>) -> Option<(Rect, f64)> {
     }
     #[cfg(not(windows))]
     {
-        let m = app.get_window("main")?.current_monitor().ok().flatten()?;
+        // A window that is closed to the menu bar may not report a screen: fall back to the primary one.
+        let main = app.get_window("main")?;
+        let m = main.current_monitor().ok().flatten().or_else(|| main.primary_monitor().ok().flatten())?;
         let a = m.work_area();
         Some((Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 }, m.scale_factor()))
     }
 }
 
-fn apply<R: Runtime>(w: &WebviewWindow<R>, r: Rect, show: bool) {
+/// `scale` is the scale factor of the monitor `r` was computed for (`r` is in its physical pixels).
+fn apply<R: Runtime>(w: &WebviewWindow<R>, r: Rect, show: bool, scale: f64) {
     #[cfg(windows)]
     {
+        let _ = scale;
         if let Ok(h) = w.hwnd() {
             win::set_rect(h.0 as _, r.x, r.y, r.w, r.h, show);
         }
     }
-    #[cfg(not(windows))]
+    // macOS: in points. A physical size or position would be converted with the scale of the screen the
+    // card is on right now, which is the wrong one when it moves between a Retina and a non-Retina display.
+    #[cfg(target_os = "macos")]
     {
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let _ = w.set_size(tauri::LogicalSize::new((r.w as f64 / s).max(1.0), (r.h as f64 / s).max(1.0)));
+        let _ = w.set_position(tauri::LogicalPosition::new(r.x as f64 / s, r.y as f64 / s));
+        let _ = w.with_webview(move |pw| unsafe {
+            if show {
+                crate::mac::show_popup(pw.ns_window());
+            }
+            crate::mac::popup_resized(pw.ns_window());
+        });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = scale;
         let _ = w.set_size(tauri::PhysicalSize::new(r.w.max(1) as u32, r.h.max(1) as u32));
         let _ = w.set_position(tauri::PhysicalPosition::new(r.x, r.y));
         if show {
@@ -393,6 +435,9 @@ fn hide_window<R: Runtime>(w: &WebviewWindow<R>) {
     #[cfg(not(windows))]
     {
         let _ = w.hide();
+        // A hidden window gets no "pointer left" message: the next card must not start out hovered.
+        #[cfg(target_os = "macos")]
+        let _ = w.eval(HOVER_OFF);
     }
 }
 
@@ -413,16 +458,36 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, slot: usize) -> tauri::Result<Webv
         .shadow(true)
         .visible(false)
         .inner_size(CARD_W, 96.0)
-        .background_color(tauri::window::Color(0, 0, 0, 0));
-    #[cfg(not(target_os = "macos"))]
-    {
-        b = b.transparent(true);
-    }
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .transparent(true);
     #[cfg(windows)]
     {
         b = b.additional_browser_args(BROWSER_ARGS);
     }
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::window::{Effect, EffectState, EffectsBuilder};
+        // The counterpart of the acrylic accent policy below: real blur of whatever is behind the
+        // card, active even though the card never becomes the key window, clipped to its 8 px corners.
+        b = b
+            .focusable(false)
+            .accept_first_mouse(true)
+            .visible_on_all_workspaces(true)
+            .theme(Some(tauri::Theme::Dark))
+            .effects(EffectsBuilder::new().effect(Effect::HudWindow).state(EffectState::Active).radius(8.0).build());
+    }
     let w = b.build()?;
+    #[cfg(target_os = "macos")]
+    {
+        // The card page cannot see hover itself there (see mac::style_popup): mirror it as a class.
+        let page = w.clone();
+        let _ = w.with_webview(move |pw| unsafe {
+            let on_hover = Box::new(move |inside: bool| {
+                let _ = page.eval(if inside { HOVER_ON } else { HOVER_OFF });
+            });
+            crate::mac::style_popup(pw.ns_window(), pw.inner(), on_hover);
+        });
+    }
     #[cfg(windows)]
     if let Ok(h) = w.hwnd() {
         let effect = win::frosted(h.0 as _);
@@ -524,7 +589,7 @@ fn relayout<R: Runtime>(app: &AppHandle<R>) {
         match op {
             Op::Place { slot, rect, show } => {
                 if let Some(w) = app.get_webview_window(&label(slot)) {
-                    apply(&w, rect, show);
+                    apply(&w, rect, show, s);
                 }
             }
             Op::Hide { slot } => {

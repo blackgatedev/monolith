@@ -2416,12 +2416,17 @@ name = "monolith"
 version = "0.2.23"
 dependencies = [
  "axum",
+ "block2",
  "chrono",
+ "dispatch2",
  "flate2",
  "hex",
  "keyring",
  "mime_guess",
  "nanoid",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "parking_lot",
  "percent-encoding",
  "rand",

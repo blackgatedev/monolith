@@ -15,6 +15,7 @@ import { fileKind, formatBytes, joinPath, matchesFilter, relativeSegments, sameP
 import { closeOneDriveBrowser, useOneDrive } from './state';
 import { findLinkedPage, importAsAttachment, openEntry } from './engine';
 import { OneDriveGlyph } from './Glyph';
+import { IS_MAC, OS } from '@/lib/platform';
 import './onedrive.css';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -288,7 +289,7 @@ const Row = memo(function Row({ e, i, selected, busy, onHover, onOpen, onSeconda
               <button className="odx-btn" onClick={() => onAttach(e)}>Attach to page</button>
             )}
             {!e.isDir && (k === 'markdown' || k === 'docx') && (
-              <Tooltip content="Show in File Explorer"><button className="odx-iconbtn" onClick={() => onSecondary(e)} aria-label="Show in File Explorer"><FolderOpen size={14} strokeWidth={1.7} /></button></Tooltip>
+              <Tooltip content={`Show in ${OS.fileManager}`}><button className="odx-iconbtn" onClick={() => onSecondary(e)} aria-label={`Show in ${OS.fileManager}`}><FolderOpen size={14} strokeWidth={1.7} /></button></Tooltip>
             )}
             {e.isDir ? <ChevronRight size={15} className="odx-row-chev" /> : (k === 'pdf' || k === 'other') ? null : (
               <button className="odx-btn primary" onClick={() => onOpen(e)}>
@@ -364,8 +365,10 @@ export function NoOneDrive({ error, compact }: { error?: string | null; compact?
       <strong>{web ? 'OneDrive works in the desktop app' : 'No OneDrive folder found'}</strong>
       <p>
         {web
-          ? 'Monolith opens OneDrive files through the OneDrive app on your PC, so this needs Monolith for Windows.'
-          : <>Monolith uses the <b>OneDrive app</b> that comes with Windows. Open OneDrive from the Start menu, sign in with your Microsoft account and let it set up your OneDrive folder, then come back here.</>}
+          ? 'Monolith opens OneDrive files through the OneDrive app on your computer, so this needs the Monolith desktop app.'
+          : IS_MAC
+            ? <>Monolith uses the <b>OneDrive app</b> for Mac. Install it, sign in with your Microsoft account and let it set up your OneDrive folder, then come back here.</>
+            : <>Monolith uses the <b>OneDrive app</b> that comes with Windows. Open OneDrive from the Start menu, sign in with your Microsoft account and let it set up your OneDrive folder, then come back here.</>}
       </p>
       {!web && <button className="odx-btn" onClick={() => void bridge.win.openExternal('https://www.microsoft.com/microsoft-365/onedrive/download')}>Get the OneDrive app <ArrowUpRight size={12} /></button>}
       {error && <span className="odx-none-err">{error}</span>}

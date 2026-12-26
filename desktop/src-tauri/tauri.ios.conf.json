@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "app.monolith.mobile",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Monolith",
+        "visible": true,
+        "backgroundColor": "#070707",
+        "dragDropEnabled": false,
+        "allowLinkPreview": false,
+        "disableInputAccessoryView": true
+      }
+    ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "iOS": {
+      "minimumSystemVersion": "17.0"
+    }
+  }
+}

@@ -52,6 +52,7 @@
 .ghx-me { border: 0; background: none; padding: 2px; border-radius: 50%; cursor: pointer; display: flex; }
 .ghx-me:hover { box-shadow: 0 0 0 1px var(--line-strong); }
 .ghx-tabs { display: flex; gap: 2px; padding: 0 14px; overflow-x: auto; scrollbar-width: none; }
+.ghx-tabs::-webkit-scrollbar { display: none; } /* WebKit before 18.2 has no scrollbar-width */
 .ghx-tab { position: relative; display: flex; align-items: center; gap: 7px; padding: 8px 10px 11px; border: 0; background: none; color: var(--text-2); cursor: pointer; white-space: nowrap; font-size: var(--fs-sm); border-radius: var(--r-sm) var(--r-sm) 0 0; transition: color var(--dur-1); }
 .ghx-tab:hover { color: var(--text); }
 .ghx-tab.on { color: var(--text); font-weight: 500; }

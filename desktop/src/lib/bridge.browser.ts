@@ -6,7 +6,7 @@ import { webFetchIcs } from './icsFetch.web';
 import { createMockOneDrive } from './onedrive.mock';
 import type { BrowserSnapshot, DocRow } from './webBackup';
 
-const web = import.meta.env.MODE === 'web';
+const web = import.meta.env?.MODE === 'web';
 const DB_NAME = web ? 'monolith-web' : 'monolith-mock';
 function idb(name: string): Promise<IDBDatabase> {
   return new Promise((res, rej) => {

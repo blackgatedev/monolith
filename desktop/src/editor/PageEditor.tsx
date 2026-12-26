@@ -18,6 +18,8 @@ import { buildExtensions } from './extensions';
 import { BubbleBar } from './menus/BubbleBar';
 import { BlockHandle } from './menus/BlockHandle';
 import { FindBar } from './menus/FindBar';
+import { TouchBar } from './menus/TouchBar';
+import { IS_TOUCH } from '@/lib/platform';
 import './editor.css';
 
 export function PageEditor({ page, readOnly = false }: { page: PageRecord; readOnly?: boolean }) {
@@ -176,8 +178,10 @@ const EditorInner = memo(function EditorInner({ pageId, spaceId, readOnly, font,
       <Peers awareness={handle.awareness} me={user.id} waiting={status.endsWith('|1')} />
       {findOpen && <div className="mn-find-dock"><FindBar editor={editor} onClose={() => setFindOpen(false)} /></div>}
       <EditorContent editor={editor} className="mn-editor-content" />
-      {!locked && <BubbleBar editor={editor} />}
-      {!locked && <BlockHandle editor={editor} wrap={wrap} />}
+      {/* Under a finger the same commands sit in one bar above the keyboard (see TouchBar): there is no
+          hover for the block handle, and a selection bubble would cover the system's own callout. */}
+      {!locked && (IS_TOUCH ? <TouchBar editor={editor} /> : <BubbleBar editor={editor} />)}
+      {!locked && !IS_TOUCH && <BlockHandle editor={editor} wrap={wrap} />}
       <div className="mn-editor-pad" onClick={onPadClick} />
       <Stats editor={editor} />
     </div>

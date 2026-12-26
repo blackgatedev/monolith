@@ -15,6 +15,7 @@ import { confirm } from '@/ui/Modal';
 import { toast } from '@/ui/Toast';
 import { Row } from './SpaceView';
 import { relTime } from './format';
+import { CAN, IS_MAC } from '@/lib/platform';
 import { DeviceGlyph } from './Handoff';
 import { autoInstallEnabled, installTools, setAutoInstall } from './aiTools';
 
@@ -51,25 +52,32 @@ export function NotificationsTab() {
           ))}
         </div>
       </Row>
-      <Row title={isWeb ? 'Browser notifications' : 'Desktop popups'} body={isWeb ? 'Show system notifications while Monolith is open.' : 'Monolith-styled popups in the corner of your screen, even while you’re in the app.'}>
-        <Switch checked={p.desktop && (!isWeb || (typeof Notification !== 'undefined' && Notification.permission === 'granted'))} onChange={async (desktop) => {
-          if (desktop && isWeb && (typeof Notification === 'undefined' || await Notification.requestPermission() !== 'granted')) {
-            toast.error('Allow notifications for this site in your browser settings.');
-            return;
-          }
-          set({ desktop });
-        }} />
-      </Row>
-      <Row title="In-app notifications" body="A notice inside Monolith when desktop popups are off or muted by quiet hours.">
+      {/* A phone shows notices inside the app while it is open: no popups, so nothing to chime with or to hold back. */}
+      {CAN.desktopPopups && (
+        <Row title={isWeb ? 'Browser notifications' : 'Desktop popups'} body={isWeb ? 'Show system notifications while Monolith is open.' : 'Monolith-styled popups in the corner of your screen, even while you’re in the app.'}>
+          <Switch checked={p.desktop && (!isWeb || (typeof Notification !== 'undefined' && Notification.permission === 'granted'))} onChange={async (desktop) => {
+            if (desktop && isWeb && (typeof Notification === 'undefined' || await Notification.requestPermission() !== 'granted')) {
+              toast.error('Allow notifications for this site in your browser settings.');
+              return;
+            }
+            set({ desktop });
+          }} />
+        </Row>
+      )}
+      <Row title="In-app notifications" body={CAN.desktopPopups ? 'A notice inside Monolith when desktop popups are off or muted by quiet hours.' : 'A notice inside Monolith while the app is open. Everything also waits in your Inbox.'}>
         <Switch checked={p.inApp} onChange={(inApp) => set({ inApp })} />
       </Row>
-      {!isWeb && <Row title="Sound" body="A soft chime with desktop popups.">
-        <Switch checked={p.sound} onChange={(sound) => set({ sound })} />
-      </Row>}
-      <Row title={isWeb ? 'Show notifications in the app when focused' : 'Respect Focus and fullscreen'} body={isWeb ? 'Use an in-app notice while this tab is active.' : 'Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.'}>
-        <Switch checked={p.respectFocusAssist} onChange={(respectFocusAssist) => set({ respectFocusAssist })} />
-      </Row>
-      <Row title="Quiet hours" body={p.quietHours.enabled ? `No desktop popups from ${p.quietHours.start} to ${p.quietHours.end}.` : 'Pause desktop popups every night.'}>
+      {CAN.desktopPopups && !isWeb && (
+        <Row title="Sound" body="A soft chime with desktop popups.">
+          <Switch checked={p.sound} onChange={(sound) => set({ sound })} />
+        </Row>
+      )}
+      {CAN.desktopPopups && (
+        <Row title={isWeb ? 'Show notifications in the app when focused' : 'Respect Focus and fullscreen'} body={isWeb ? 'Use an in-app notice while this tab is active.' : IS_MAC ? 'Stay quiet while a Focus (Do Not Disturb) is on, or an app is fullscreen or presenting.' : 'Stay quiet while Windows Focus / Do Not Disturb is on, or an app is fullscreen or presenting.'}>
+          <Switch checked={p.respectFocusAssist} onChange={(respectFocusAssist) => set({ respectFocusAssist })} />
+        </Row>
+      )}
+      {CAN.desktopPopups && <Row title="Quiet hours" body={p.quietHours.enabled ? `No desktop popups from ${p.quietHours.start} to ${p.quietHours.end}.` : 'Pause desktop popups every night.'}>
         <AnimatePresence initial={false}>
           {p.quietHours.enabled && (
             <motion.span className="time-range" initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 8 }}>
@@ -80,7 +88,7 @@ export function NotificationsTab() {
           )}
         </AnimatePresence>
         <Switch checked={p.quietHours.enabled} onChange={(enabled) => set({ quietHours: { ...p.quietHours, enabled } })} />
-      </Row>
+      </Row>}
       <Row title="AI activity" body="Which agents notify you when they start or finish.">
         <div className="segmented">
           {(['mine', 'assignedToMe', 'everyone', 'off'] as const).map((v) => (
@@ -180,7 +188,7 @@ export function AiToolsSection() {
   const [auto, setAuto] = useState(true);
   const [paths, setPaths] = useState<string | null>(null);
   const [hooks, setHooks] = useState<AiHookSettings | null>(null);
-  const desktop = bridge.kind === 'tauri';
+  const desktop = bridge.kind === 'tauri' && CAN.localAi;
   useEffect(() => {
     if (!desktop) { setTools([]); return; }
     void bridge.aiTools.detect().then(setTools).catch(() => setTools([]));

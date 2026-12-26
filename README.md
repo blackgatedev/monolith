@@ -9,14 +9,14 @@
 
 <p align="center">
   <a href="https://github.com/blackgatedev/monolith/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/blackgatedev/monolith?style=flat-square&color=111111&labelColor=000000&label=release"></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-111111?style=flat-square&labelColor=000000">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-111111?style=flat-square&labelColor=000000">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-111111?style=flat-square&labelColor=000000">
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-111111?style=flat-square&labelColor=000000">
   <img alt="Local-first" src="https://img.shields.io/badge/local--first-yes-111111?style=flat-square&labelColor=000000">
 </p>
 
 <p align="center">
-  <a href="https://github.com/blackgatedev/monolith/releases/latest"><b>Download for Windows</b></a>
+  <a href="https://github.com/blackgatedev/monolith/releases/latest"><b>Download for Windows or macOS</b></a>
   &nbsp;·&nbsp;
   <a href="#-features">Features</a>
   &nbsp;·&nbsp;
@@ -74,7 +74,7 @@
 | | |
 |---|---|
 | **GitHub** | A native client: dashboard, PRs with a split/unified diff viewer, inline review comments, approve/request changes, merge/squash/rebase, issues, code browsing, commits & compare, Actions logs with re-run, releases and notifications. |
-| **Discord** | Your own Discord account inside Monolith. The sidebar becomes your servers, DMs and channels (with a Back button to your notes), Monolith-themed, with Monolith notifications, an unread badge and **Create task** on any message. Voice and video work. |
+| **Discord** | Your own Discord account inside Monolith. The sidebar becomes your servers, DMs and channels (with a Back button to your notes), Monolith-themed, with Monolith notifications, an unread badge and **Create task** on any message. Voice and video work. Windows app only. |
 | **OneDrive & SharePoint** | Browse your OneDrive and synced SharePoint libraries. Markdown files stay **in sync both ways**, and Word files import. |
 | **Google Calendar** | Two-way sync for dated tasks. |
 | **Calendar URLs** | Subscribe to any ICS/webcal feed (school, work, team calendars). |
@@ -108,10 +108,10 @@ Paste one read-only Open Cloud **User API Key** and Monolith finds every game it
 ### 🖥️ The app
 | | |
 |---|---|
-| **Universal search** | <kbd>Ctrl</kbd> + <kbd>Space</kbd> finds pages, text, rows, people, files, GitHub and Discord in one place. |
-| **Custom notifications** | Frosted-glass desktop notifications that respect Focus Assist and fade after 30 s. |
+| **Universal search** | <kbd>Ctrl</kbd> + <kbd>Space</kbd> (<kbd>⌃</kbd> <kbd>Space</kbd> on a Mac) finds pages, text, rows, people, files, GitHub and Discord in one place. |
+| **Custom notifications** | Frosted-glass desktop notifications that respect Focus Assist (Focus on macOS) and fade after 30 s. |
 | **Auto-update** | Signed updates from GitHub Releases, checked on launch and every 10 minutes. Your data is never touched. |
-| **Starts with Windows** | Optionally launches hidden in the tray. |
+| **Starts with your computer** | Optionally launches hidden in the tray (the menu bar on macOS). |
 | **The intro** | A jaw-dropping opening scene, plus a guided tour on first run. |
 
 ---
@@ -125,16 +125,19 @@ Monolith Web uses the same sync server as the desktop app. Use a cloud space to 
 - For hosting, run `npm run build:web` and `npm run build:server`. Set `WEB_DIR` to the absolute path of `desktop/dist-web` and start the sync server as usual. Serve it over HTTPS. The frontend connects to the same origin by default. Set `VITE_SERVER_URL` before building if you use a separate API origin, and allow the web origin in the server's `CORS_ORIGINS`.
 - Use one Monolith tab per browser profile and site. The app caches its UI for offline use after the first visit, and browser backups include attachments. Download a backup before clearing site data. Browser backups use `.monolith-web.zip`.
 - Google Calendar accepts a Google OAuth web client ID with the site's origin authorized. Reconnect after reloading or when access expires. Calendar feed servers must allow browser requests. GoWild live searches use the sync server's GoWild worker.
-- Discord and OneDrive are available in the desktop app. Use server access tokens for cloud MCP connections from the web app.
+- OneDrive is available in the desktop app, and Discord in the Windows app. Use server access tokens for cloud MCP connections from the web app.
 
 ## ✦ Install
 
-1. Grab the latest installer from **[Releases](https://github.com/blackgatedev/monolith/releases/latest)**.
-2. Run it, create an account (or continue offline) and you're in.
+1. Grab the latest installer from **[Releases](https://github.com/blackgatedev/monolith/releases/latest)**: the `.exe` for Windows, the `.dmg` for macOS (one file for Apple silicon and Intel).
+2. **Windows:** run it. **macOS:** open the `.dmg` and drag Monolith into Applications.
+3. Create an account (or continue offline) and you're in.
 
-Updates arrive automatically. Monolith checks GitHub as soon as it launches, then every 10 minutes.
+Updates arrive automatically on both. Monolith checks GitHub as soon as it launches, then every 10 minutes.
 
-> **Requirements:** Windows 10/11 (x64). WebView2 ships with Windows 11 and installs automatically on Windows 10.
+> **Requirements:** Windows 10/11 (x64); WebView2 ships with Windows 11 and installs automatically on Windows 10. macOS 14 Sonoma or later.
+
+> **First launch on macOS:** until releases are signed with an Apple Developer ID, macOS says it cannot verify the app. Open it once from **System Settings › Privacy & Security › Open Anyway** (on macOS 14 you can also right-click the app and choose **Open**). After that it opens normally, and updates install themselves. The Mac and Windows apps are the same app: the only differences are the ones macOS expects (its own window buttons at the top left, ⌘ where Windows uses Ctrl, the menu bar instead of the tray).
 
 ---
 
@@ -176,7 +179,7 @@ The full guide is in **[deploy/README.md](deploy/README.md)**.
 
 | Package | What's inside |
 |---|---|
-| [`desktop/`](desktop) | The Tauri 2 app: React webview in `src/`, Rust core in `src-tauri/` |
+| [`desktop/`](desktop) | The Tauri 2 app for Windows, macOS and iOS: React webview in `src/`, Rust core in `src-tauri/` |
 | [`server/`](server) | The sync server |
 | [`packages/shared/`](packages/shared) | Types, protocol, Markdown, queries, merge, MCP tool definitions |
 | [`deploy/`](deploy) | Server install script, Caddy, systemd, backups |
@@ -195,6 +198,9 @@ npm run dev:desktop          # http://localhost:1420
 # the full desktop app
 cd desktop && npm run app:dev
 
+# the iPhone / iPad app (on a Mac with Xcode), in a simulator or on a connected device
+cd desktop && npm run tauri -- ios dev
+
 # the sync server
 npm run dev:server
 
@@ -202,9 +208,11 @@ npm run dev:server
 npm run typecheck
 ```
 
-**Toolchain:** Node 24+, npm 11, Rust stable, and on Windows the MSVC Build Tools plus WebView2.
+**Toolchain:** Node 24+, npm 11, Rust stable, and on Windows the MSVC Build Tools plus WebView2, on macOS the Xcode command line tools (Xcode itself for the iOS app).
 
-Releases are cut by pushing a `v*` tag. GitHub Actions builds, signs and publishes the installer and the updater manifest.
+**iOS:** the same app with a phone layout, built from the same sources (`desktop/src-tauri/gen/apple` is its Xcode project). It is not released yet: shipping it needs an Apple developer account for signing. What differs on a phone, how to build it and how CI runs it in a simulator are in [`desktop/src-tauri/README.md`](desktop/src-tauri/README.md#ios).
+
+Releases are cut by pushing a `v*` tag. GitHub Actions builds, signs and publishes the Windows installer, the universal macOS `.dmg` and one updater manifest for both. Every push to a `contributor/*` branch and every pull request runs `ci.yml`: tests on both desktop platforms, a Mac build that is launched on the runner and photographed, and the iOS app built, started in an iPhone simulator and photographed step by step (see `desktop/src-tauri/README.md`).
 
 ---
 

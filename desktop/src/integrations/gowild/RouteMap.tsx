@@ -83,6 +83,7 @@ export function RouteMap({ origin, routes, selected, flight, reveal, onSelect, n
   const velocity = useRef({ x: 0, y: 0 });
   const drag = useRef<{ id: number; x: number; y: number; t: number; moved: number } | null>(null);
   const dirty = useRef(true);
+  const pinched = useRef(1);
   const size = useRef({ width: 0, height: 0, dpr: 1 });
   const [hover, setHover] = useState('');
   const [zoomShown, setZoomShown] = useState(0);
@@ -458,8 +459,26 @@ export function RouteMap({ origin, routes, selected, flight, reveal, onSelect, n
       const delta = e.ctrlKey ? -e.deltaY * .012 : -e.deltaY * (e.deltaMode === 1 ? .05 : .0022);
       zoomAt(p.x, p.y, Math.max(-.6, Math.min(.6, delta)));
     };
+    // A trackpad pinch: Chromium reports it as a wheel with ctrlKey, WebKit (the Mac app) as gesture events
+    // whose `scale` counts from the start of the pinch.
+    type Pinch = Event & { scale: number; clientX: number; clientY: number };
+    const pinch = (event: Event) => {
+      const e = event as Pinch;
+      e.preventDefault();
+      if (e.type === 'gesturestart') { pinched.current = 1; return; }
+      if (!(e.scale > 0)) return;
+      const p = local(e);
+      zoomAt(p.x, p.y, Math.log2(e.scale / pinched.current));
+      pinched.current = e.scale;
+    };
     el.addEventListener('wheel', wheel, { passive: false });
-    return () => el.removeEventListener('wheel', wheel);
+    el.addEventListener('gesturestart', pinch);
+    el.addEventListener('gesturechange', pinch);
+    return () => {
+      el.removeEventListener('wheel', wheel);
+      el.removeEventListener('gesturestart', pinch);
+      el.removeEventListener('gesturechange', pinch);
+    };
   });
 
   const activeRoute = routes.find((route) => route.key === selected);

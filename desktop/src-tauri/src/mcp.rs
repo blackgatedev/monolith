@@ -396,6 +396,12 @@ pub async fn mcp_status(mcp: State<'_, Arc<Mcp>>) -> AppResult<McpStatus> {
 
 #[tauri::command]
 pub async fn mcp_set_enabled<R: Runtime>(app: AppHandle<R>, enabled: bool) -> AppResult<McpStatus> {
+    // The local endpoint serves AI tools running on the same computer; a phone has none, so
+    // nothing ever listens there (the setting is not shown either).
+    if cfg!(mobile) {
+        let _ = enabled;
+        return Ok(app.state::<Arc<Mcp>>().status().await);
+    }
     let store = app.state::<Arc<Store>>().inner().clone();
     store.kv_set(KV_ENABLED, &json!(enabled))?;
     if enabled {

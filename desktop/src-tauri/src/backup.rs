@@ -303,6 +303,15 @@ pub async fn backup_create(kind: Option<String>, backups: St<'_, Backups>, store
     tauri::async_runtime::spawn_blocking(move || b.create(&s, kind.as_deref().unwrap_or("manual"))).await.s()?
 }
 
+/// An automatic backup now, if anything changed since the last one: what the 30-minute timer and the
+/// exit hook do. The iOS app asks for it when it goes to the background, because iOS ends apps
+/// without telling them, so there is no exit to hang a backup on.
+#[tauri::command]
+pub async fn backup_auto(backups: St<'_, Backups>, store: St<'_, Store>) -> AppResult<Option<BackupInfo>> {
+    let (b, s) = (backups.inner().clone(), store.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || b.auto_if_changed(&s)).await.s()?
+}
+
 #[tauri::command]
 pub async fn backup_restore(id: String, backups: St<'_, Backups>, store: St<'_, Store>, assets: St<'_, AssetStore>) -> AppResult<RestoreResult> {
     let (b, s, a) = (backups.inner().clone(), store.inner().clone(), assets.inner().clone());
@@ -330,6 +339,11 @@ pub async fn backup_export_file<R: Runtime>(
     use tauri_plugin_dialog::DialogExt;
     let (b, s, a) = (backups.inner().clone(), store.inner().clone(), assets.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
+        // iOS: the archive is written first, then the system sheet copies it where the user wants it.
+        #[cfg(target_os = "ios")]
+        if path.is_none() {
+            return crate::files::export_staged(&app, &default_export_name(), |staged| b.export_file(&s, &a, staged));
+        }
         let path = match path {
             Some(p) => PathBuf::from(p),
             None => {
@@ -367,12 +381,12 @@ pub async fn backup_import_file<R: Runtime>(
         let path = match path {
             Some(p) => PathBuf::from(p),
             None => {
-                let picked = app
-                    .dialog()
-                    .file()
-                    .set_title("Import Monolith backup")
-                    .add_filter("Monolith backup", &["monolith"])
-                    .blocking_pick_file();
+                let dialog = app.dialog().file().set_title("Import Monolith backup");
+                // iOS greys out files whose type it does not know, and it knows nothing about
+                // ".monolith": any file can be picked there, and the import checks what it was given.
+                #[cfg(not(target_os = "ios"))]
+                let dialog = dialog.add_filter("Monolith backup", &["monolith"]);
+                let picked = dialog.blocking_pick_file();
                 match picked.and_then(|p| p.into_path().ok()) {
                     Some(p) => p,
                     None => return Ok(None),

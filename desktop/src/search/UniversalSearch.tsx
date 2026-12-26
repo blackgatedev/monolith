@@ -19,6 +19,7 @@ import { needlesFor, TABS, useSearch, type Group, type Item, type TabKey } from 
 import { Preview, type PreviewHandle } from './Preview';
 import { installRevealListener, revealBlock } from './reveal';
 import './search.css';
+import { keyCaps, keys, usePhone } from '@/lib/platform';
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const EXAMPLES = ['Search everything…', 'status:bugged in:golf', '@john edited:week', 'is:task priority:high', '"exact phrase" has:image', 'Settings: shortcuts'];
@@ -95,6 +96,7 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [selKey, setSelKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const phone = usePhone();
   const listRef = useRef<HTMLDivElement>(null);
   const preview = useRef<PreviewHandle>(null);
   const [previewCount, setPreviewCount] = useState(0);
@@ -274,7 +276,8 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
             {!showPlaceholder && !text && <span className="us-ph-inline">Add words or filters…</span>}
           </div>
         </div>
-        <Kbd>Esc</Kbd>
+        {/* Phone: search fills the screen, and this is the way out of it. */}
+        {phone ? <button className="us-cancel" onClick={closeSearch}>Cancel</button> : <Kbd>Esc</Kbd>}
         <div className={`us-progress ${s.loading ? 'on' : ''}`} />
         <button className="mono-iconbtn web-search-close" onClick={closeSearch} aria-label="Close search"><X size={18} /></button>
       </div>
@@ -296,7 +299,7 @@ function Panel({ initialTab, reduce }: { initialTab: TabKey; reduce: boolean }) 
         {TABS.map((t, i) => {
           const n = s.empty ? null : s.counts[t.key];
           return (
-            <button key={t.key} role="tab" aria-selected={tab === t.key} className={`us-tab ${tab === t.key ? 'on' : ''} ${n === 0 && t.key !== 'all' ? 'zero' : ''}`} onClick={() => { setTab(t.key); inputRef.current?.focus(); }} title={`Ctrl ${i + 1}`}>
+            <button key={t.key} role="tab" aria-selected={tab === t.key} className={`us-tab ${tab === t.key ? 'on' : ''} ${n === 0 && t.key !== 'all' ? 'zero' : ''}`} onClick={() => { setTab(t.key); inputRef.current?.focus(); }} title={keys(`Ctrl ${i + 1}`)}>
               {t.label}
               {n !== null && <span className="n">{n >= 80 && s.capped && t.key === 'all' ? '80+' : n}</span>}
               {tab === t.key && <motion.span layoutId="us-tab-line" className="us-tab-line" transition={reduce ? { duration: 0 } : { duration: 0.22, ease: EASE }} />}
@@ -464,7 +467,7 @@ function SideCard({ item, empty, onExample }: { item: Item | undefined; empty: b
       <div className="us-card">
         <span className="us-card-ico"><I size={22} strokeWidth={1.5} /></span>
         <div className="us-card-title">{item.command.label}</div>
-        {item.command.hint && <div className="us-card-kbd">{item.command.hint.split(' ').map((k) => <Kbd key={k}>{k}</Kbd>)}</div>}
+        {item.command.hint && <div className="us-card-kbd">{keyCaps(item.command.hint).map((k) => <Kbd key={k}>{k}</Kbd>)}</div>}
         <div className="us-card-sub">{item.kind === 'setting' ? 'Opens settings' : 'Runs the command'} <span className="mono">↵</span></div>
       </div>
     );

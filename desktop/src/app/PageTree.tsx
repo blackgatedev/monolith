@@ -20,6 +20,7 @@ import { startRename, setExpanded, toggleExpanded, useExpanded, useTree } from '
 import { useMembers } from './members';
 import { AiDot } from '@/ui/AiPresence';
 import { useAiStore, isActive } from '@/store/ai';
+import { IS_TOUCH } from '@/lib/platform';
 
 /** Active AI on this page, or (for databases) on any of its rows. */
 function useAiInSubtree(id: ID, isDb: boolean) {
@@ -35,7 +36,8 @@ interface DragState { dragId: ID | null; targetId: string | null; pos: DropPos |
 const useDrag = create<DragState>(() => ({ dragId: null, targetId: null, pos: null, x: 0, y: 0, label: '' }));
 
 function beginPointerDrag(e: React.PointerEvent, page: PageRecord) {
-  if (e.button !== 0) return;
+  // A finger that moves is scrolling the tree: on touch a page is moved from its menu ("Move to").
+  if (e.button !== 0 || (IS_TOUCH && e.pointerType === 'touch')) return;
   const sx = e.clientX, sy = e.clientY;
   let started = false;
   const move = (ev: PointerEvent) => {

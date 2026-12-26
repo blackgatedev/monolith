@@ -8,6 +8,7 @@ import type {
 import { applyOrder } from '@/ui/reorder';
 import { defaultHome, defaultSettings, keyBetween, mergeBaseFor, newId, newPage } from '@monolith/shared';
 import { bridge, isWeb } from '@/lib/bridge';
+import { CAN } from '@/lib/platform';
 
 // ── Routing (in-app history with back/forward like the reference titlebar) ──
 export type Route =
@@ -56,6 +57,8 @@ export interface UiState {
   createWorkspaceOpen: boolean;
   joinWorkspaceOpen: boolean;
   browseSpacesOpen: boolean;
+  /** Phone layout: the sidebar is a drawer over the page. Never persisted (sidebarOpen is the desktop choice). */
+  drawerOpen: boolean;
 }
 
 function readPref<T>(key: string, fallback: T): T {
@@ -74,7 +77,7 @@ export const useStore = create<State>(() => ({
   ui: {
     sidebarOpen: readPref('mono.sidebarOpen', !isWeb || !matchMedia('(max-width: 760px)').matches), searchOpen: false, settingsOpen: false, settingsTab: 'account', sidebarWidth: readPref('mono.sidebarWidth', 264),
     createSpaceOpen: false, joinSpaceOpen: false, homeEditing: false, paletteMode: 'all', focusMode: false,
-    createWorkspaceOpen: false, joinWorkspaceOpen: false, browseSpacesOpen: false,
+    createWorkspaceOpen: false, joinWorkspaceOpen: false, browseSpacesOpen: false, drawerOpen: false,
   },
 }));
 
@@ -237,7 +240,7 @@ export function softDelete(rec: AnyRecord) {
 // ── Navigation ──────────────────────────────────────────────────────────────
 export function navigate(route: Route) {
   const { route: cur, back } = get();
-  if (isWeb && route.name === 'discord') return;
+  if (!CAN.discord && route.name === 'discord') return;
   if (JSON.stringify(cur) === JSON.stringify(route)) return;
   if (isWeb && !demoMode) window.history.pushState({ monolith: webHistoryIndex + 1 }, '', webRouteUrl(route));
   if (isWeb && !demoMode) webHistoryIndex++;

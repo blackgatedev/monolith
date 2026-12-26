@@ -15,6 +15,7 @@ import { Checkbox, EASE, Lucide, PropIcon, RowIcon, Tag, useDb } from '../primit
 import type { Person } from '../people';
 import { useAiOnPage } from '@/store/ai';
 import { AiRowPresence } from '@/ui/AiHistory';
+import { keys } from '@/lib/platform';
 
 
 const ROW_H = 34;
@@ -344,7 +345,7 @@ const TableCell = memo(function TableCell({ row, prop, value, dbId, people, focu
       <Field dbId={dbId} rowId={row.id} spaceId={row.spaceId} prop={prop} value={value} people={people} variant="table" editing={editing} onEditingChange={onEditingChange} seed={seed} readOnly={readOnly} placeholder={isTitle ? 'Untitled' : undefined} />
       {isTitle && !editing && <AiRowPresence pageId={row.id} />}
       {isTitle && !editing && (
-        <button className="db-open" title="Open in side peek (Ctrl+click: full page)" onClick={(e) => { e.stopPropagation(); openRow(row.id, e.ctrlKey || e.metaKey ? 'page' : 'peek'); }}>
+        <button className="db-open" title={keys('Open in side peek (Ctrl+click: full page)')} onClick={(e) => { e.stopPropagation(); openRow(row.id, e.ctrlKey || e.metaKey ? 'page' : 'peek'); }}>
           <Lucide name="PanelRightOpen" size={13} /> Open
         </button>
       )}

@@ -4,6 +4,7 @@ import type { AppNotification, ID, NotificationKind, NotificationPrefs } from '@
 import { newId } from '@monolith/shared';
 import { bridge } from '@/lib/bridge';
 import { getState, selectSettings } from './index';
+import { CAN } from '@/lib/platform';
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   desktop: true, inApp: true, sound: false, respectFocusAssist: true,
@@ -113,7 +114,7 @@ async function deliver(n: AppNotification) {
   const focused = typeof document !== 'undefined' && document.hasFocus() && document.visibilityState === 'visible';
   const browserPopup = bridge.kind === 'web' && typeof Notification !== 'undefined' &&
     Notification.permission === 'granted' && !!navigator.serviceWorker?.controller && !(focused && p.respectFocusAssist);
-  const popup = (bridge.kind === 'tauri' || browserPopup) && p.desktop && !inQuietHours(p.quietHours);
+  const popup = ((bridge.kind === 'tauri' && CAN.desktopPopups) || browserPopup) && p.desktop && !inQuietHours(p.quietHours);
   if (!popup) {
     if (!p.inApp || !focused) return;
     const { toast } = await import('@/ui/Toast');
@@ -231,7 +232,7 @@ export async function sendTestNotification(sample: TestSample = 'ai', game?: { n
   const id = `local-test-${Date.now()}`;
   const p = notificationPrefs();
   const { toast } = await import('@/ui/Toast');
-  if (bridge.kind !== 'mock' && p.desktop) {
+  if (bridge.kind !== 'mock' && CAN.desktopPopups && p.desktop) {
     const r = await bridge.notify.show({ id, title: spec.title, body: spec.body, agentLabel: spec.agentLabel, iconUrl: spec.iconUrl, accent: spec.accent, sound: p.sound, durationMs: 30_000 }, { respectFocus: false }).catch(() => ({ shown: false }));
     if (r.shown) return;
     toast('The desktop popup was suppressed');

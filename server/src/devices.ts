@@ -7,7 +7,7 @@ import { all, get, run } from './db.ts';
 import { notFound, parse } from './http.ts';
 import { closeSid, onlineSids, sendToUser } from './hub.ts';
 
-const PLATFORMS = new Set<DeviceInfo['platform']>(['windows', 'macos', 'linux', 'web']);
+const PLATFORMS = new Set<DeviceInfo['platform']>(['windows', 'macos', 'linux', 'ios', 'web']);
 const DAY = 24 * 3600_000;
 
 export const DeviceSchema = z

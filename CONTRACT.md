@@ -25,7 +25,7 @@ Add your exports to `packages/shared/src/index.ts` (only uncomment or add your o
 - Node 26 and npm 11 (npm workspaces at the root). Install into your workspace with `npm i <pkg> -w desktop` or `-w server`. New packages with install scripts need `npm install-scripts approve <pkg>`.
 - TypeScript 7 (`tsc`). Strict mode with `noUncheckedIndexedAccess`. Check with `cd desktop && npx tsc --noEmit -p tsconfig.json`; for the server, `cd server && npx tsc --noEmit`.
 - Rust stable 1.100, at `~/.cargo/bin` (add it to PATH in bash: `export PATH="$HOME/.cargo/bin:$PATH"`). MSVC 2022 Build Tools and WebView2 are installed.
-- Frontend dev: `cd desktop && npx vite` (port 1420). In a plain browser it uses `bridge.mock.ts` (IndexedDB), so all UI work can be done without Rust.
+- Frontend dev: `cd desktop && npx vite` (port 1420). In a plain browser it uses `bridge.browser.ts` (IndexedDB), so all UI work can be done without Rust.
 - Imports: `@monolith/shared` for shared code, `@/…` for `desktop/src/…`.
 - Installed: react 19, motion 14 (`motion/react`), zustand, lucide-react, TipTap v3 (+ many extensions), katex, lowlight, date-fns, fflate, cmdk, @tauri-apps/api, and the fonts Geist, Inter, JetBrains Mono and Fraunces.
 

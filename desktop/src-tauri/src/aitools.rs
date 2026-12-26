@@ -77,7 +77,20 @@ impl Env {
         } else {
             std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"))
         };
-        Ok(Self { home, app_config, path_var: std::env::var_os("PATH") })
+        let path_var = std::env::var_os("PATH");
+        // An app opened from Finder or the Dock gets a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), not
+        // the user's shell PATH, so the CLIs are looked for where they are usually installed too.
+        #[cfg(target_os = "macos")]
+        let path_var = {
+            let mut dirs: Vec<PathBuf> = path_var.as_ref().map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+            for dir in crate::mac::extra_path_dirs(&home) {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+            std::env::join_paths(dirs).ok().or(path_var)
+        };
+        Ok(Self { home, app_config, path_var })
     }
 
     fn on_path(&self, exe: &str) -> bool {

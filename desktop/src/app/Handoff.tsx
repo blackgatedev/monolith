@@ -1,7 +1,7 @@
 // Handoff: the Continue card (bottom-center glass card) and the titlebar devices menu.
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Laptop, Monitor, Smartphone, Globe, X, ArrowRight } from 'lucide-react';
+import { Laptop, Monitor, Smartphone, Tablet, Globe, X, ArrowRight } from 'lucide-react';
 import type { DeviceActivity, DeviceInfo } from '@monolith/shared';
 import { useSession, useStore } from '@/store';
 import { continueFrom, dismissOffer, useDeviceActivities, useDevices } from '@/store/devices';
@@ -14,7 +14,8 @@ const EASE = [0.22, 1, 0.36, 1] as const;
 
 export function DeviceGlyph({ platform, name, size = 15 }: { platform: DeviceInfo['platform']; name?: string; size?: number }) {
   const n = (name ?? '').toLowerCase();
-  const I = platform === 'web' ? Globe : /phone|iphone|pixel/.test(n) ? Smartphone : /laptop|book|air|surface/.test(n) || platform === 'macos' ? Laptop : Monitor;
+  // A server older than the iOS app files an iPhone under 'web': the name still tells.
+  const I = /ipad|tablet/.test(n) ? Tablet : /phone|iphone|pixel/.test(n) || platform === 'ios' ? Smartphone : platform === 'web' ? Globe : /laptop|book|air|surface/.test(n) || platform === 'macos' ? Laptop : Monitor;
   return <I size={size} strokeWidth={1.6} />;
 }
 
