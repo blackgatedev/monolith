@@ -93,7 +93,7 @@
     padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
     background: var(--surface-1);
   }
-  [data-monolith-web] .tg-rail { flex-direction: row; overflow-x: auto; overscroll-behavior-inline: contain; padding: 6px 56px 6px 10px; border: 0; }
+  [data-monolith-web] .tg-rail { flex-direction: row; overflow-x: auto; overscroll-behavior-inline: contain; margin-right: 54px; padding: 6px 4px 6px 10px; border: 0; }
   [data-monolith-web] .tg-rail-group { flex-direction: row; flex: 0 0 auto; }
   [data-monolith-web] .tg-rail-item { height: 44px; white-space: nowrap; }
   [data-monolith-web] .tg-rail-title, [data-monolith-web] .tg-rail-foot, [data-monolith-web] .tg-rail-sep,

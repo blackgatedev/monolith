@@ -168,7 +168,7 @@ function Gallery({ opts }: { opts: GalleryOpts }) {
         <section className="tg-main">
           <div className="tg-search">
             <Search size={15} strokeWidth={1.7} />
-            <input ref={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search 45+ templates: sprint, internship, BOM, lecture…" spellCheck={false} aria-label="Search templates" />
+            <input ref={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search templates" spellCheck={false} aria-label="Search templates" />
             {query && <button className="tg-clear" onClick={() => { setQuery(''); input.current?.focus(); }} aria-label="Clear search"><X size={13} /></button>}
           </div>
           <div className="tg-grid-head"><h2>{heading}</h2><p>{blurb}</p></div>

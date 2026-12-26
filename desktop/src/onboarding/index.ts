@@ -17,6 +17,10 @@ export async function maybeAutoPlayTour() {
   const t0 = Date.now();
   while (!document.querySelector('.shell') && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 120));
   if (!document.querySelector('.shell')) return;
+  if (isWeb && matchMedia('(max-width: 760px)').matches) {
+    await bridge.kv.set(TOUR_SEEN_KEY, true).catch(() => {});
+    return;
+  }
   await new Promise((r) => setTimeout(r, 1100)); // let the shell's entrance settle
   if (isWeb || innerWidth < MIN_W || innerHeight < MIN_H) {
     try { await bridge.kv.set(TOUR_SEEN_KEY, true); } catch { /* ignore */ }
